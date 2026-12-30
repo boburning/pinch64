@@ -252,7 +252,7 @@ impl Compiled {
         let made = self.worker.take(wait);
         let any = !made.is_empty();
         for batch in made {
-            if code.bytes() + batch.bytes > self.most_code {
+            if code.bytes() + batch.bytes() > self.most_code {
                 self.clear();
                 code.clear();
             }
@@ -302,6 +302,8 @@ impl Compiled {
 
     /// The next function in the [`Code`].
     fn add(&mut self, function: Function, entries: &[usize]) {
+        self.stats.functions += 1;
+        self.stats.words += function.words.len() as u64;
         let part = self.parts.len() as u32;
         for &index in entries {
             let pc = function.start + 4 * index as u32;
@@ -519,6 +521,9 @@ impl Compiled {
     /// Ask for the function around an address, or else for the code from there.
     /// Returns whether the compiler has it to do.
     fn choose(&mut self, pc: u32, ram: &[u8], map: &[u32; PAGES]) -> bool {
+        if self.worker.failed() {
+            return false;
+        }
         let live = |pc: u32| {
             let entry = map[pc as usize / PAGE];
             if entry & NO_READ != 0 {
@@ -571,8 +576,6 @@ impl Compiled {
                 continue;
             }
             versions.push(hash);
-            self.stats.functions += 1;
-            self.stats.words += function.words.len() as u64;
             self.worker.ask(Job {
                 hash,
                 asks: 1,

@@ -117,17 +117,20 @@ fn check<'a, H: Host<'a>>(host: &mut H) {
 
 impl Layout {
     const fn fits(&self, size: usize) -> bool {
+        const fn within(offset: usize, bytes: usize, size: usize) -> bool {
+            bytes <= size && offset <= size - bytes
+        }
         let pointer = size_of::<usize>();
-        self.gpr + pointer <= size
-            && self.hi + pointer <= size
-            && self.lo + pointer <= size
-            && self.fcsr + pointer <= size
-            && self.fetched + pointer <= size
-            && self.pc + 8 <= size
-            && self.left + 8 <= size
-            && self.stalls + 8 <= size
-            && self.code_page + 4 <= size
-            && self.cop1 < size
+        within(self.gpr, pointer, size)
+            && within(self.hi, pointer, size)
+            && within(self.lo, pointer, size)
+            && within(self.fcsr, pointer, size)
+            && within(self.fetched, pointer, size)
+            && within(self.pc, 8, size)
+            && within(self.left, 8, size)
+            && within(self.stalls, 8, size)
+            && within(self.code_page, 4, size)
+            && within(self.cop1, 1, size)
     }
 }
 
@@ -235,21 +238,29 @@ impl<'a, H: Host<'a>> Calls<H> {
 /// as it does at once if control may not enter this function at that PC.
 type Entry = unsafe extern "C" fn(*mut c_void, *const Helpers) -> u32;
 
-/// The code of one function.
+/// A function whose machine code a [`Batch`] or [`Code`] holds.
 pub struct Compiled {
     pub function: Function,
     /// Indices of the words where control may enter.
     pub entries: Vec<usize>,
-    entry: Entry,
 }
 
 /// Functions compiled together. Dropping them frees their machine code.
 pub struct Batch {
-    pub functions: Vec<Compiled>,
-    /// Bytes of machine code.
-    pub bytes: usize,
+    functions: Vec<Compiled>,
+    bytes: usize,
     layout: &'static Layout,
-    _allocation: Allocation,
+    /// In the order of the functions, and owned by the allocation. Never give
+    /// one out: safe code could keep it for longer.
+    entries: Vec<Entry>,
+    allocation: Allocation,
+}
+
+impl Batch {
+    /// Bytes of machine code.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 /// Compiled functions that can run.
@@ -275,9 +286,8 @@ impl Code {
     /// known of them.
     pub fn add(&mut self, batch: Batch) -> Vec<Compiled> {
         assert!(std::ptr::eq(self.layout, batch.layout));
-        self.entries
-            .extend(batch.functions.iter().map(|function| function.entry));
-        self.allocations.push(batch._allocation);
+        self.entries.extend(batch.entries);
+        self.allocations.push(batch.allocation);
         self.bytes += batch.bytes;
         batch.functions
     }
@@ -317,7 +327,7 @@ pub fn entries(function: &Function) -> Vec<usize> {
 }
 
 /// Compile functions into executable memory of their own. No function may be
-/// longer than 2,048 words.
+/// longer than 2,047 words.
 pub fn compile(functions: Vec<Function>, layout: &'static Layout) -> Result<Batch, CompileError> {
     let mut allocation = host_module()?;
     let module = allocation.0.as_mut().expect("new module");
@@ -360,22 +370,24 @@ pub fn compile(functions: Vec<Function>, layout: &'static Layout) -> Result<Batc
     module
         .finalize_definitions()
         .map_err(|error| CompileError::Publication(error.to_string()))?;
+    let entry = |id| {
+        // SAFETY: This finalized function has exactly the Entry signature in
+        // the host's ABI. The batch keeps it with its allocation.
+        unsafe { std::mem::transmute::<*const u8, Entry>(module.get_finalized_function(id)) }
+    };
+    let entries = made.iter().map(|&(_, id)| entry(id)).collect();
     let functions = made
         .into_iter()
-        .map(|(function, id)| Compiled {
-            entries: entries(&function),
+        .map(|(function, _)| Compiled {
+            entries: emit::entries(&function),
             function,
-            // SAFETY: This finalized function has exactly the Entry signature
-            // in the host's ABI. Its allocation stays with it.
-            entry: unsafe {
-                std::mem::transmute::<*const u8, Entry>(module.get_finalized_function(id))
-            },
         })
         .collect();
     Ok(Batch {
         functions,
         bytes,
         layout,
-        _allocation: allocation,
+        entries,
+        allocation,
     })
 }

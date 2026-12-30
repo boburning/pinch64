@@ -191,15 +191,21 @@ impl Function {
         self.start.wrapping_add(4 * index as u32)
     }
 
-    pub(super) fn index(&self, pc: u32) -> Option<usize> {
-        let offset = pc.wrapping_sub(self.start);
-        let index = (offset >> 2) as usize;
+    /// The whole address of a word, or of one after the last. Past the end of
+    /// KUSEG it is not the extension of its low half.
+    pub(super) fn address(&self, index: usize) -> i64 {
+        extended(self.start) + 4 * index as i64
+    }
+
+    pub(super) fn index(&self, address: i64) -> Option<usize> {
+        let offset = address - extended(self.start);
+        let index = usize::try_from(offset >> 2).ok()?;
         (offset & 3 == 0 && index < self.words.len()).then_some(index)
     }
 
     /// Where a branch or jump goes, if its word says so.
-    pub(super) fn target(&self, index: usize) -> Option<u32> {
-        let (word, next) = (self.words[index], self.pc(index).wrapping_add(4));
+    pub(super) fn target(&self, index: usize) -> Option<i64> {
+        let (word, next) = (self.words[index], self.address(index + 1));
         match kind(word) {
             Kind::Branch | Kind::BranchLikely => Some(branch_target(word, next)),
             Kind::Jump | Kind::Call => Some(jump_target(word, next)),
@@ -212,7 +218,7 @@ impl Function {
     pub(super) fn idles(&self, index: usize) -> bool {
         let word = self.words[index];
         self.words.get(index + 1) == Some(&0)
-            && self.target(index) == Some(self.pc(index))
+            && self.target(index) == Some(self.address(index))
             && (word == 0x1000_ffff || kind(word) == Kind::Jump)
     }
 
@@ -252,7 +258,7 @@ impl Function {
     pub(super) fn waits_from(&self, first: usize) -> bool {
         let last = self.words.len().saturating_sub(1).min(first + 7);
         (first..last).any(|branch| {
-            self.target(branch) == Some(self.pc(first)) && self.repeats(first, branch)
+            self.target(branch) == Some(self.address(first)) && self.repeats(first, branch)
         })
     }
 
@@ -288,12 +294,17 @@ impl Function {
     }
 }
 
-fn branch_target(word: u32, next: u32) -> u32 {
-    next.wrapping_add((immediate(word) << 2) as u32)
+/// A guest address as the VR4300 holds it.
+pub(super) fn extended(pc: u32) -> i64 {
+    i64::from(pc.cast_signed())
 }
 
-fn jump_target(word: u32, next: u32) -> u32 {
-    next & 0xf000_0000 | (word & 0x03ff_ffff) << 2
+fn branch_target(word: u32, next: i64) -> i64 {
+    next + (immediate(word) << 2)
+}
+
+fn jump_target(word: u32, next: i64) -> i64 {
+    next & !0x0fff_ffff | i64::from(word & 0x03ff_ffff) << 2
 }
 
 /// The addresses that control can reach from `seed` without following a call,
@@ -336,11 +347,13 @@ pub fn reach(seed: u32, live: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>>
                     span.end = span.end.max(next + 4);
                 }
                 match kind {
-                    Kind::Branch | Kind::BranchLikely => open.push(branch_target(word, next)),
+                    Kind::Branch | Kind::BranchLikely => {
+                        open.push(branch_target(word, extended(next)) as u32);
+                    }
                     // Another function may be reached by a jump. One inside
                     // what is already known is not another.
                     Kind::Jump => {
-                        let target = jump_target(word, next);
+                        let target = jump_target(word, extended(next)) as u32;
                         if (seed..span.end).contains(&target) {
                             open.push(target);
                         }

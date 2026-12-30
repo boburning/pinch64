@@ -107,6 +107,11 @@ impl Worker {
         })
     }
 
+    /// Whether it can do no more.
+    pub fn failed(&self) -> bool {
+        self.shared.queue().failure.is_some()
+    }
+
     /// The thread's busy time in nanoseconds, and why it can do no more.
     pub fn report(&self) -> (u64, Option<String>) {
         let queue = self.shared.queue();

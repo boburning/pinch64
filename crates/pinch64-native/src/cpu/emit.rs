@@ -5,8 +5,8 @@
 //! that the code stays small.
 
 use super::function::{
-    Function, Kind, accesses, clocks, immediate, kind, most_float_clocks, moves_status, opcode, rd,
-    rs, rt, waits,
+    Function, Kind, accesses, clocks, extended, immediate, kind, most_float_clocks, moves_status,
+    opcode, rd, rs, rt, waits,
 };
 use super::{Helper, Layout, helper};
 use cranelift_codegen::ir::{
@@ -29,12 +29,8 @@ const CONDITION: i64 = 1 << 23;
 /// one constant. All exits share the code that does it.
 const INDEX_BITS: u32 = 11;
 const LEFT_BITS: u32 = 13;
-pub(super) const MOST_WORDS: usize = 1 << INDEX_BITS;
-
-/// A guest address as the VR4300 holds it.
-fn extended(pc: u32) -> i64 {
-    i64::from(pc.cast_signed())
-}
+/// One exit is for the word after the last.
+pub(super) const MOST_WORDS: usize = (1 << INDEX_BITS) - 1;
 
 /// The offset of a guest register from the middle of the file.
 fn slot(register: u32) -> i32 {
@@ -259,7 +255,7 @@ impl Emitter<'_, '_> {
     }
 
     /// The block of a guest address in this function, or a new one and `true`.
-    fn block_at(&mut self, pc: u32) -> (Block, bool) {
+    fn block_at(&mut self, pc: i64) -> (Block, bool) {
         let known = self
             .function
             .index(pc)
@@ -270,13 +266,12 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn go(&mut self, pc: u32) {
+    fn go(&mut self, pc: i64) {
         let (block, new) = self.block_at(pc);
         self.b.ins().jump(block, &[]);
         if new {
             self.b.switch_to_block(block);
-            let pc = self.constant(extended(pc));
-            self.b.ins().jump(self.next, &[BlockArg::Value(pc)]);
+            self.leave(pc);
         }
     }
 
@@ -610,7 +605,7 @@ impl Emitter<'_, '_> {
             let exit = self.exit(end, left, stalls);
             self.transfer(end, exit, due, costs[end + 1 - first]);
         } else if end >= self.function.words.len() || leads[end] {
-            self.go(self.function.pc(end));
+            self.go(self.function.address(end));
         } else {
             let exit = self.exit(end, 0, 0);
             self.b.ins().jump(exit, &[]);
@@ -621,7 +616,7 @@ impl Emitter<'_, '_> {
     /// yet. `slot`: what the block counted for the slot.
     fn transfer(&mut self, index: usize, exit: Block, due: bool, slot: (u32, u32)) {
         let (word, pc) = (self.function.words[index], self.function.pc(index));
-        let (kind, after) = (kind(word), pc.wrapping_add(8));
+        let (kind, after) = (kind(word), self.function.address(index + 2));
         let due = due || pc.is_multiple_of(32);
         if opcode(word) == 0x11 {
             let usable = self.fixed(I8, self.layout.cop1);
@@ -684,15 +679,15 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn set_link(&mut self, link: u32, after: u32) {
+    fn set_link(&mut self, link: u32, after: i64) {
         if link != 0 {
-            let after = self.constant(extended(after));
+            let after = self.constant(after);
             self.set(link, after);
         }
     }
 
-    fn leave(&mut self, pc: u32) {
-        let pc = self.constant(extended(pc));
+    fn leave(&mut self, pc: i64) {
+        let pc = self.constant(pc);
         self.b.ins().jump(self.next, &[BlockArg::Value(pc)]);
     }
 }

@@ -7,6 +7,8 @@
 use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
+#[cfg(feature = "compiled-cpu")]
+mod changed_code;
 mod snapshot;
 
 const RAM: usize = 0x40000;
@@ -2688,6 +2690,53 @@ fn compiled_words_match_the_exact_step_at_edge_operands() {
     }
     let compiled = bench.load(&first.ram) - before;
     assert!(compiled >= retired - 1000, "{compiled} of {retired}");
+}
+
+/// Addresses that cross 0x8000_0000 are not the extension of their low halves.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_addresses_keep_all_their_bits() {
+    let nops = [0; 4];
+    let end = 0x7fff_fff0;
+    let link = 3 << 26 | 0x0fff_f000 >> 2;
+    let (up, past) = (i(4, 0, 0, 0x40), 0x8000_0000);
+    let cases: [(u32, [u32; 4], i64, u64, u64); 4] = [
+        (
+            0x8000_0000,
+            [i(4, 0, 0, 0xfff0), 0, 0, 0],
+            2,
+            0xffff_ffff_7fff_ffc4,
+            0,
+        ),
+        (end, nops, 4, past, 0),
+        (end, [up, 0, 0, 0], 2, 0x8000_00f4, 0),
+        (end, [0, 0, link, 0], 4, 0x7fff_f000, past),
+    ];
+    for (at, words, time, pc, returns) in cases {
+        for compiles in [false, true] {
+            let mut bench = Bench::new();
+            let mut probe = blank(at);
+            if at == end {
+                bench.map[at as usize >> 12] = 0x3000;
+                write(&mut probe.ram, 0x3ff0, &words);
+            } else {
+                write(&mut probe.ram, at, &words);
+            }
+            if compiles {
+                bench.compile(&[(at, &words)]);
+            }
+            let before = bench.load(&probe.ram);
+            let (_, count, _) = bench.burst(&mut probe, time + FILL);
+            let compiled = bench.load(&probe.ram) - before;
+            assert_eq!(count, time, "{at:x}");
+            assert_eq!(compiled, if compiles { count as u64 } else { 0 });
+            assert_eq!(
+                (probe.pc, probe.gpr[31]),
+                (pc, returns),
+                "{at:x} {compiles}"
+            );
+        }
+    }
 }
 
 #[test]

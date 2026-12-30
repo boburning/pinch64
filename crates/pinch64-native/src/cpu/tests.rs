@@ -310,3 +310,29 @@ fn a_function_is_what_control_reaches_without_calls() {
     assert_eq!(reach(0x0040_0ff0, nops), Some(0x0040_0ff0..0x0040_1000));
     assert_eq!(reach(0xffff_fff0, nops), None);
 }
+
+#[test]
+fn the_longest_function_can_leave_before_its_last_word() {
+    let mut words = vec![0; 2047];
+    // SYSCALL
+    words[2045] = 0x0c;
+    assert!(compile(vec![function(&words)], &LAYOUT).is_ok());
+    words.push(0);
+    assert!(compile(vec![function(&words)], &LAYOUT).is_err());
+}
+
+#[test]
+fn a_layout_beyond_the_host_does_not_fit() {
+    let size = size_of::<Simple>();
+    assert!(LAYOUT.fits(size));
+    for pc in [size - 7, usize::MAX - 7, usize::MAX] {
+        assert!(
+            !Layout {
+                pc,
+                ..layout!(false)
+            }
+            .fits(size)
+        );
+    }
+    assert!(!LAYOUT.fits(4));
+}

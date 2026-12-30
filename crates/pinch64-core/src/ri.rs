@@ -849,6 +849,8 @@ impl crate::Machine {
             grown[..hidden.values().len()].copy_from_slice(hidden.values());
             *hidden = crate::hidden_rdram::HiddenRdram::new(grown);
         }
+        #[cfg(feature = "compiled-cpu")]
+        self.renew_compiled_cpu(bytes);
         Ok(())
     }
 }

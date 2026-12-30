@@ -806,7 +806,7 @@ fn compile_cpu_changes_nothing_but_its_report() {
             .remove("cpu_compilation")
             .unwrap();
         assert_eq!(stats["failure"], Value::Null);
-        // How soon functions are ready varies with `on`.
+        // With `on` this run mostly ends before a function is ready.
         assert!(mode == "on" || stats["instructions"].as_u64() > Some(100_000));
         assert_eq!(compiled, interpreted);
     }

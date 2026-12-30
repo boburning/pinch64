@@ -582,11 +582,17 @@ impl Machine {
         if self.ram.len() != ram_bytes {
             self.fast_map = None;
             #[cfg(feature = "compiled-cpu")]
-            if let Some(code) = self.compiled_cpu.take() {
-                self.compiled_cpu = compiled::Compiled::new(code.0.mode(), ram_bytes);
-            }
+            self.renew_compiled_cpu(ram_bytes);
         }
         self.fast_mapping_changed();
+    }
+
+    /// Begin again without compiled CPU functions, for RDRAM of another size.
+    #[cfg(feature = "compiled-cpu")]
+    pub(crate) fn renew_compiled_cpu(&mut self, ram_bytes: usize) {
+        if let Some(code) = self.compiled_cpu.take() {
+            self.compiled_cpu = compiled::Compiled::new(code.0.mode(), ram_bytes);
+        }
     }
 
     /// Take over if the PC and machine state allow it here: between two
