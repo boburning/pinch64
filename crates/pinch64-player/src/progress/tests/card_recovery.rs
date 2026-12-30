@@ -685,7 +685,7 @@ fn confirmation_for_an_earlier_recovery_cannot_replace_a_different_card() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let _devices = crate::player::DESKTOP_IO_TEST.lock().unwrap();
+    let _devices = crate::player::desktop_io_test();
     let root = scratch("stale-recovery");
     let profile = &root.0;
     let first = SavePaths::pak(profile, 1);

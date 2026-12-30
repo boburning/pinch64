@@ -5785,7 +5785,11 @@ fn run(
                         let game = (image, patch_digest);
                         let ended =
                             room::play(exchange, requests, wake, game, add_on.as_ref(), *request);
-                        *exchange.output.lock().unwrap() = Output {
+                        let mut output = exchange.output.lock().unwrap();
+                        *output = Output {
+                            // Keep the final requests for replay until the next game.
+                            #[cfg(test)]
+                            room_trace: std::mem::take(&mut output.room_trace),
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()
                         };
@@ -6438,7 +6442,12 @@ fn content_problem(error: content::Error) -> Problem {
 // Even a storage request can initialize the process-wide SDL event pump
 // for navigating its confirmation. Keep all such tests mutually exclusive.
 #[cfg(test)]
-pub(crate) static DESKTOP_IO_TEST: Mutex<()> = Mutex::new(());
+pub(crate) fn desktop_io_test() -> std::sync::MutexGuard<'static, ()> {
+    // The lock only serializes tests. A failed test leaves no data in it.
+    static SLOT: Mutex<()> = Mutex::new(());
+    SLOT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[cfg(test)]
 mod center_tests;
@@ -6881,7 +6890,7 @@ mod tests {
     #[test]
     fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
         // `open` prepares desktop input, which initializes SDL on this thread.
-        let _devices = DESKTOP_IO_TEST.lock().unwrap();
+        let _devices = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();
         player.saved_setup = Some(Setup {
             paks: [2, 1, Setup::AUTO_PAK, 0],
@@ -8936,7 +8945,7 @@ mod tests {
 
     #[test]
     fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
-        let _devices = DESKTOP_IO_TEST.lock().unwrap();
+        let _devices = desktop_io_test();
         // These checks share SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
