@@ -1286,7 +1286,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 `Interpreter::with_functions` takes the RAM size and a shared `Prepared`
 build. Each machine indexes the parts that fit entirely in its RAM. Each
 entry requires an aligned, sign-extended PC, a readable translation of every
-page (the direct one in KSEG0) and a match for every fixed bit of the part. A page waiting
+page through the executing segment and a match for every fixed bit of the
+part. A page waiting
 for drawing stays with the interpreter, which requests publication only
 when needed. Call `invalidate` after mapping or permission changes, as
 for an interpreted burst.

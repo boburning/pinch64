@@ -133,6 +133,7 @@ fn main() {
         "../src",
         "../csrc",
         "../../../crates/pinch64-native/src",
+        "../../../crates/pinch64-program/src/native_span.rs",
     ] {
         println!("cargo:rerun-if-changed={path}");
         sources(Path::new(path), &mut files);
