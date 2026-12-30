@@ -205,7 +205,7 @@ fn matches_field(field: &[c_char; 256], expected: &CStr) -> bool {
     field
         .iter()
         .take(bytes.len())
-        .map(|&byte| byte as u8)
+        .map(|byte| byte.to_ne_bytes()[0])
         .eq(bytes.iter().copied())
 }
 
