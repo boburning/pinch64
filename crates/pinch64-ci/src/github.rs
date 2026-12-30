@@ -54,14 +54,26 @@ impl GitHub {
     }
 
     pub fn get(&mut self, path: &str) -> Result<Value> {
-        self.read(path, false)?.context("Unexpected empty response")
+        self.read(path, false, None)?
+            .context("Unexpected empty response")
     }
 
     pub fn get_conditional(&mut self, path: &str) -> Result<Option<Value>> {
-        self.read(path, true)
+        self.read(path, true, None)
     }
 
-    fn read(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
+    /// A long-running CI watch may repeat a temporarily unavailable GET once.
+    /// Keep this opt-in so release decisions and mutations stay single-shot.
+    pub fn watch_read(&mut self, path: &str, conditional: bool) -> Result<Option<Value>> {
+        self.read(path, conditional, Some(Duration::from_secs(1)))
+    }
+
+    fn read(
+        &mut self,
+        path: &str,
+        conditional: bool,
+        pause: Option<Duration>,
+    ) -> Result<Option<Value>> {
         let endpoint = format!("repos/{REPO}/{path}");
         let mut command = if self.public {
             let mut curl = Command::new("curl");
@@ -85,13 +97,28 @@ impl GitHub {
         if let Some(tag) = tag {
             command.arg("-H").arg(format!("If-None-Match: {tag}"));
         }
-        self.reads += 1;
-        let (success, output) = capture_until(
-            &mut command,
-            self.deadline,
-            Duration::from_secs(20),
-            self.interrupted.as_deref(),
-        )?;
+        let limit = Duration::from_secs(20);
+        let end = read_deadline(self.deadline, limit);
+        let interrupted = self.interrupted.as_deref();
+        let mut fetch = || {
+            self.reads += 1;
+            capture_until(&mut command, Some(end), limit, interrupted)
+        };
+        let (mut success, mut output) = fetch()?;
+        if let Some(resume) = pause.map(|d| Instant::now() + d)
+            && resume < end
+            && temporarily_unavailable(&output)
+        {
+            eprintln!("GitHub returned HTTP 503. Repeating this read once.");
+            while let Some(left) = resume.checked_duration_since(Instant::now()) {
+                ensure!(
+                    !interrupted.is_some_and(|f| f.load(Ordering::Relaxed)),
+                    "Interrupted"
+                );
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
+            (success, output) = fetch()?;
+        }
         let (value, etag) = response(success, &output, tag.is_some())
             .with_context(|| format!("GitHub read failed for {path}"))?;
         if value.is_none() {
@@ -106,11 +133,7 @@ impl GitHub {
     }
 }
 
-fn response(
-    success: bool,
-    output: &str,
-    conditional: bool,
-) -> Result<(Option<Value>, Option<String>)> {
+fn headers(output: &str) -> Result<(&str, &str, &str)> {
     let (head, body) = output
         .split_once("\r\n\r\n")
         .or_else(|| output.split_once("\n\n"))
@@ -121,6 +144,31 @@ fn response(
         "Missing HTTP status"
     );
     let code = status.next().context("Missing HTTP status code")?;
+    Ok((code, head, body))
+}
+
+fn temporarily_unavailable(output: &str) -> bool {
+    let Ok(("503", head, _)) = headers(output) else {
+        return false;
+    };
+    // Leave explicit backoff and exhausted API budgets to the operator.
+    head.lines().skip(1).all(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        let name = name.trim();
+        !name.eq_ignore_ascii_case("retry-after")
+            && (!name.eq_ignore_ascii_case("x-ratelimit-remaining")
+                || value.trim().parse::<u64>().is_ok_and(|n| n > 0))
+    })
+}
+
+fn response(
+    success: bool,
+    output: &str,
+    conditional: bool,
+) -> Result<(Option<Value>, Option<String>)> {
+    let (code, head, body) = headers(output)?;
     // gh also exits nonzero on HTTP 304.
     if conditional && code == "304" {
         return Ok((None, None));
@@ -145,6 +193,11 @@ pub fn capture(
     capture_until(command, deadline, limit, None)
 }
 
+fn read_deadline(deadline: Option<Instant>, limit: Duration) -> Instant {
+    let end = Instant::now() + limit;
+    deadline.map_or(end, |d| d.min(end))
+}
+
 pub fn capture_until(
     command: &mut Command,
     deadline: Option<Instant>,
@@ -153,10 +206,7 @@ pub fn capture_until(
 ) -> Result<(bool, String)> {
     let stopped = || interrupted.is_some_and(|flag| flag.load(Ordering::Relaxed));
     ensure!(!stopped(), "Interrupted");
-    let mut end = Instant::now() + limit;
-    if let Some(deadline) = deadline {
-        end = end.min(deadline);
-    }
+    let end = read_deadline(deadline, limit);
     ensure!(Instant::now() < end, "CI watch deadline reached");
     let mut child = command
         .stdin(Stdio::null())
@@ -194,6 +244,38 @@ pub fn capture_until(
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn short_budgets_and_ordinary_clients_never_repeat_a_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("gh");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+echo "$*" >> "$0.calls"
+printf 'HTTP/2 503\r\n\r\n'
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut client = GitHub::with_cli(cli);
+    assert!(client.get("fresh").is_err());
+    assert!(client.get_conditional("status").is_err());
+    assert!(client.write("POST", "create", &Value::Null).is_err());
+    client.deadline = Some(Instant::now() + Duration::from_secs(1));
+    assert!(client.watch_read("jobs", true).is_err());
+    assert_eq!((client.reads, client.writes), (3, 1));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("gh.calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
 }
 
 #[test]

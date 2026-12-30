@@ -134,8 +134,16 @@ for tool ownership, timings and limits.
   `cargo xtask site --help` to [generate the site locally](../tools/site/README.md#local-verification).
   Generation uses local files. Only the publication workflow fetches release
   metadata for deployment.
-- Run `cargo xtask ci verify tools` to check the developer packages and
-  `cargo xtask ci verify hybrid` on Linux x86-64 with the native prerequisites
+- Use `cargo xtask conformance --help` for the [nemu64-test walk](../conformance/nemu64-test/README.md),
+  the [delay-slot layout check](../conformance/vr4300-delay-slot/README.md)
+  and the [shader bank check](../crates/pinch64-rdp/generated/README.md).
+- Use `cargo xtask control --help` to drive a local [SDL diagnostic](../crates/pinch64-desktop/README.md)
+  and `cargo xtask four-ports --help` for the four-controller probe.
+  `cargo xtask vpad --help` covers [virtual gamepads](../tools/virtual-gamepad/README.md)
+  on Linux with uinput and evdev access.
+- Run `cargo xtask ci verify tools` with the [Linux test prerequisites](#ci-and-merge-contract)
+  to check the developer packages. Use `cargo xtask ci verify hybrid` on
+  Linux x86-64 with the native prerequisites
   to exercise the production planners, loaded functions and negative controls.
   Use `cargo xtask skills` after editing agent instructions.
 
@@ -146,14 +154,12 @@ and `TMP` for the test process to the same fresh, private, absolute directory
 outside all checkouts. Verify the path again and remove only your own
 temporary directory after the tests finish.
 
-### Python for contributors
-
-The desktop control and conformance harnesses still use the standard
-library. Use Python 3.11 or newer for `python3 -I -B -m unittest discover -s
-tools/desktop-control` and the same command for `conformance/nemu64-test`.
-The virtual pad and shader-bank utilities use Python too. Some upstream
-builds need their own interpreter, including Meson in the Alpine
-[AppImage build](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+Pinch64 commands and tests no longer rely on first-party Python scripts.
+Keep [upstream prerequisites](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo),
+including Python for Meson in the Alpine AppImage build and any `libpython`
+dependency of the system debugger.
+If you still use an old installed hook, [upgrade that snapshot](../tools/hooks/README.md)
+from an accepted checkout before removing its interpreter.
 
 ## Portable local and cloud development
 
@@ -313,7 +319,7 @@ Keep tool versions and exact messages with any follow-up. This run covers the
 software Vulkan device.
 
 For shader edits or regeneration, install `spirv-tools` or use the SDK's
-`spirv-val` and follow the [shader bank check](../crates/pinch64-rdp/generated/README.md#validate-the-bank).
+`spirv-val` and follow the [shader bank check](../crates/pinch64-rdp/generated/README.md#validate-the-banks).
 
 - [RenderDoc](https://github.com/baldurk/renderdoc/blob/v1.47/docs/how/how_capture_frame.rst)
   can inspect events, resources and shader bindings for a captured frame.
@@ -1944,6 +1950,12 @@ about every five minutes. Network delays, API limits and delayed publication
 can extend notification time. Prefer authenticated reads. Without the CLI,
 or with `--public`, the command uses curl for unauthenticated REST reads.
 The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
+
+On HTTP 503 the waiter can repeat the same GET once after one second,
+within the original read and watch budgets. It counts attempted reads. A
+`Retry-After` header, exhausted quota or another failure stops the wait
+without confirming a result. This recovery leaves workflow attempts,
+subscriptions and release requests alone.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player

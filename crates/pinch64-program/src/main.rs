@@ -70,6 +70,8 @@ enum Task {
         #[arg(long, requires = "fallback_record", value_name = "MEMORY")]
         fallback_memory: Vec<PathBuf>,
         /// Score a fixed whole retire record without using it for placement.
+        /// Compare coverage before and after a --fallback-record rebuild.
+        /// Use map-share to score a single map.
         #[arg(long, requires = "fallback_record")]
         holdout: Option<PathBuf>,
         image: PathBuf,

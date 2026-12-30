@@ -37,7 +37,7 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | --- | --- |
 | `tools/ci/select_checks` and the first job in [CI](../../.github/workflows/ci.yml) | Compile the [single source](../../tools/ci/select_checks.rs) from the verified base of the PR merge, in runner scratch with the existing compiler. A push uses the checked main SHA. No project Cargo build decides PR omissions. Missing source, compiler, parent evidence or malformed output runs the full applicable checks. Only an eligible main push can read the parent's exact `Required` job. |
 | `tools/ci/{pr_workflows,preview_ci,ci_metrics,wait_for_ci,verify_cleanup}`, Linux and Windows checks, local delivery | [pinch64-ci](../../crates/pinch64-ci/src) shares workflow association, GitHub reads and libtest evidence. `ci wait` observes checks from an accepted checkout and can add and remove a temporary event subscription. It leaves PRs and results unchanged. `ci metrics` reports observed attempts. `ci cleanup` reads and verifies private receipts and never deletes anything. `ci verify` invokes Cargo with the required features, filters, actual test names, negative controls and renderer modes. Actions still owns scheduling, job results and authorization. |
-| `tools/hooks`, Git and local Codex, `tools/skills/maintain` | `hooks install` takes a reviewed binary into versioned per-clone storage. The [installed adapters](../../tools/hooks/README.md) do not compile in or import from the current checkout. Advice does not block Git. Explicit verification preserves the child status. Preserve prior installed snapshots only for migration and rollback. Linux tested, client qualification and macOS remain separate, Windows activation disabled. `skills` checks the canonical sources, provenance and mirrors. Only `--write` refreshes generated discovery files. |
+| `tools/hooks`, Git and local Codex, `tools/skills/maintain` | `hooks install` takes a reviewed binary into versioned per-clone storage. The [installed adapters](../../tools/hooks/README.md) do not compile in or import from the current checkout. Advice does not block Git. Explicit verification preserves the child status. Preserve prior installed snapshots only for migration and rollback. Linux Git and [Codex client checks](https://github.com/boburning/pinch64/issues/1388) passed. macOS remains open and Windows activation is disabled. `skills` checks the canonical sources, provenance and mirrors. Only `--write` refreshes generated discovery files. |
 | `tools/ci/project_*`, [local workflow](../WORK_SELECTION.md) and [hosted Project status](../../.github/workflows/project-status.yml) | [pinch64-project](../../crates/pinch64-project/src) reads issue, dependency, comment, CI and Project state. Only explicit operations post, edit, label, close, repair or publish the one-file snapshot. A partial observation cannot authorize a write. Preserve the v1 comment hashes, event identities, uncertain-operation receipts and guarded retries. Compile before entering the credentialed step. |
 | `tools/ci/{advisories,local_patches}`, Required, scheduled monitoring and preview gates | [pinch64-package](../../crates/pinch64-package/src/advisories.rs) uses cargo-deny on both locks and checks the same local sources as the packaging inventory. A finding or failed read blocks qualification. Only the main monitor reconciles the alert issue. |
 | `tools/package`, [candidate builds](../../tools/package/README.md#candidate-and-release-scope), release and manual verification | `package` owns native Linux and MSVC archives, PGO, symbols, notices, source, driver kits, player and core probes and preview planning. Build from an exact export. Verify the offline vendor rebuild when requested. CMake independently extracts each generated player. The [publisher](../../.github/workflows/release.yml) rechecks selected source, complete inventory, tag and current attempt. The Rust planner and a plain [contract marker](../../tools/package/release-contract) replace inspection of a Python implementation. No release was requested by this migration. |
@@ -53,20 +53,20 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | `tools/bench/player.py` and `windows-{lease,interval}.ps1`, [manual runs](../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host) | `bench player` compares completed reports. [Native Windows commands](../../crates/pinch64-bench/src/windows) hold `Global\Pinch64.Benchmark` until a synchronous child exits and propagate its status. They distinguish contention, bounded waits and abandoned ownership. Confirm idle conditions and check for surviving children. UI Automation and [window operations](../../crates/pinch64-windows/src/lib.rs) follow only the launched process. QPC wall intervals and process CPU readings remain separate. |
 | `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | [pinch64-catalog](../../crates/pinch64-catalog/src) shares pinned DAT identities between private checks and public edition joins. `cargo xtask catalog` compares hardware and upstream tables offline. `cargo xtask site` consumes reviewed records, full revision, UTC timestamp and release inventory, refusing invalid evidence before publication. Pages supplies the snapshot and runs the actual JavaScript search tests. |
 
-### Platform adapters
+### Conformance, controls and platform integration
 
 | Area | Contract and disposition |
 | --- | --- |
-| `crates/pinch64-rdp/native` | [Rust](../../crates/pinch64-rdp/src/policy.rs) ranks adapters, checks feature and limit observations and chooses between import, mirroring and refusal. The C++ shim owns Vulkan and Granite objects, extension queries, forced indices, memory lifetime, fences and actual processor creation. Revisit that boundary if upstream changes the processor API. Keep the shader generator and independent C++ probes. |
+| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | [pinch64-conformance](../../crates/pinch64-conformance/src) drives bounded headless runs, attributes failures and validates resumable skips and ordered results. A changed image or malformed summary cannot validate old evidence. `conformance verify-layout` compares authored branches and ROM contents using the cross SDK, nm and objdump. These external checks remain independent. |
+| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | [pinch64-control](../../crates/pinch64-control/src) owns deadline-bound loopback sessions, four-port captures, save checks and cleanup. `control wait` prints a private endpoint. `four-ports` distinguishes an unsupported run from a mismatch. Linux `vpad` checks input, recorded video and feedback through uinput and evdev. It bounds discovery and shutdown separately, and refuses stale captures. SDL and device access remain external. |
+| `tools/graphics/validate_shader_bank` and `crates/pinch64-rdp/native` | `conformance shader-bank` reads the generated headers and runs SPIRV-Tools on each distinct module. Missing prerequisites return 2, failed checks return 1. [Rust](../../crates/pinch64-rdp/src/policy.rs) ranks adapters, checks feature and limit observations and chooses between import, mirroring and refusal. The C++ shim owns Vulkan and Granite objects, extension queries, forced indices, memory lifetime, fences and actual processor creation. Revisit that boundary if upstream changes the processor API. Keep the shader generator and independent C++ probes. |
 | Android `DocumentChoice.kt` and `FileShortcut.kt` | [Rust](../../crates/pinch64-android/src/shortcut.rs) reads, checks and publishes the bounded v1 record. Kotlin keeps the activity's synchronized request number, cancellation signal, result, provider descriptors and persisted permissions. Moving these together across JNI would need activity references or a second lock and callbacks around every grant. The picker hashes the document where the bytes already reside. Revisit that boundary if the Rust worker starts consuming provider descriptors directly. |
 
-### Tools still using Python
-
-| Area | Contract and disposition |
-| --- | --- |
-| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
-| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
-| `tools/graphics/validate_shader_bank` | Migrate the generated-bank checks with the conformance tools. Keep SPIRV-Tools as the independent validator. |
+All first-party Python entry points and test discovery steps have retired. The [M1 frame calculation](../../crates/pinch64-headless/tests/m1_case.rs)
+checks both hand-derived frame hashes in Cargo. The map writer deliberately
+retains the old generator comment for byte-stable, previously digested maps.
+Old hook installations can be identified for rollback. Historical snapshots
+and independently installed commands can still refer to Python.
 
 ### Boundaries retained independently of the cutover
 
@@ -76,14 +76,30 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
   calls Microsoft's batch environment in the caller. Keep these until their
   upstream invocations can consume the settings directly. YAML also retains
   runner setup, event filters, guarded GitHub CLI steps and file handoff.
-  Move any further reusable artifact or verification policy into the owners above.
+  The final `Required` job deliberately has no checkout. Its Bash and
+  jq check the runner's job names and conclusions independently of project
+  code. The release steps keep tag reservation and GitHub writes next to
+  their job permissions. The Rust planner and publisher own the decisions.
+  Revisit these boundaries if the runner API or first trusted revision
+  changes.
 - [Alpine's runtime recipe](../../tools/package/appimage/build-runtime.sh)
   runs Make, Meson and Ninja in a minimal root without Rust. The outer Rust tool
   verifies pinned inputs, builds twice and compares the output. Meson requires
   Python. `skia-bindings` 0.157.0 also locates Python in its source-build
   path (`build_support/skia/config.rs`). The supported Android flow uses
-  `no-compile` and checked archives. Recheck build scripts, SDK and upstream
-  generators on upgrades. A Python-free host is not a supported inference.
+  `no-compile` and checked archives. The [Linux symbol check](../../crates/pinch64-package/src/verify/libretro.rs)
+  uses GDB. On Debian 13, `readelf -d` on GDB 16.3-1 showed a required
+  `libpython3.13.so.1.0`. Conversely, `sdl3-ttf-src` in the lock includes a
+  HarfBuzz CMake probe for Python but the Linux and MSVC desktop graphs
+  omit SDL_ttf. Recheck upstream tools and features on upgrades.
+- The [Android diagnostic](../../android/app/src/main/kotlin/io/github/boburning/pinch64)
+  handles Android controller codes, surfaces, provider streams and ViewModel
+  cancellation. `Storage.kt` recovers the legacy Android `AtomicFile` backup
+  under the application lock before calling the Rust private writer. Remove
+  recovery only when old slots no longer need it. [GameAudio](../../android/app/src/game/kotlin/io/github/boburning/pinch64/GameAudio.kt)
+  binds focus, lifecycle and `AudioTrack` callbacks to the active request.
+  Keep these with Android unless the framework moves this ownership into
+  native APIs.
 - Keep the Gradle wrapper, Kotlin build DSL, Android resources and Slint UI
   in the frameworks that own them. `site/app.js` and `site/catalog.js` execute
   in the browser. Node runs the actual search consumer. Moving that test to
@@ -102,6 +118,26 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 
 ### Checks and measurements
 
+- In the combined rehearsal, Cargo metadata showed no normal or build
+  dependency between the 12 product crates and the 18 development packages.
+  Headless tests alone crossed the boundary for fixtures, program and route.
+  We checked 21 dependency trees including Linux, MSVC, both Android ABIs
+  and the separate hybrid path. The dispatcher had no dependencies.
+- In a separate Linux source export, `cargo xtask --help` built only the
+  launcher in 0.84 s with a fresh target, cached crates and one build job.
+  Adding `doctor`, `program`, `ci` and `hooks` help built six workspace
+  packages in total, including the launcher and shared artifact library.
+  Their warm medians through Cargo were 1,049, 945, 547 and 1,107 ms. The
+  four binaries directly took 5.59, 7.62, 3.73 and 6.96 ms respectively
+  over 15 alternating samples each. Cargo checks the worktree on every
+  launch. Installed hooks avoid that work.
+- With all four cutovers combined locally, 275 documented Cargo invocations
+  and 28 direct command examples yielded 135 distinct help probes. All
+  parsed. On Linux we traced child processes for 27 `cargo xtask` launches
+  covering the 17 command groups. These included help, CI prerequisites,
+  patch validation, 66 public ROMs, a site build and both shader banks.
+  They ran the selected Rust packages and launched no Python interpreter.
+  The trace did not cover every workflow or upstream build.
 - All 66 generated cartridge images matched the legacy writer byte for byte.
   For the eight host archives, 7-Zip 25.01 found identical paths, methods,
   block assignments and extracted contents. File times and password salts vary.
@@ -142,9 +178,33 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
   and started the workload despite the 15 s deadline. Bounded I/O rejected
   the sample after 15.025 s and skipped the workload. Simulated WSL and
   Linux tests do not establish Windows timing or UI behavior.
+  The [Windows x64 MSVC run](https://github.com/boburning/pinch64/actions/runs/52715027786/job/163146388391)
+  separately exercised real contention, abandoned ownership, child arguments
+  and exit status, and both clocks through process exit. The interactive
+  Resume and Pause sequence still needs desktop verification.
 - At fixed revision and time, all eight site files matched their predecessors
   byte for byte with zero and 24 releases, 345 revision entries and 458
   observations. Both reported the same missing archive parent (1191 → 1122).
+- Two unpatched nemu64-test runs took 625 and 620 requests. Both returned
+  all 1,121 entries (4,742 checks) in the published order with no
+  skips or drops. A separate five-request run exercised stopped attempts,
+  interruption and identity-checked resume. The shader checks agreed with
+  the previous reader on 37 default and 28 storage32 modules.
+- Built [both delay-slot ROMs](../../conformance/vr4300-delay-slot) with
+  libdragon `98154daf` and mips64-elf GCC 16.2.0 (package `37360615130`).
+  Rust and the verifier at `6e9414b3` printed identical addresses, words
+  and hashes. Both failed on a damaged branch, title and packed payload
+  in separate trials. Both probes reached `P64-SLOT DONE` in Pinch64 over
+  12 fields. Original hardware remains a separate source of evidence.
+- The replacement control clients matched 139 requests across 19 synthetic
+  scenarios. A stalled child now reports the host deadline consistently.
+  Against the real offscreen SDL desktop, the two positive cases passed.
+  Negative controls reported exactly the first port's button bytes and
+  the second launch's final SRAM word. The ordinary save advanced from 0
+  to 1. In the documented ten-reply control session, only port 3 requested
+  vibration and only its own guest input stopped the request.
+  The uinput setup and 23 batches of events were checked without devices.
+  These checks establish neither OS routing nor actual motor operation.
 - Against the prior C++ decisions at `90871234`, 8,976 feature, memory
   and ranking cases agreed. Each RDRAM path passed 132 tests on Mesa
   llvmpipe 25.0.7. Running the forced-index check separately used two
@@ -172,6 +232,11 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 
   Installation excluding compilation took 95.85 and 950.05 ms respectively.
   The measurements describe this shared Linux host. Timing was not a merge gate.
+  In a separate disposable clone, Git 2.56.1 and Codex CLI 0.172.0-alpha.2
+  with fixed loopback responses exercised ten installed events. Discovery
+  worked from the clone, a linked worktree and their subdirectories. The
+  client withheld trust after a binary change. Rollback and uninstall
+  restored the original state.
 
 ## Provisioning decision
 

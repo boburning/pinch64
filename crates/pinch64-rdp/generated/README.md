@@ -88,15 +88,16 @@ recheck both banks, the native sizes, data layouts, capabilities and
 
 ## Validate the banks
 
-With Python 3 and Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on
-`PATH`, run the checks from the repository root. The second check also
-needs `spirv-dis`. It compares the resolver and each reflection record
+With Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on `PATH`, run
+the [checks](../../pinch64-conformance/src/shader.rs) from the Pinch64
+root. The second check also needs `spirv-dis`. It compares the resolver
+and each reflection record
 against the default bank, checks the capability set and rejects arithmetic
 types of other widths.
 
 ```sh
-python3 tools/graphics/validate_shader_bank.py
-python3 tools/graphics/validate_shader_bank.py --storage32 crates/pinch64-rdp/generated/storage32.hpp
+cargo xtask conformance shader-bank
+cargo xtask conformance shader-bank --storage32 crates/pinch64-rdp/generated/storage32.hpp
 ```
 
 Pass a generated header as an argument to check a candidate before replacing

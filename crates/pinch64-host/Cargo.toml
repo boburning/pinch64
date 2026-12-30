@@ -33,7 +33,7 @@ sha2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Platform O_NONBLOCK for opening save destinations before locking.
-libc = { version = "0.2", default-features = false }
+libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Observe short-lived directory entries during first publication.

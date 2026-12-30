@@ -21,9 +21,11 @@ on Windows) to use that optimized binary. Compile it in the trusted
 checkout before providing GitHub credentials to a command that needs them.
 
 Cargo owns the dependencies for archive I/O, checksums, X11 and native
-API bindings. The package commands require no Python interpreter or Xlib
-module. The Alpine AppImage build still uses Meson, which needs Python
-inside the build container. Other project tools have their own prerequisites.
+API bindings. The Rust packager runs no Python scripts and needs no
+Python Xlib module. Keep the dependencies of the external tools it calls.
+Meson needs Python inside the Alpine AppImage build. On Linux, install
+GDB with its distribution dependencies for the symbol check. Some GDB
+builds link `libpython` even when running in batch mode.
 
 ## Vulkan driver check
 

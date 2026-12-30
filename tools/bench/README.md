@@ -2169,6 +2169,34 @@ the map must preserve the guest reports and fail both coverage checks.
 Both trials generate their cartridges, maps, plans and recordings in
 temporary storage. CI runs them on Linux x86-64.
 
+To build the map yourself, use the same two binaries on the public
+`compute.z64` fixture. Place functions from two fields, then score the
+map against three fields. Keep the second record out of `map-build`.
+`map-share` measures mapped retirements. The trial measures actual
+compiled execution and checks replay.
+
+```sh
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d)
+  printf 'Trial directory %s\n' "$work"
+  cargo xtask roms "$work/roms" > "$work/images.txt"
+  rom="$work/roms/compute.z64"
+  map="$work/compute.toml"
+  target/debug/pinch64 cartridge run --fields 2 --retire-record "$work/seed.json" "$rom"
+  cargo xtask program map-build --out "$map" "$rom" "$work/seed.json"
+  target/debug/pinch64 cartridge run --fields 3 --retire-record "$work/check.json" "$rom"
+  cargo xtask program map-share "$work/check.json" "$map" "$rom"
+  cargo xtask program native-trial --binary target/debug/pinch64-hybrid \
+    --map "$map" --image "$rom" --work "$work/trial" --fields 2 "$rom"
+)
+```
+
+Expect all nine conditions to pass. The longer exact run shares its
+opening with the seed, so this example does not establish coverage of a
+different route. Remove the temporary directory after inspecting the results.
+
 For a separate local trial choose an existing private parent, a symbol
 map and the big-endian image that supplies its bytes. The boot cartridge
 can differ from the [image used for planning](#derive-an-image-from-guest-memory).
@@ -2212,7 +2240,10 @@ workload cannot qualify performance, adoption or a release.
 ### Build a code map from retire records
 
 For a prepared run, [rebuild from fallback](#rebuild-a-map-from-fallback)
-with the original records and a separate run receipt.
+with the original records and a separate run receipt. The `--holdout`
+option compares coverage before and after such a rebuild and requires
+`--fallback-record`. To check a single map on an independent record,
+use [`map-share`](#measure-the-share-of-a-run-inside-a-code-map).
 
 `map-build` builds the map that `map-share` scores. It reads the
 cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)
@@ -2775,11 +2806,13 @@ cargo xtask program explore image --binary target/release/pinch64 --work "$work/
   positions for 4 to 90 fields; `walk` is `play` without START, the pad
   and L; `idle` holds nothing. A snapshot is drawn more often when it
   found more, was tried less and came later.
-- **`script`** writes a start script for what a game's menus need: each
-  `FIRST:EVERY:COUNT:BUTTONS` is `COUNT` presses of the hexadecimal
-  `BUTTONS`, `EVERY` fields apart from field `FIRST`, held for `--hold`
-  fields (default 3). Which presses a game needs is the caller's
-  knowledge of that game and goes in the recipe, not in this tool.
+- **`script`** writes menu input from the caller's recipe.
+  `FIRST:EVERY:COUNT:BUTTONS` schedules `COUNT` presses of the hexadecimal
+  mask `BUTTONS`, `EVERY` fields apart from field `FIRST`. Each press
+  lasts `--hold` fields (default 3). Reserve a separate release field
+  before the next press and within `--fields`. For instance,
+  `--fields 4 --hold 1 0:2:2:1000` presses Start on fields 0 and 2
+  and releases it on fields 1 and 3.
 - **`image`** runs one field past each kept snapshot with
   `--memory-out`, picks the dump that holds the most retired pairs at
   their RDRAM addresses, then the one that adds most, until a dump adds

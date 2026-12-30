@@ -98,8 +98,10 @@ enum Action {
     Script {
         #[arg(long)]
         out: PathBuf,
+        /// Total fields, including the final release.
         #[arg(long,value_parser=count::<u32>)]
         fields: u32,
+        /// Fields per press. Leave a release field before the next press.
         #[arg(long,default_value="3",value_parser=count::<u32>)]
         hold: u32,
         #[arg(required = true, value_name = "FIRST:EVERY:COUNT:BUTTONS")]
