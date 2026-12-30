@@ -4228,7 +4228,8 @@ and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
 contracts, and datagrams no player sends. A link that is cut twice for
 longer than a connection lasts comes back for the guest alone, and no entry is
-lost. They also cover a
+lost. A host goes on without guests who are connected but silent only when
+told, not before 5 seconds, and not once they answer. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
@@ -4263,7 +4264,7 @@ test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
 actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, on the cartridge and on a Controller Pak, giving up on either side, a player who asks to come in
-without an invitation, a host that was asked ten times, a stalled player,
+without an invitation, a host that was asked ten times, a stalled player that is waited for or given up,
 pauses that either side starts and ends, one who leaves, a link that is cut
 in play and in a pause until it is back or one goes on alone, a game that
 is writing to its Pak when asked to restart, one that is slow for each of the

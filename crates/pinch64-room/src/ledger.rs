@@ -459,6 +459,14 @@ impl Ledger {
         })
     }
 
+    /// Whether this peer's link is there and the next request still lacks its
+    /// entry. It was long given all that it needs to send that, so no other
+    /// peer keeps it.
+    pub fn lacks(&self, peer: usize) -> bool {
+        let peer = &self.peers[peer];
+        self.submitted > self.taken && self.taken >= self.delay && peer.owes() && !peer.away
+    }
+
     /// Whether this player's link to another one is cut.
     pub fn away(&self) -> bool {
         self.peers.iter().any(|peer| peer.away)
@@ -478,6 +486,13 @@ impl Ledger {
             self.peers
                 .iter()
                 .any(|peer| own(peer) && peer.ports[port] || others(peer)[port])
+        })
+    }
+
+    /// The ports of the players at the other ends of the links that `are` so.
+    pub fn ports_of(&self, are: impl Fn(usize) -> bool) -> Ports {
+        std::array::from_fn(|port| {
+            (0..self.peers.len()).any(|at| self.peers[at].ports[port] && are(at))
         })
     }
 
@@ -767,6 +782,34 @@ mod tests {
                 assert!(players.iter().all(|player| player.rests_from.is_none()));
                 assert!(players.iter().all(|player| player.parted.is_none()));
             }
+        }
+    }
+
+    /// Only a player who has asked for its next request waits for another one.
+    #[test]
+    fn a_player_lacks_an_entry_once_it_waits_for_it() {
+        for delay in [0, 2] {
+            let [mut ours, mut theirs] = pair(delay);
+            for request in 0..delay {
+                ours.submit(pads(0, request), 0);
+                assert!(!ours.lacks(0));
+                assert!(ours.take().is_some());
+            }
+            assert!(!ours.lacks(0));
+            ours.submit(pads(0, delay), 0);
+            assert!(ours.lacks(0) && ours.take().is_none());
+            ours.peers[0].away = true;
+            assert!(!ours.lacks(0));
+            ours.peers[0].away = false;
+            theirs.submit(pads(1, 0), 0);
+            ours.receive(0, &theirs.datagram(0), Instant::now())
+                .unwrap();
+            assert!(!ours.lacks(0));
+            assert!(ours.take().is_some() && !ours.lacks(0));
+            ours.submit(pads(0, delay + 1), 0);
+            assert!(ours.lacks(0));
+            ours.part(0, Reason::Lost);
+            assert!(!ours.lacks(0));
         }
     }
 

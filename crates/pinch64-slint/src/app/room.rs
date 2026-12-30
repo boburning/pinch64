@@ -114,7 +114,8 @@ pub(super) struct Rooms {
     asked: Option<Instant>,
     /// This player ends the game although its progress can't be written.
     lose: bool,
-    /// The menu opened because the link was cut, and closes with that.
+    /// The menu opened because the game asked whether to go on without somebody,
+    /// and closes once it does not any more.
     cut: bool,
     /// The phase of the game at the last look, or Home without one.
     phase: Phase,
@@ -312,15 +313,25 @@ fn numbers(ports: [bool; PORTS]) -> (i32, [i32; 3]) {
     (ports.iter().filter(|&&ours| ours).count() as i32, numbers)
 }
 
-/// Whose link is cut in a room with several others. Without its host, a guest
-/// has nobody to tell apart.
+/// Whose link is cut in a room with several others, and at the host, who does
+/// not answer. Without its host, a guest has nobody to tell apart.
 fn cut_off(ui: &AppWindow, room: &RoomView) -> SharedString {
-    let (count, [first, second, third]) = numbers(room.away_ports);
-    if count == 0 || room.guests < 2 || room.away && !room.hosts {
+    if room.guests < 2 || room.away && !room.hosts {
         return SharedString::default();
     }
     let text = ui.global::<RoomMessages>();
-    text.invoke_cut_off(count, first, second, third)
+    let cut = match numbers(room.away_ports) {
+        (0, _) => SharedString::default(),
+        (count, [first, second, third]) => text.invoke_cut_off(count, first, second, third),
+    };
+    let silent = match numbers(room.silent_ports) {
+        (0, _) => return cut,
+        (count, [first, second, third]) => text.invoke_silent(count, first, second, third),
+    };
+    if cut.is_empty() {
+        return silent;
+    }
+    text.invoke_both(cut, silent)
 }
 
 /// Who plays on this computer, and what the host brought to the game.
@@ -987,12 +998,12 @@ impl Desktop {
         }
         self.rooms.view.waiting = waiting;
         self.rooms.view.behind = room.is_some_and(|room| room.behind);
-        let away = room.is_some_and(|room| room.away);
-        let (cut, back) = (
-            away && !self.rooms.view.away,
-            !away && std::mem::take(&mut self.rooms.cut),
-        );
-        self.rooms.view.away = away;
+        // The game asks whether to go on without somebody, or does not any more.
+        let asks = room.is_some_and(RoomView::can_go_on);
+        let asked = self.rooms.view.away || self.rooms.view.silent;
+        let (cut, back) = (asks && !asked, !asks && std::mem::take(&mut self.rooms.cut));
+        self.rooms.view.away = room.is_some_and(|room| room.away);
+        self.rooms.view.silent = asks && !self.rooms.view.away;
         self.rooms.cut |= cut && !self.rooms.menu();
         // The delay stays when the other player leaves.
         self.rooms.view.late = room.map_or(0, |room| (room.delay * 1000 / 60) as i32);
@@ -2420,7 +2431,8 @@ mod tests {
         };
         let page = || rig.find("Back to pause menu").is_some();
         type Change = fn(&mut RoomView);
-        let news: [(Change, &str); 5] = [
+        let news: [(Change, &str); 6] = [
+            (|room| room.silent_ports[1] = true, "No answer"),
             (|room| room.away = true, "Connection lost"),
             (|room| room.away_ports[1] = true, "Paused"),
             (|room| room.departed = Some(Departure::Left), "Paused"),
@@ -2529,6 +2541,112 @@ mod tests {
         }
         see(&room);
         assert!(!page() && rig.find("End game without saving?").is_some());
+        rig.finish();
+    }
+
+    /// A guest whose computer is connected but sends nothing brings up the same
+    /// choice at the host as a cut link.
+    #[test]
+    fn a_silent_guest_asks_the_host_whether_to_wait() {
+        let rig = Rig::new();
+        let see = |room: &RoomView| {
+            rig.see(
+                Phase::Playing,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            settle();
+        };
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        rig.ui
+            .on_room_action(move |action, _| log.borrow_mut().push(action));
+        let enabled = |label: &str| rig.find(label).unwrap().accessible_enabled();
+        let ports = |ports: &[usize]| std::array::from_fn(|port| ports.contains(&(port + 1)));
+        let wait = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            settle();
+        };
+        let brief = || {
+            let text = rig.ui.global::<RoomMessages>();
+            text.invoke_brief_wait(rig.ui.get_room())
+        };
+        let mut room = RoomView {
+            ports: ports(&[1]),
+            hosts: true,
+            guests: 1,
+            waiting: true,
+            behind: true,
+            ..RoomView::default()
+        };
+        see(&room);
+        assert!(!rig.ui.get_room().menu);
+        room.silent_ports = ports(&[2]);
+        see(&room);
+        assert!(rig.ui.get_room().menu);
+        assert!(rig.find("No answer").is_some() && rig.find("Connection lost").is_none());
+        let why = "The other player’s computer is connected but doesn’t answer. The game stands still until it does. It then goes on where it stopped.";
+        assert!(rig.find(why).is_some());
+        // A key meant for the game keeps waiting.
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
+        assert_eq!(enabled("Play on without them"), Some(false));
+        wait(800);
+        assert_eq!(rig.announced(why), 1);
+        rig.press("Play on without them");
+        assert_eq!(seen.take(), [RoomAction::Alone]);
+        // It answers.
+        (room.silent_ports, room.waiting) = (ports(&[]), false);
+        see(&room);
+        assert!(!rig.ui.get_room().menu);
+        // This player chose to wait, and is not asked again about the same wait.
+        (room.silent_ports, room.waiting) = (ports(&[2]), true);
+        see(&room);
+        rig.app.borrow_mut().show_room_menu(false);
+        see(&room);
+        assert!(!rig.ui.get_room().menu);
+        assert_eq!(brief(), "The other computer doesn’t answer.");
+        let long =
+            "The other player’s computer doesn’t answer. In the menu, you can go on without them.";
+        assert!(rig.find(long).is_some());
+        (room.silent_ports, room.away) = (ports(&[]), true);
+        see(&room);
+        assert!(!rig.ui.get_room().menu);
+        assert_eq!(brief(), "Connection lost.");
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
+
+        // With more guests, it says whose computer that is.
+        room.guests = 3;
+        (room.away, room.silent_ports) = (false, ports(&[3]));
+        see(&room);
+        let silent = "The computer of player 3 doesn’t answer.";
+        assert!(rig.find("No answer").is_some());
+        let stands = "The game stands still until they are back. It then goes on where it stopped.";
+        assert!(rig.find(&format!("{silent} {stands}")).is_some());
+        assert_eq!(brief(), silent);
+        wait(800);
+        assert_eq!(enabled("Play on without them"), Some(true));
+        // Someone else's link is cut too, which this player has to see first.
+        (room.away, room.away_ports) = (true, ports(&[2]));
+        see(&room);
+        assert!(rig.find("Connection lost").is_some());
+        let both = format!("The connection to player 2 is lost. {silent}");
+        assert!(rig.find(&format!("{both} {stands}")).is_some());
+        assert_eq!(enabled("Play on without them"), Some(false));
+        wait(800);
+        assert_eq!(enabled("Play on without them"), Some(true));
+        // That one is back. The other one still does not answer.
+        (room.away, room.away_ports) = (false, ports(&[]));
+        see(&room);
+        assert!(rig.ui.get_room().menu && rig.find("No answer").is_some());
+        room.silent_ports = ports(&[3, 4]);
+        see(&room);
+        let two = "The computers of players 3 and 4 don’t answer.";
+        assert!(rig.find(&format!("{two} {stands}")).is_some());
+        room.silent_ports = ports(&[]);
+        see(&room);
+        assert!(!rig.ui.get_room().menu);
         rig.finish();
     }
 
