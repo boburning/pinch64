@@ -15,6 +15,7 @@ fn run(session: &mut CartridgeSession) {
         ),
         CartridgeField::Field
     );
+    session.finish_drawing();
 }
 
 fn boot() -> CartridgeSession {

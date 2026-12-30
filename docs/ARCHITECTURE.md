@@ -6646,9 +6646,13 @@ the same as when the field start waits, and drawing reaches the GPU at the
 same points of the guest's run. Because a request can return with drawing
 still in progress, a snapshot, a restore and cheats first wait for it, and
 another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
-error on the renderer's thread halts the session at the publication. Frontend
-devices, skipped pictures, rooms and sessions without a picture reader
-publish at the field start.
+error on the renderer's thread halts the session at the publication.
+
+On a frontend's device the session does the same for every field with a
+picture. Only the thread that runs requests may use the frontend's queue, so
+the commands and the scanout are submitted there, and only the wait for the
+GPU moves to the publication. Skipped pictures, rooms and sessions without a
+picture reader publish at the field start.
 
 The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That

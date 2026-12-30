@@ -1645,11 +1645,7 @@ pub mod test_support {
         }
 
         /// Read a retained image after delivery, as a delayed frontend would.
-        #[cfg(test)]
-        pub(super) fn read_retained_image(
-            held: &mut RetainedImage,
-            image: &ScanoutImage,
-        ) -> Vec<[u8; 4]> {
+        pub fn read_retained_image(held: &mut RetainedImage, image: &ScanoutImage) -> Vec<[u8; 4]> {
             let mut texels = vec![[0; 4]; (image.width * image.height) as usize];
             // SAFETY: `raw` is live, and `texels` holds every texel.
             check(unsafe {

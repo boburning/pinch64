@@ -407,7 +407,7 @@ impl Renderer {
 
     /// Whether [`Self::scan_out`] takes output that the machine still defers.
     pub(crate) fn sends_fields(&self) -> bool {
-        self.pend_pictures && !self.device.is_frontend()
+        self.pend_pictures || self.device.is_frontend()
     }
 
     pub(crate) fn retain_frame(&mut self, frame: Option<Scanout>) {
@@ -903,11 +903,7 @@ impl Renderer {
             debug_assert!(!filtered, "output is deferred only over plain storage");
             return self.send_field(&capture, registers);
         }
-        for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
-            self.rdp
-                .set_vi_register(register, value)
-                .map_err(RenderError::Renderer)?;
-        }
+        self.set_vi_registers(registers)?;
         if !picture {
             // The skipped field has no pixels for a later repeat to reuse.
             self.frame = None;
@@ -936,6 +932,15 @@ impl Renderer {
         Ok(())
     }
 
+    fn set_vi_registers(&mut self, registers: [u32; 14]) -> Result<(), RenderError> {
+        for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
+            self.rdp
+                .set_vi_register(register, value)
+                .map_err(RenderError::Renderer)?;
+        }
+        Ok(())
+    }
+
     /// Draw `capture` and scan the field out, without waiting for either. The
     /// drawing stays unpublished until the guest needs it or the next field
     /// starts.
@@ -950,6 +955,15 @@ impl Renderer {
         self.frame = None;
         self.pending = None;
         let (commands, targets) = self.prepare_capture(capture)?;
+        if self.device.is_frontend() {
+            // Only the thread that runs requests may use a frontend's queue.
+            self.rdp.submit(&commands).map_err(RenderError::Renderer)?;
+            self.set_vi_registers(registers)?;
+            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+            self.sent = Some(targets);
+            self.publications_in_context = 0;
+            return Ok(());
+        }
         #[cfg(test)]
         let commands = if self.refuse_field {
             CommandList::refused()
@@ -2985,6 +2999,109 @@ mod tests {
         }
     }
 
+    /// Run fields until one ends with its drawing still in progress.
+    fn run_until_sent(session: &mut crate::CartridgeSession) {
+        for _ in 0..8 {
+            session.run_field(pinch64_core::ControllerState::default());
+            if session.machine().rdp_output_sent() {
+                return;
+            }
+        }
+        panic!("no field was sent");
+    }
+
+    #[test]
+    fn a_frontend_device_draws_the_same_fields_without_waiting() {
+        use crate::CartridgeSession;
+        use pinch64_core::ControllerState;
+        use pinch64_rdp::test_support::TestFrontend;
+
+        for read in [true, false] {
+            let rom = multi_submission_rom(read);
+            let run = |frontend: Option<&TestFrontend>| {
+                let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+                let device = frontend.map_or(RdpDevice::Own, TestFrontend::device);
+                let mut renderer = Renderer::on_device(device, false).unwrap();
+                renderer.defer = true;
+                assert!(session.attach_renderer(renderer));
+                let mut fields = Vec::new();
+                let mut drawing = 0;
+                let mut kept = None;
+                for index in 0..10 {
+                    // A field without a picture must not disturb the next.
+                    session.set_pictures(index != 4);
+                    let field = session.run_field(ControllerState::default());
+                    drawing += u32::from(session.machine().rdp_output_sent());
+                    let picture = if frontend.is_some() {
+                        session.deliver_image().map(|image| {
+                            let mut held = session.retain_delivered_image().unwrap();
+                            TestFrontend::read_retained_image(&mut held, &image)
+                        })
+                    } else {
+                        session
+                            .take_frame()
+                            .map(|frame| frame.rgba)
+                            .filter(|pixels| !pixels.is_empty())
+                    };
+                    fields.push((field, session.machine().observe_cpu().time, picture));
+                    if index == 3 {
+                        kept = session.encoded_snapshot_parts();
+                    }
+                    if index == 6 {
+                        let snapshot = session.snapshot().unwrap();
+                        session.run_field(ControllerState::default());
+                        // Restored over drawing that is still in progress.
+                        session.restore(&snapshot).unwrap();
+                    }
+                    if let Some(frontend) = frontend.filter(|_| index == 7) {
+                        // The context goes away while a field is drawn.
+                        assert!(session.detach_renderer());
+                        assert_eq!(session.reattach_renderer(frontend.device()), Ok(true));
+                    }
+                }
+                assert!(frontend.is_some() || drawing == 0);
+                assert!(frontend.is_none() || read || drawing >= 4);
+                session.finish_drawing();
+                (fields, kept.unwrap(), session.machine().state_digest())
+            };
+            let owned = run(None);
+            assert!(owned.0.iter().filter(|field| field.2.is_some()).count() >= 4);
+            let frontend = TestFrontend::new().unwrap();
+            assert!(run(Some(&frontend)) == owned, "read: {read}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_frontend_renderer_leaves_its_drawing_unfinished() {
+        use crate::{CartridgeField, CartridgeSession, Halt};
+        use pinch64_core::ControllerState;
+        use pinch64_rdp::test_support::TestFrontend;
+
+        let frontend = TestFrontend::new().unwrap();
+        let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+        let mut renderer = Renderer::on_device(frontend.device(), false).unwrap();
+        renderer.defer = true;
+        assert!(session.attach_renderer(renderer));
+        run_until_sent(&mut session);
+        session.abandon_frontend_renderer();
+        // Nothing can publish it any more, and nothing may try.
+        session.finish_drawing();
+        assert!(session.snapshot().is_none());
+        assert!(matches!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Halted(Halt::Render(RenderError::Detached))
+        ));
+        // A reset on another device starts again.
+        session.reset();
+        assert_eq!(session.reattach_renderer(RdpDevice::Own), Ok(true));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        // Abandoned resources keep the device in use.
+        std::mem::forget(frontend);
+    }
+
     #[test]
     fn a_failed_restore_keeps_a_drawing_in_progress() {
         use crate::{CartridgeSession, RestoreError};
@@ -3031,13 +3148,7 @@ mod tests {
         renderer.defer = true;
         renderer.refuse_field = true;
         assert!(session.attach_renderer(renderer));
-        let mut fields = 0;
-        while !session.machine().rdp_output_sent() {
-            let field = session.run_field(ControllerState::default());
-            assert_eq!(field, CartridgeField::Field);
-            fields += 1;
-            assert!(fields < 8, "no field was sent");
-        }
+        run_until_sent(&mut session);
         assert!(session.take_pending_frame().unwrap().finish().is_err());
         assert!(matches!(
             session.run_field(ControllerState::default()),

@@ -277,7 +277,6 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_test_instance_destroy(owner: *mut TestInstance);
     pub(crate) fn p64_rdp_retain_delivered_image(rdp: *const Rdp) -> *mut RetainedImage;
     pub(crate) fn p64_rdp_release_image(held: *mut RetainedImage);
-    #[cfg(test)]
     pub(crate) fn p64_rdp_test_read_retained_image(
         held: *mut RetainedImage,
         out: *mut u8,
