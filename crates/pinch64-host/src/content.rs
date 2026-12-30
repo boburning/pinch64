@@ -36,13 +36,14 @@ const CHUNK: usize = 64 * 1024;
 // leaves unanswered.
 //
 // The limits above already bound the bytes read and decoded, so the work
-// ends on any storage that keeps answering. The budget is for the opens that
-// nobody can stop. The player reads the Game Boy cartridge of a Transfer Pak
+// ends on any storage that keeps answering. The budget stays for the opens
+// that nobody can stop. This is the reason found in the code on December 30,
+// 2026; none was recorded when the budget was added. The player reads the Game Boy cartridge of a Transfer Pak
 // with a flag that nothing sets and names this deadline as its bound. A
 // confirmed recovery opens the game again and its player cannot cancel. The
 // cartridge diagnostic passes a flag that nothing sets. In the library
-// check, which stops only when its panel closes, the budget keeps one slow
-// file from holding up the others. The opening screen has Cancel but shows
+// check, which stops when its panel closes, a game starts or a new check
+// begins, the budget keeps one slow file from holding up the others. The opening screen has Cancel but shows
 // no progress, so without the budget a slow open looks like a hang.
 //
 // The cost is that a real game on slow storage is refused: 64 MiB in 15

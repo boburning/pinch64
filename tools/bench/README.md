@@ -848,9 +848,9 @@ host or of the order of runs cannot be told apart from a difference.
 half-width of the interval and its `below` is the reciprocal. The interval
 leaves out 1 only when the estimate is past one of them. These rounds at
 this spread cannot show a ratio nearer to 1 as a difference. A true ratio of
-exactly that size passes it in only about half of such runs. Quote the value
-from a control or an earlier run when a declaration says what its rounds can
-show. [#2475](https://github.com/boburning/pinch64/issues/2475) recorded a
+exactly that size passes it in only about half of such runs. When a
+declaration says what its rounds can show, quote this field from an earlier
+run of the same comparison, or `control.half_width` from a control file. [#2475](https://github.com/boburning/pinch64/issues/2475) recorded a
 missing control and a missing statement of this value as its own slips.
 
 `--resolve 1.03` reports how many rounds this spread needs for an

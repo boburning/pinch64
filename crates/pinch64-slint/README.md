@@ -336,7 +336,8 @@ it keeps one slow file from holding up the others. A game on a drive that
 reads only a few MiB each second can reach the limit too. Copy it to a
 faster drive. The limit does not end a read from a drive that does not
 answer.
-An entry and the same game in a raw cartridge file share progress.
+
+An archive entry and the same game in a raw cartridge file share progress.
 
 If a game can't open, Home shows the reason and focus returns to
 **Open game**, which carries the reason for screen readers. The same holds
