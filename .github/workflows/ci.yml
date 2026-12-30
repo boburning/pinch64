@@ -234,13 +234,11 @@ jobs:
           cargo test --locked -p pinch64-libretro --lib
           cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
 
-  tests:
-    name: Tests
+  headless:
+    name: Headless checks
     runs-on: ubuntu-24.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
-    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
-    # builds the pinned paraLLEl-RDP export with the C++ compiler.
     timeout-minutes: 20
     steps:
       - name: Check out the tested source
@@ -282,6 +280,26 @@ jobs:
           python3 -I -B research/pinch64-hybrid/tools/check_native_trial.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/trial.log"
           grep -Fxq 'test_all_nine_on_production_ipl3 (__main__.PublicTrial.test_all_nine_on_production_ipl3) ... ok' "$RUNNER_TEMP/trial.log"
           grep -Fxq 'test_equal_reports_can_miss_both_coverage_checks (__main__.PublicTrial.test_equal_reports_can_miss_both_coverage_checks) ... ok' "$RUNNER_TEMP/trial.log"
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
+    # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
+    # builds the pinned paraLLEl-RDP export with the C++ compiler.
+    timeout-minutes: 20
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
+          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
+          submodules: true
+      - name: Set up the native build
+        uses: ./.github/actions/native-setup
       - name: Run the workspace tests
         # Keep the player in the workspace graph. Ask Cargo whether selecting
         # just its library reuses the test executable we ran, without Slint.
@@ -436,7 +454,7 @@ jobs:
     name: Required
     # Report on every run, including after a failure or cancellation above.
     if: always()
-    needs: [scope, checks, lint, tests, rendered, arm64, windows]
+    needs: [scope, checks, lint, headless, tests, rendered, arm64, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -455,14 +473,14 @@ jobs:
             exit 1
           }
           # Every job of this workflow, so a job dropped from `needs` fails.
-          jq -e 'keys == ["arm64", "checks", "lint", "rendered", "scope", "tests", "windows"]' <<<"$NEEDS" >/dev/null ||
+          jq -e 'keys == ["arm64", "checks", "headless", "lint", "rendered", "scope", "tests", "windows"]' <<<"$NEEDS" >/dev/null ||
             unreadable
           entries="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")" || unreadable
           scope="$(jq -er .scope.result <<<"$NEEDS")" || unreadable
           status=0
           while read -r job result; do
             if [[ "$result" == success ]]; then continue; fi
-            if [[ "$result" == skipped && "$job" =~ ^(lint|tests|rendered|arm64|windows)$ &&
+            if [[ "$result" == skipped && "$job" =~ ^(lint|headless|tests|rendered|arm64|windows)$ &&
               "$scope" == success && "$NATIVE" == false ]]; then
               continue
             fi

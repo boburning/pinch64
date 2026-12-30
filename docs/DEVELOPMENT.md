@@ -1306,8 +1306,9 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes and
-manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
-checks to balance the jobs), tests, rendered checks, Arm64 native checks and
+manual dispatch. Parallel jobs on standard hosted runners cover check
+selection, repository checks, lint (including the core and libretro),
+headless checks, workspace tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 
 Run `cargo xtask ci verify --help` to list steps that require more than
@@ -1396,9 +1397,14 @@ integration: unrelated work can merge while `main` has a known advisory.
 
 The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
-for a passing case specific to each native feature. The network room
-stays in Tests with the other headless and player work.
-The Linux lint and test jobs select the [opt-in whole-function
+for a passing case specific to each native feature.
+
+The `Headless checks` job runs the two-process network room, builds the
+ordinary CLI and checks the interpreters and generated code. To keep both
+jobs within 20 minutes, it runs in parallel with `Tests`. The latter runs
+the workspace, standalone player and full-disk room checks together.
+
+The Linux lint and headless jobs select the [opt-in whole-function
 compiler](../tools/bench/README.md#compile-a-native-function-plan),
 [CPU interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter)
 and [RSP interpreter](../tools/bench/README.md#check-the-headless-rsp-interpreter)
@@ -1411,7 +1417,7 @@ For [compiled RSP regions](../tools/bench/README.md#check-compiled-rsp-regions),
 require the named comparisons across word budgets and the cases for loops,
 jumps, slots, replaced IMEM, polls, partial exits and invalid inputs.
 Require words retired in the region as well as agreement with the interpreter.
-The test job also runs the ordinary CLI by default, compiles a synthetic
+The headless job also runs the ordinary CLI by default, compiles a synthetic
 plan with Clang and checks the output without loading it. A separate
 [instruction comparison](../tools/bench/README.md#compare-cpu-instructions-across-engines)
 executes freshly built functions from authored words. Require the named
