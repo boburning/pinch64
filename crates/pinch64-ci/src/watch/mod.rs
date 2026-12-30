@@ -79,7 +79,7 @@ fn main_note(api: &mut impl Api) -> String {
             )
         }
         Ok(Some(main)) => format!(
-            "MAIN CI FAILED on {} {}\nFix it forward before merging related work. Unrelated work can continue.",
+            "MAIN CI FAILED on {} {}\nCheck for an existing fix, or claim one and fix it forward before merging related work. Unrelated work can continue.",
             main.sha, main.url
         ),
         Ok(None) => "No recent main CI run has finished. This does not hold up the PR.".into(),
@@ -268,6 +268,7 @@ impl Wait {
                 if self.pr.is_some() {
                     success.message.push('\n');
                     success.message.push_str(&main_note(api));
+                    ensure!(!interrupted.load(Ordering::Relaxed), "Interrupted");
                 }
                 return Ok(success.message);
             }

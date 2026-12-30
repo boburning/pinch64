@@ -154,8 +154,8 @@ pub struct MainResult {
 
 /// The newest `main` push that has a result. Skip unfinished pushes and those
 /// that a newer push replaced before they ran, so waiting is never needed.
-/// GitHub also calls a run canceled when a job timed out. Its failed
-/// `Required` job tells the two apart.
+/// GitHub also calls a run canceled when a job timed out or someone stopped it.
+/// Its failed `Required` job tells those from a replaced push.
 pub fn main_result(mut get: impl FnMut(&str) -> Result<Value>) -> Result<Option<MainResult>> {
     let data = get("actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20")?;
     let runs = data["workflow_runs"]

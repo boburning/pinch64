@@ -185,6 +185,18 @@ fn main_result_skips_unfinished_and_replaced_pushes_and_catches_timeouts() {
     );
     assert_eq!(state(&[&pending, &failed, &passed]), Some((false, false)));
     assert_eq!(state(&[&timed_out, &passed]), Some((false, false)));
+    for (field, value) in [("name", "Tests"), ("conclusion", "failure")] {
+        let incomplete = main_result(|path| {
+            if path.contains("/runs?") {
+                return Ok(json!({"workflow_runs":[&passed]}));
+            }
+            let mut job = job();
+            job["run_id"] = json!(5);
+            job[field] = json!(value);
+            Ok(json!({"total_count":1,"jobs":[job]}))
+        });
+        assert!(incomplete.is_err(), "{field}");
+    }
     let mut foreign = passed.clone();
     foreign["event"] = json!("workflow_dispatch");
     assert!(result(&[&foreign]).is_err());

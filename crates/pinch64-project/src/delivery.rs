@@ -340,7 +340,7 @@ fn integration(api: &mut dyn Api, merges: &[&str], tip: &str) -> Result<Value> {
             let contained = contains(api, &newest.sha, merge)?;
             ensure!(
                 !contained || newest.passed,
-                "main CI failed with this merge at {}. Fix it forward, or supply main_sha of a passing push that contains the merge.",
+                "main CI failed with this merge at {}. Check for an existing fix, or claim one and fix it forward. Run this again after main passes, or supply main_sha of a passing push that contains the merge.",
                 newest.url
             );
             covers &= contained;

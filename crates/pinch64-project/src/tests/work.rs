@@ -384,7 +384,7 @@ fn an_unfinished_main_run_does_not_hold_up_completion_but_a_failure_does() {
                     assert!(result["comment"].as_str().unwrap().contains(text), "{runs}");
                 }
                 None => assert!(
-                    format!("{:#}", result.unwrap_err()).contains("Fix it forward"),
+                    format!("{:#}", result.unwrap_err()).contains("fix it forward"),
                     "{runs}"
                 ),
             }

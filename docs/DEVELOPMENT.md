@@ -664,7 +664,8 @@ green CI alone cannot supply it.
 The task helper's finish operation checks mechanical evidence and records the
 implementer's disposition. It records the newest `main` result that covers the
 merge, or that none has finished. It refuses while that newest result is a failure
-that includes the merge. The implementer still assesses each acceptance
+that includes the merge. Then leave the issue in Verification with a handoff,
+move on, and run the same input again once `main` passes. The implementer still assesses each acceptance
 criterion and confirms that the review covers the delivered candidate. Missing,
 contradictory or inaccessible evidence leaves the work open. Closing one child
 does not close a parent or milestone. Reopen work when evidence contradicts its
@@ -1628,10 +1629,11 @@ pending run for that workflow so newer pushes replace pending work, without
 queuing every intermediate merge. Other verification workflows retain their
 existing supersession rules. Keep manual qualification independent. A canceled
 run cannot verify its commit or supply a baseline for the next push. An
-unfinished `main` run never holds up a merge. When `main` fails, fix it forward
-in a new PR before merging related work. Unrelated work continues. Whoever sees
-the failure first checks for an existing fix, then claims it on the issue that
-owns the broken behavior.
+unfinished `main` run never holds up a merge. Whoever first sees `main` fail
+checks for an existing fix, then claims it on the issue that owns the broken
+behavior. Re-run the failed job once for a diagnosed transient. Otherwise fix
+it forward in a new PR. Related work merges after the fix. Unrelated work
+continues.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.
