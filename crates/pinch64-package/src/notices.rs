@@ -24,6 +24,7 @@ use std::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub(crate) mod player;
 mod renderer;
 
 pub(crate) const TABLE: &str =
@@ -36,6 +37,21 @@ pub(crate) struct Linked {
     pub directory: PathBuf,
     pub local: bool,
     pub extra: Vec<PathBuf>,
+}
+
+pub(crate) fn package<'a>(packages: &'a [Value], name: &str) -> Result<(&'a str, &'a Path)> {
+    let mut entries = packages.iter().filter(|v| v["name"] == name);
+    let item = entries.next().with_context(|| format!("missing {name}"))?;
+    ensure!(
+        entries.next().is_none(),
+        "expected exactly one version of {name}"
+    );
+    Ok((
+        field(item, "version")?,
+        Path::new(field(item, "manifest_path")?)
+            .parent()
+            .context("missing crate directory")?,
+    ))
 }
 
 pub(crate) fn linked(
@@ -199,6 +215,7 @@ pub(crate) fn component(
 pub(crate) struct Notices {
     pub rustc: String,
     pub rows: String,
+    pub checksums: Checksums,
     pub components: Vec<Value>,
 }
 
@@ -291,6 +308,7 @@ pub(crate) fn collect(build: &Build<'_>, stage: &Stage, linked: &[Linked]) -> Re
     Ok(Notices {
         rustc,
         rows,
+        checksums,
         components,
     })
 }

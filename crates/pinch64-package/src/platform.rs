@@ -9,6 +9,7 @@ pub(crate) enum Platform {
     Windows,
 }
 
+pub(crate) const PLAYER: &str = "pinch64-player-candidate/v1";
 pub(crate) const CORE: &str = "pinch64-libretro-package/v1";
 pub(crate) const SYMBOLS: &str = "pinch64-libretro-symbols/v1";
 
@@ -24,6 +25,13 @@ impl Platform {
             Self::Linux => "linux",
             Self::Windows => "windows",
         }
+    }
+    pub(crate) fn player_name(self, short: &str) -> String {
+        let ext = match self {
+            Self::Linux => "tar.gz",
+            Self::Windows => "zip",
+        };
+        format!("pinch64-player-{short}-{}.{ext}", self.target())
     }
     pub(crate) fn core_base(self, short: &str) -> String {
         format!("pinch64_libretro-{short}-{}-x86_64", self.os())
@@ -49,6 +57,12 @@ impl Platform {
         match self {
             Self::Linux => "pinch64_libretro.so",
             Self::Windows => "pinch64_libretro.dll",
+        }
+    }
+    pub(crate) fn player_file(self) -> &'static str {
+        match self {
+            Self::Linux => "bin/pinch64",
+            Self::Windows => "pinch64.exe",
         }
     }
 }

@@ -2,6 +2,12 @@
 //! Only load packages produced locally or by the trusted build jobs.
 
 mod libretro;
+mod player;
+pub use player::CheckPlayer;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use player::fixtures;
+#[cfg(target_os = "linux")]
+pub(crate) use player::unpack;
 mod probe;
 pub use libretro::CheckLibretro;
 pub use probe::Probe;
@@ -15,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn single(dir: &Path, prefix: &str, suffix: &str) -> Result<PathBuf> {
+pub(crate) fn single(dir: &Path, prefix: &str, suffix: &str) -> Result<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir)? {
         let item = entry?;

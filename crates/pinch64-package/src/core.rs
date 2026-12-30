@@ -13,6 +13,7 @@ use crate::{
     platform::{CORE, Platform, SYMBOLS},
     runtime,
     stage::Stage,
+    training,
 };
 use anyhow::{Context, Result, ensure};
 use pinch64_ci::WEB;
@@ -203,12 +204,20 @@ fn command(platform: Platform) -> Vec<&'static str> {
     args
 }
 
-pub(crate) fn build(build: &mut Build<'_>, registry: Option<&str>) -> Result<Artifacts> {
+pub(crate) fn build(build: &mut Build<'_>, registry: Option<&str>, pgo: bool) -> Result<Artifacts> {
     flags(build, registry)?;
     let platform = build.platform;
     let windows = platform == Platform::Windows;
     let rev = build.revision;
     let args = command(platform);
+    // Also check the graph on untrained pull requests. They must not make
+    // the next release incompatible with the headless trainer.
+    training::features(build, PACKAGE)?;
+    let profile = if pgo {
+        Some(training::train(build, &args)?)
+    } else {
+        None
+    };
     // Omitting --target on this native build lets the maps reach proc macros.
     check(build.command("cargo").args(&args))?;
     let (library, debug, id) = split(build)?;
@@ -230,24 +239,16 @@ pub(crate) fn build(build: &mut Build<'_>, registry: Option<&str>) -> Result<Art
     }
     let binary_sha = files[file].clone();
     let tool = |name: &str| build.version(name).unwrap_or_else(|_| "unavailable".into());
-    let display = args
-        .iter()
-        .map(|arg| {
-            if arg.contains('"') {
-                format!("'{arg}'")
-            } else {
-                arg.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
     let mut manifest = json!({
         "format":CORE,"commit":rev.commit,"parallel_rdp_export":rev.renderer,"source_date_epoch":rev.epoch,
-        "target":platform.target(),"cargo_command":format!("cargo {display}"),"rustc":rustc,"cargo":build.version("cargo")?,
+        "target":platform.target(),"cargo_command":training::describe(&args),"rustc":rustc,"cargo":build.version("cargo")?,
         "cc":tool(build.get("CC","cc")),"cxx":tool(build.get("CXX","c++")),"ld":tool(if windows{"lld-link"}else{"ld"}),
         "packager":concat!("pinch64-package ",env!("CARGO_PKG_VERSION")),"compression":"flate2/zlib-rs",
         "runtime_floor":runtime::floor(platform,&library)?,"build_id":id,"missing_license_texts":[],"files":files
     });
+    if let Some(profile) = profile {
+        manifest["profile_guided"] = profile;
+    }
     let rust = "path prefixes mapped to /pinch64, /target and /cargo";
     if windows {
         manifest["rustflags"] = json!(format!(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Inspect the produced binary, independent of the toolchain's advertised versions.
 
+pub(crate) mod desktop;
 use crate::{output, platform::Platform};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;

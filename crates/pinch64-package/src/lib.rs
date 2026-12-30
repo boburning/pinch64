@@ -5,17 +5,24 @@ use anyhow::{Context, Result, ensure};
 use std::process::{Command, Stdio};
 
 pub mod advisories;
+pub mod appimage;
 mod archive;
 mod build;
 mod core;
+mod driver;
+pub use driver::Driver;
 mod guest;
 mod notices;
 mod runtime;
 mod stage;
+mod training;
 pub mod verify;
 pub use build::BuildArgs;
 pub mod inputs;
 mod platform;
+mod player;
+pub use player::Player;
+pub mod release;
 mod source;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";

@@ -21,7 +21,7 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-sys
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"], optional = true }
 flate2 = { workspace = true, optional = true }
 # Raw LZMA and LZMA2 decoding for 7z. Without `optimization` it has no unsafe code.
-lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"], optional = true }
+lzma-rust2 = { workspace = true, optional = true }
 crc32fast.workspace = true
 # Cartridge rendering and VI scanout on a Vulkan device. Off by default so GPU-free
 # consumers do not build the C++ renderer.

@@ -37,6 +37,9 @@ pub struct BuildArgs {
     /// Compare two builds. With --source, rebuild offline with an empty Cargo home.
     #[arg(long)]
     verify: bool,
+    /// Train the profile with public cartridges and a 3D scene.
+    #[arg(long)]
+    pub(crate) pgo: bool,
 }
 
 pub(crate) struct Build<'a> {
@@ -225,7 +228,9 @@ pub(crate) struct Artifacts {
 
 impl BuildArgs {
     pub fn libretro(self) -> Result<()> {
-        self.produce(false, |build, registry, _| core::build(build, registry))
+        self.produce(false, |build, registry, _| {
+            core::build(build, registry, self.pgo)
+        })
     }
 
     pub(crate) fn produce(

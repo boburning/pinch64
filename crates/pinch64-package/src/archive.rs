@@ -5,7 +5,7 @@ use crate::inputs::{check_name, regular_files};
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, GzBuilder, read::MultiGzDecoder, write::GzEncoder};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
@@ -165,7 +165,8 @@ pub(crate) fn unpack(stage: &Path, name: &str, mode: u32, mut contents: impl Rea
 }
 
 /// Used for the complete package checks, never for arbitrary source archives.
-pub(crate) fn extract(package: &Path, dest: &Path) -> Result<()> {
+pub(crate) fn extract(package: &Path, dest: &Path) -> Result<BTreeMap<String, u32>> {
+    let mut modes = BTreeMap::new();
     fs::create_dir(dest)?;
     let mut seen = BTreeSet::new();
     let mut install = |name: &str, mode: u32, data: &mut dyn Read| -> Result<()> {
@@ -173,6 +174,7 @@ pub(crate) fn extract(package: &Path, dest: &Path) -> Result<()> {
             seen.insert(name.to_lowercase()),
             "duplicate package path {name}"
         );
+        modes.insert(name.to_owned(), mode);
         unpack(dest, name, mode, data)
     };
     if package.extension().is_some_and(|s| s == "zip") {
@@ -187,7 +189,7 @@ pub(crate) fn extract(package: &Path, dest: &Path) -> Result<()> {
             install(name, header.mode()?, data)
         })?;
     }
-    Ok(())
+    Ok(modes)
 }
 
 #[cfg(test)]

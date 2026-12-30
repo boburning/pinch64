@@ -18,7 +18,7 @@ use std::{
 };
 
 const CONFIG: &str = ".cargo/config.toml";
-const VENDOR: &str = r#"# Build from the crates in vendor/ without the network.
+pub(crate) const VENDOR: &str = r#"# Build from the crates in vendor/ without the network.
 [source.crates-io]
 replace-with = "vendored-sources"
 
@@ -190,6 +190,22 @@ fn add(entries: &mut BTreeMap<String, Entry>, name: &str, entry: Entry) -> Resul
     Ok(())
 }
 
+fn check_alias(input: &[u8]) -> Result<()> {
+    let tables = toml::from_str::<toml::Table>(std::str::from_utf8(input)?)?;
+    ensure!(
+        tables.len() == 1
+            && tables
+                .get("alias")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|a| a.len() == 1
+                    && a.get("xtask")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())),
+        "review the source archive's Cargo configuration"
+    );
+    Ok(())
+}
+
 fn prepare(
     entries: &mut BTreeMap<String, Entry>,
     commit: &str,
@@ -201,19 +217,13 @@ fn prepare(
     }
     // Preserve the selected checkout's alias. Refuse to combine unknown
     // Cargo settings with source replacement until their effect is reviewed.
+    ensure!(
+        !entries.contains_key(".cargo/config"),
+        "legacy .cargo/config shadows config.toml"
+    );
     let mut config = Vec::new();
     if let Some(Entry::Bytes(_, aliases)) = entries.remove(CONFIG) {
-        let tables = toml::from_str::<toml::Table>(std::str::from_utf8(&aliases)?)?;
-        ensure!(
-            tables.len() == 1
-                && tables
-                    .get("alias")
-                    .and_then(toml::Value::as_table)
-                    .is_some_and(
-                        |a| a.len() == 1 && a.get("xtask").is_some_and(toml::Value::is_str)
-                    ),
-            "review the source archive's Cargo configuration"
-        );
+        check_alias(&aliases)?;
         config.extend_from_slice(&aliases);
         config.push(b'\n');
     }
@@ -304,7 +314,25 @@ pub(crate) fn receipt(
         if name.starts_with(&format!("{SUBMODULE}/")) {
             required.remove(SUBMODULE);
         }
-        let hash = if let Some(dest) = dest {
+        ensure!(
+            name != ".cargo/config",
+            "legacy .cargo/config shadows config.toml"
+        );
+        let hash = if name == CONFIG {
+            let mut config = Vec::new();
+            data.read_to_end(&mut config)?;
+            let aliases = config
+                .strip_suffix(VENDOR.as_bytes())
+                .context("missing vendored source configuration")?;
+            // Older commits predate xtask and supply no aliases.
+            if !aliases.is_empty() {
+                check_alias(aliases)?;
+            }
+            if let Some(dest) = dest {
+                archive::unpack(dest, name, header.mode()?, config.as_slice())?;
+            }
+            Sha256::digest(&config)
+        } else if let Some(dest) = dest {
             archive::unpack(dest, name, header.mode()?, data)?;
             digest_reader(File::open(dest.join(name))?)?
         } else {
@@ -408,10 +436,25 @@ mod tests {
         let vendor = tmp.path().join("vendor");
         let mut entries = sample(&vendor)?;
         let out = tmp.path().join("incomplete.tar.gz");
+        for bad in [
+            b"[alias]\nxtask = \"bad\"\n".to_vec(),
+            format!("[build]\ntarget = \"test\"\n{VENDOR}").into_bytes(),
+            format!("[alias]\nxtask = \"\"\n{VENDOR}").into_bytes(),
+        ] {
+            entries.insert(CONFIG.into(), Entry::Bytes(0o644, bad));
+            let bad_out = tmp.path().join("bad.toml.tar.gz");
+            write(&entries, "pinch64-aaaaaaaaaaaa", &bad_out, 1)?;
+            assert!(receipt(&bad_out, A, B, None).is_err());
+            fs::remove_file(bad_out)?;
+        }
+        entries.insert(
+            CONFIG.into(),
+            Entry::Bytes(0o644, VENDOR.as_bytes().to_vec()),
+        );
         entries.remove("vendor/demo/data");
         write(&entries, "pinch64-aaaaaaaaaaaa", &out, 1)?;
         assert!(receipt(&out, A, B, None).is_err());
-        for name in ["SOURCE.md", CONFIG, "vendor/demo/data"] {
+        for name in ["SOURCE.md", CONFIG, ".cargo/config", "vendor/demo/data"] {
             let mut entries = BTreeMap::new();
             add(
                 &mut entries,

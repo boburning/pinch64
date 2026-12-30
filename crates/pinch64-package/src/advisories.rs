@@ -279,6 +279,9 @@ fn lookup(
     let mut found = Vec::new();
     for research in [false, true] {
         let mut cmd = Command::new("cargo-deny");
+        // The planner authenticates the GitHub queries. The candidate Cargo
+        // graph and its configuration need no repository credentials.
+        cmd.env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
         cmd.current_dir(root).args(["--format", "json", "--locked"]);
         if research {
             cmd.arg("--config")

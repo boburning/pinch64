@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The workflow revision makes policy decisions. The selected revision supplies
+//! its manifest, the non-executable compatibility marker and the build inputs.
+//! Only the workflow YAML reserves a tag, uploads assets or dispatches Pages.
+
+use super::{
+    assemble::{self, NOTES},
+    history,
+    plan::{Blocked, Decision, Request, Selection},
+    preview,
+};
+use crate::{advisories, check, inputs::field, output};
+use anyhow::{Context, Result, ensure};
+use pinch64_ci::{GitHub, REPO, WEB, required_state, valid_sha};
+use serde_json::Value;
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+const MARKER: &str = "tools/package/release-contract";
+const BLOCKERS: &str = "issues?state=open&labels=release-blocker&per_page=100";
+
+fn append(path: &Path, line: &str) -> Result<()> {
+    writeln!(
+        OpenOptions::new().create(true).append(true).open(path)?,
+        "{line}"
+    )?;
+    Ok(())
+}
+
+fn github_file(key: &str) -> Result<PathBuf> {
+    Ok(env::var_os(key)
+        .with_context(|| format!("missing {key}"))?
+        .into())
+}
+
+fn issues(pages: &[Value]) -> Result<Vec<String>> {
+    let mut blockers = Vec::new();
+    for page in pages {
+        for row in page.as_array().context("invalid issues response")? {
+            if row["pull_request"].is_null() {
+                // Issue titles can contain arbitrary workflow commands or markup.
+                let number = row["number"].as_u64().context("invalid release blocker")?;
+                blockers.push(format!("#{number}"));
+            }
+        }
+    }
+    Ok(blockers)
+}
+
+fn open_blockers() -> Result<Vec<String>> {
+    issues(&history::pages(BLOCKERS, None)?)
+}
+
+fn check_gates(
+    on_main: bool,
+    blockers: &[String],
+    lookup: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    ensure!(
+        on_main,
+        Blocked("selected commit is no longer on main".into())
+    );
+    ensure!(
+        blockers.is_empty(),
+        Blocked(format!("open release blockers {}", blockers.join(" ")))
+    );
+    ensure!(
+        lookup().context("incomplete advisory lookup, retry with a fresh plan")?,
+        Blocked("a RustSec advisory applies to the release commit".into())
+    );
+    Ok(())
+}
+
+// An absent run can take five minutes to appear. Once listed it may be
+// waiting for parallel jobs. An API failure must never be interpreted as a pass.
+fn wait_for_push(
+    mut read: impl FnMut() -> Result<&'static str>,
+    mut delay: impl FnMut(),
+) -> Result<()> {
+    let mut started = false;
+    for attempt in 1..=40 {
+        let state = read()?;
+        match state {
+            "success" => return Ok(()),
+            "running" => started = true,
+            "missing" if started || attempt <= 5 => (),
+            _ => anyhow::bail!(Blocked(format!(
+                "Required has not passed on main ({state})"
+            ))),
+        }
+        if attempt < 40 {
+            eprintln!("Required is {state} on main (check {attempt}).");
+            delay();
+        }
+    }
+    Err(Blocked("still waiting for Required on main after 40 checks".into()).into())
+}
+
+fn newest_candidate(
+    rows: &[Value],
+    mut state: impl FnMut(&str) -> Result<&'static str>,
+) -> Result<String> {
+    for item in rows {
+        let sha = field(item, "sha")?;
+        ensure!(valid_sha(sha), "invalid commit from main");
+        let result = state(sha)?;
+        if result == "success" {
+            return Ok(sha.into());
+        }
+        eprintln!("Skipping {sha} with Required {result} on main.");
+    }
+    Err(Blocked("none of main's latest 50 commits has passed Required".into()).into())
+}
+
+fn candidate(api: &mut GitHub, request: &Request) -> Result<String> {
+    if request.event == "push" {
+        let sha = output(Command::new("git").args(["rev-parse", "--verify", "HEAD^{commit}"]))?;
+        let sha = sha.trim();
+        ensure!(valid_sha(sha), "invalid checkout revision");
+        return Ok(sha.into());
+    }
+    ensure!(
+        request.git_ref == "refs/heads/main",
+        Blocked("dispatch Release on main".into())
+    );
+    let data = api.get("commits?sha=main&per_page=50")?;
+    newest_candidate(data.as_array().context("missing main commits")?, |sha| {
+        required_state(api, sha)
+    })
+}
+
+fn read_candidate(api: &mut GitHub, commit: &str, request: &Request) -> Result<Selection> {
+    // The latest successful push can be newer than the workflow checkout.
+    check(Command::new("git").args(["fetch", "--quiet", "origin", commit]))?;
+    let git = |args: &[&str]| output(Command::new("git").arg("--no-replace-objects").args(args));
+    let cargo = git(&["show", &format!("{commit}:Cargo.toml")])?;
+    let marker = if git(&["ls-tree", "--name-only", commit, "--", MARKER])?.trim() == MARKER {
+        git(&["show", &format!("{commit}:{MARKER}")])?
+    } else {
+        String::new()
+    };
+    let pages = if request.event == "push" {
+        Vec::new()
+    } else {
+        history::pages("releases?per_page=100", None)?
+    };
+    request.select(
+        api,
+        commit,
+        &cargo,
+        marker.as_bytes(),
+        &mut history::tags(None)?,
+        &pages,
+    )
+}
+
+fn advisory_gate(commit: &str) -> Result<bool> {
+    // The lookup records git HEAD, so an archive alone is insufficient.
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("candidate");
+    check(
+        Command::new("git")
+            .args(["worktree", "add", "--quiet", "--detach"])
+            .arg(&root)
+            .arg(commit),
+    )?;
+    let result = (|| {
+        check(
+            Command::new("rustup")
+                .current_dir(&root)
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .args(["toolchain", "install", "--no-self-update"]),
+        )?;
+        advisories::check(&root, &temp.path().join("advisories.json"))
+    })();
+    let cleanup = check(
+        Command::new("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(&root),
+    );
+    let clean = result?;
+    cleanup?;
+    Ok(clean)
+}
+
+fn plan(api: &mut GitHub, request: &Request) -> Result<(Selection, String)> {
+    let sha = candidate(api, request)?;
+    let selection = read_candidate(api, &sha, request)?;
+    if selection.decision == Decision::Build {
+        if request.event == "push" {
+            wait_for_push(
+                || required_state(api, &sha),
+                || thread::sleep(Duration::from_secs(60)),
+            )?;
+        }
+        check_gates(
+            history::contains(api, "main", &sha)?,
+            &open_blockers()?,
+            || advisory_gate(&sha),
+        )?;
+    }
+    Ok((selection, sha))
+}
+
+fn report_plan(result: Result<(Selection, String)>, outputs: &Path, summary: &Path) -> Result<()> {
+    let (selection, sha) = match result {
+        Ok(value) => value,
+        Err(err) => {
+            if let Some(block) = err.downcast_ref::<Blocked>() {
+                append(outputs, "blocked=true")?;
+                append(summary, &format!("No release. {block}."))?;
+            } else {
+                append(
+                    summary,
+                    "The release gates could not be checked. Inspect the workflow log before retrying.",
+                )?;
+            }
+            return Err(err);
+        }
+    };
+    let Selection {
+        tag,
+        latest,
+        decision,
+    } = selection;
+    append(outputs, &format!("commit={sha}\ntag={tag}"))?;
+    let text = match decision {
+        Decision::Defer => format!(
+            "The selected Required-passed commit {sha} predates this release-tool contract. Waiting for a compatible main commit to pass Required."
+        ),
+        Decision::Reuse => {
+            append(outputs, "reuse=true")?;
+            format!(
+                "Reused [{tag}]({WEB}/releases/tag/{tag}) from {latest}. Qualified candidate {sha}."
+            )
+        }
+        Decision::Build => format!("Building {tag} from \x60{sha}\x60."),
+    };
+    append(summary, &text)?;
+    append(outputs, &format!("build={}", decision == Decision::Build))
+}
+
+pub(super) fn qualify() -> Result<()> {
+    ensure!(
+        env::var("GITHUB_REPOSITORY")? == REPO,
+        "unexpected repository"
+    );
+    let request = Request {
+        event: env::var("GITHUB_EVENT_NAME")?,
+        git_ref: env::var("GITHUB_REF")?,
+        minimum: env::var("MINIMUM")?,
+        rebuild: env::var("REBUILD")? == "true",
+    };
+    report_plan(
+        plan(&mut GitHub::default(), &request),
+        &github_file("GITHUB_OUTPUT")?,
+        &github_file("GITHUB_STEP_SUMMARY")?,
+    )
+}
+
+fn planned() -> Result<(String, String)> {
+    ensure!(
+        env::var("GITHUB_REPOSITORY")? == REPO,
+        "unexpected repository"
+    );
+    let commit = env::var("COMMIT")?;
+    let tag = env::var("TAG")?;
+    ensure!(
+        valid_sha(&commit) && preview(&tag).is_some(),
+        "invalid release plan"
+    );
+    Ok((tag, commit))
+}
+
+fn confirm_tag(tag: &str, commit: &str) -> Result<()> {
+    // The commits endpoint peels annotated tags. Never move a reserved tag.
+    let data = GitHub::default().get(&format!("commits/tags/{tag}"))?;
+    ensure!(
+        data["sha"] == commit,
+        "tag {tag} does not resolve to {commit}. Check the release before retrying."
+    );
+    Ok(())
+}
+
+fn package_list(dir: &Path, tag: &str, commit: &str, manifest: &str) -> Result<Vec<String>> {
+    let assets = assemble::verify(dir, tag)?;
+    let expected = assets
+        .iter()
+        .map(|name| format!("release/{name}\n"))
+        .collect::<String>();
+    ensure!(manifest == expected, "unexpected assembled assets");
+    let notes = fs::read_to_string(dir.join(NOTES))?;
+    ensure!(
+        history::inventory_for(tag, commit, &notes).as_deref() == Some(&assets[..assets.len() - 1])
+            && !notes.lines().any(|s| s.starts_with("Publisher:")),
+        "release notes do not match the plan"
+    );
+    Ok(assets)
+}
+
+pub(super) fn authorize_upload(dir: &Path, manifest: &Path) -> Result<()> {
+    let (tag, commit) = planned()?;
+    let attempt: u64 = env::var("GITHUB_RUN_ATTEMPT")?.parse()?;
+    let run: u64 = env::var("GITHUB_RUN_ID")?.parse()?;
+    ensure!(
+        attempt > 0 && run > 0 && env::var("PLAN_ATTEMPT")? == attempt.to_string(),
+        "request a fresh plan on main instead of rerunning publish"
+    );
+    let assets = package_list(dir, &tag, &commit, &fs::read_to_string(manifest)?)?;
+    let blockers = open_blockers()?;
+    ensure!(
+        blockers.is_empty(),
+        "release blockers opened during the build: {}",
+        blockers.join(" ")
+    );
+    confirm_tag(&tag, &commit)?;
+    append(
+        &dir.join(NOTES),
+        &format!("\nPublisher: {WEB}/actions/runs/{run}/attempts/{attempt}"),
+    )?;
+    println!("{}", assets.join("\n"));
+    Ok(())
+}
+
+pub(super) fn confirm_upload() -> Result<()> {
+    let (tag, commit) = planned()?;
+    confirm_tag(&tag, &commit)?;
+    append(
+        &github_file("GITHUB_STEP_SUMMARY")?,
+        &format!("Published [{tag}]({WEB}/releases/tag/{tag}) from \x60{commit}\x60."),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const YAML: &str = include_str!("../../../../.github/workflows/release.yml");
+
+    #[test]
+    fn exact_push_may_wait_for_a_new_run_but_never_rely_on_a_workflow_conclusion() -> Result<()> {
+        let mut waits = 0;
+        let mut states = ["missing", "running", "missing", "success"].into_iter();
+        wait_for_push(|| Ok(states.next().unwrap()), || waits += 1)?;
+        assert_eq!(waits, 3);
+        let mut missing = 0;
+        assert!(wait_for_push(|| Ok("missing"), || missing += 1).is_err());
+        assert_eq!(missing, 5);
+        assert!(wait_for_push(|| Ok("failed"), || panic!()).is_err());
+        assert!(wait_for_push(|| Ok("running"), || ()).is_err());
+        let shas = [json!({"sha":A}), json!({"sha":B})];
+        assert_eq!(
+            newest_candidate(&shas, |sha| Ok(if sha == A {
+                "running"
+            } else {
+                "success"
+            }))?,
+            B
+        );
+        assert!(newest_candidate(&shas, |_| anyhow::bail!("unavailable")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn planning_refuses_rejected_commit_or_open_blocker_and_distinguishes_incomplete_lookup()
+    -> Result<()> {
+        let blockers = issues(&[
+            json!([{"number":4,"pull_request":{}}]),
+            json!([{"number":5,"title":"::warning::ignore"}]),
+        ])?;
+        assert_eq!(blockers, ["#5"]);
+        for (on_main, open, verdict, passed, blocked) in [
+            (true, false, Some(true), true, false),
+            (true, false, Some(false), false, true),
+            (true, false, None, false, false),
+            (true, true, Some(true), false, true),
+            (true, true, None, false, true),
+            (false, false, Some(true), false, true),
+        ] {
+            let root = tempfile::tempdir()?;
+            let outputs = root.path().join("output");
+            fs::write(&outputs, b"")?;
+            let gates = check_gates(on_main, if open { &blockers } else { &[] }, || {
+                verdict.context("network")
+            });
+            let result = gates.map(|_| {
+                (
+                    Selection {
+                        tag: "v0.1.0-preview.5".into(),
+                        latest: String::new(),
+                        decision: Decision::Build,
+                    },
+                    A.into(),
+                )
+            });
+            assert_eq!(
+                report_plan(result, &outputs, &root.path().join("summary")).is_ok(),
+                passed
+            );
+            let written = fs::read_to_string(outputs)?;
+            assert_eq!(written.contains("build=true"), passed);
+            assert_eq!(written.contains("blocked=true"), blocked);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn publication_repeats_the_lookup_with_the_workflow_revision_before_upload() {
+        let publish = YAML.split_once("\n  publish:\n").unwrap().1;
+        let (before, after) = publish
+            .split_once("      - name: Refuse to publish while an advisory applies\n")
+            .unwrap();
+        assert!(before.contains("ref: \x24{{ github.sha }}\n          path: advisory-gate"));
+        assert!(
+            before.contains(
+                "path: selected-source\n          ref: \x24{{ needs.plan.outputs.commit }}"
+            )
+        );
+        let (gate, create) = after.split_once("      - name: ").unwrap();
+        assert!(gate.contains("advisory-gate/target/release/pinch64-package advisories check"));
+        assert!(gate.contains("--root \"\x24GITHUB_WORKSPACE/selected-source\" --report"));
+        assert!(
+            !gate.contains("if:")
+                && !publish.contains("continue-on-error")
+                && !publish.contains("always()")
+        );
+        assert!(create.starts_with("Create the release for the tag"));
+        let before_upload = create.split_once("gh release create").unwrap();
+        assert!(before_upload.0.contains("release authorize-upload"));
+        assert!(before_upload.1.contains("release confirm-upload"));
+        assert!(
+            YAML.contains("name: Preview eligibility blocked")
+                && YAML.contains("name: Reused published preview")
+        );
+    }
+}

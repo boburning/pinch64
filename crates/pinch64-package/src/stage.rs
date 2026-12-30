@@ -88,7 +88,7 @@ impl Stage {
         archive::extract(out, &unpacked)?;
         let actual = inventory(&unpacked)?;
         if expected != actual {
-            differences(&expected, &actual, "");
+            differences(&expected, &actual, "archive");
             anyhow::bail!("archive extraction differs from staged files");
         }
         Ok(())
@@ -98,14 +98,19 @@ impl Stage {
 pub(crate) fn inventory(dir: &Path) -> Result<Value> {
     let mut files = BTreeMap::new();
     for (name, path) in regular_files(dir)? {
-        let attrs = path.metadata()?;
-        let mut entry = json!({"size":attrs.len(),"sha256":sha256(&path)?});
-        if cfg!(unix) {
-            entry["executable"] = Value::Bool(executable(&path)?);
-        }
+        let entry = file_info(&path)?;
         files.insert(name, entry);
     }
     Ok(serde_json::to_value(files)?)
+}
+
+pub(crate) fn file_info(path: &Path) -> Result<Value> {
+    let attrs = path.metadata()?;
+    let mut entry = json!({"size":attrs.len(),"sha256":sha256(path)?});
+    if cfg!(unix) {
+        entry["executable"] = Value::Bool(executable(path)?);
+    }
+    Ok(entry)
 }
 
 fn executable(path: &Path) -> Result<bool> {
@@ -121,26 +126,60 @@ fn executable(path: &Path) -> Result<bool> {
     }
 }
 
-fn differences(first: &Value, second: &Value, path: &str) {
-    if first == second {
+const MAX_FIELDS: usize = 20;
+
+// JSON Pointer names only. Build metadata values can contain the builder's
+// local paths. Bound the report even for a completely changed dependency tree.
+fn differing_paths(
+    first: Option<&Value>,
+    second: Option<&Value>,
+    path: &str,
+    out: &mut Vec<String>,
+) {
+    if first == second || out.len() > MAX_FIELDS {
         return;
     }
     match (first, second) {
-        (Value::Object(left), Value::Object(right)) => {
+        (Some(Value::Object(left)), Some(Value::Object(right))) => {
             for key in left
                 .keys()
                 .chain(right.keys().filter(|k| !left.contains_key(*k)))
             {
                 let escaped = key.replace('~', "~0").replace('/', "~1");
-                differences(&first[key], &second[key], &format!("{path}/{escaped}"));
+                differing_paths(
+                    left.get(key),
+                    right.get(key),
+                    &format!("{path}/{escaped}"),
+                    out,
+                );
+                if out.len() > MAX_FIELDS {
+                    break;
+                }
             }
         }
-        (Value::Array(left), Value::Array(right)) => {
+        (Some(Value::Array(left)), Some(Value::Array(right))) => {
             for i in 0..left.len().max(right.len()) {
-                differences(&first[i], &second[i], &format!("{path}/{i}"));
+                differing_paths(left.get(i), right.get(i), &format!("{path}/{i}"), out);
+                if out.len() > MAX_FIELDS {
+                    break;
+                }
             }
         }
-        _ => eprintln!("Differing entry {path}"),
+        _ => out.push(path.into()),
+    }
+}
+
+fn differences(first: &Value, second: &Value, name: &str) {
+    let mut paths = Vec::new();
+    differing_paths(Some(first), Some(second), "", &mut paths);
+    if paths.is_empty() {
+        eprintln!("{name}: parsed values match but bytes or file metadata differ");
+    }
+    for path in paths.iter().take(MAX_FIELDS) {
+        eprintln!("{name}: differing field {path:?}");
+    }
+    if paths.len() > MAX_FIELDS {
+        eprintln!("{name}: additional differing fields omitted");
     }
 }
 
@@ -155,12 +194,19 @@ pub(crate) fn compare(a: &Path, b: &Path) -> Result<()> {
     let second = temp.path().join("second");
     archive::extract(a, &first)?;
     archive::extract(b, &second)?;
-    differences(&inventory(&first)?, &inventory(&second)?, "");
+    let left_files = inventory(&first)?;
+    let right_files = inventory(&second)?;
+    differences(&left_files, &right_files, "archive");
     for name in ["MANIFEST.json", "SYMBOLS.json", "SBOM.cdx.json"] {
+        if left_files[name] == right_files[name] {
+            continue;
+        }
         let read =
             |dir: &Path| serde_json::from_slice::<Value>(&fs::read(dir.join(name)).ok()?).ok();
         if let (Some(old), Some(new)) = (read(&first), read(&second)) {
             differences(&old, &new, name);
+        } else {
+            eprintln!("{name}: could not compare structured metadata");
         }
     }
     anyhow::bail!(
@@ -172,6 +218,23 @@ pub(crate) fn compare(a: &Path, b: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn differing_field_names_are_bounded_escaped_and_value_free() {
+        let mut fields = Vec::new();
+        let a = json!({"a/b~":null,"values":[{"key":"private-value"}]});
+        let b = json!({"values":[{"key":"other"}]});
+        differing_paths(Some(&a), Some(&b), "", &mut fields);
+        assert_eq!(fields, ["/a~1b~0", "/values/0/key"]);
+        fields.clear();
+        differing_paths(
+            Some(&json!(vec![1; 30])),
+            Some(&json!(vec![2; 30])),
+            "",
+            &mut fields,
+        );
+        assert_eq!(fields.len(), MAX_FIELDS + 1);
+    }
+
     #[test]
     fn never_replace_a_staged_file_or_ignore_extra_entries() -> Result<()> {
         let tmp = tempfile::tempdir()?;
