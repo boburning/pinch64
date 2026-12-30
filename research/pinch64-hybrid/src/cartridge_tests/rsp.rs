@@ -220,6 +220,8 @@ fn dma_replaces_the_next_instruction_and_publishes_its_result() {
         BREAK,
     ]);
     write(&mut cpu, 11, 0, &[0x2405_2468, 0xac05_0080]); // load 0x2468, SW
+    // SP DMA reads what the data cache has written back.
+    cpu.push(0xbd79_0000); // CACHE Hit Writeback D, 0(t3)
     write(&mut cpu, 11, 16, &[u32::MAX; 2]);
     let launch = start(&mut cpu, false);
     wait_for_halt(&mut cpu);

@@ -55,6 +55,8 @@ fn fast(case: &Sample) -> (bool, State) {
         rounds: burst::Rounds::new(1),
         fetched: &mut [0; FETCH_LINES],
         data: &mut case.data(),
+        unwritten: &mut [[0; 16]; DATA_LINES],
+        cached_segment: 4,
         fills: 0,
         data_fills: 0,
         stalls: 0,
@@ -83,7 +85,7 @@ fn fast(case: &Sample) -> (bool, State) {
 #[test]
 fn fast_burst_observes_each_word() {
     let profile = crate::Engine::Fast.timing_profile();
-    assert_eq!((profile.name, profile.version), ("fast", 1));
+    assert_eq!((profile.name, profile.version), ("fast", 2));
     assert_eq!(profile.costs["line_fill_ticks"], u64::from(LINE_FILL));
     for case in words::samples() {
         // The ordinary debug view has no FPR bank or cache tags. Check
@@ -113,6 +115,6 @@ fn fast_burst_observes_each_word() {
             case.name
         );
         assert!(m.ram.as_ref() == case.ram());
-        case.compare("Rust fast v1", fast(&case)).unwrap();
+        case.compare("Rust fast v2", fast(&case)).unwrap();
     }
 }

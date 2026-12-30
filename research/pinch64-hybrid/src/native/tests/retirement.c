@@ -18,6 +18,7 @@ int hybrid_interpret(Ctx *, int);
 typedef struct {
   u64 r[32], f[32], hi, lo, written;
   u32 fcsr, fetched[512], data[512];
+  u8 unwritten[512][16];
   u8 ram[16384], hidden[8192], pages[4], lines[512];
   u32 clears, stores;
 } State;
@@ -61,6 +62,7 @@ static void bind_state(Ctx *ctx, State *state) {
   ctx->written = &state->written;
   ctx->fetched = state->fetched;
   ctx->data = state->data;
+  ctx->unwritten = state->unwritten;
   ctx->code_pages = state->pages;
   ctx->code_lines = state->lines;
   ctx->engine = ctx;
@@ -73,7 +75,7 @@ static void start(Guest g, s64 budget) {
   for (u32 i = 0; i < 4; ++i) map[0x80000 + i] = i << 12;
   c = (Ctx){
     .pc = sx(g.start), .left = budget, .map = map,
-    .fill_cost = 3, .data_fill_cost = 5,
+    .fill_cost = 3, .data_fill_cost = 5, .cached_segment = 4,
     .clear = clear, .code_store = changed,
   };
   bind_state(&c, &s);

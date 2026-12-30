@@ -32,6 +32,12 @@ pub(super) fn has_fast_fp(fcsr: u32) -> bool {
 /// In a data line record: the line was written since it was filled. Only
 /// CACHE looks at it.
 pub(super) const CHANGED: u32 = 1 << 30;
+/// Also in a data line record: [`Burst::unwritten`] keeps what RDRAM would
+/// hold, since the line was not written back after a store. Only stores
+/// through KSEG0 set it, so the physical address gives such a line's index.
+pub(super) const UNWRITTEN: u32 = 1 << 29;
+/// The rest of the record.
+pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
 
 /// One burst's view of the machine. Every reference is to guest state except
 /// the page map, which holds host translations.
@@ -70,6 +76,11 @@ pub(super) struct Burst<'a> {
     pub fetched: &'a mut [u32; FETCH_LINES],
     /// The same for the data cache and the loads and stores that complete.
     pub data: &'a mut [u32; DATA_LINES],
+    /// For each data line that is [`UNWRITTEN`], what SP DMA reads.
+    pub unwritten: &'a mut [[u8; 16]; DATA_LINES],
+    /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
+    /// no address has.
+    pub cached_segment: u32,
     /// Lines replaced.
     pub fills: u64,
     pub data_fills: u64,
@@ -683,7 +694,7 @@ impl Burst<'_> {
     fn accessed(&mut self, address: u64, at: u32, changed: u32) {
         let held = &mut self.data[(address >> 4) as usize % DATA_LINES];
         let line = (at >> 4) + 1;
-        if *held & !CHANGED == line {
+        if *held & LINE == line {
             *held |= changed;
         } else {
             *held = line | changed;
@@ -739,8 +750,26 @@ impl Burst<'_> {
     fn target(&mut self, address: u64) -> Result<u32, Refused> {
         let at = self.place(address, NO_WRITE)?;
         self.accessed(address, at, CHANGED);
+        self.withhold(address, at);
         self.written[(at >> 18) as usize] |= 1 << (at >> 12 & 63);
         Ok(at)
+    }
+
+    /// Before a store through cached KSEG0: keep what RDRAM holds until the line is
+    /// written back. Any other store, which can be uncached, shows the line.
+    #[inline(always)]
+    fn withhold(&mut self, address: u64, at: u32) {
+        let index = (at >> 4) as usize % DATA_LINES;
+        let held = &mut self.data[index];
+        if address as u32 >> 29 != self.cached_segment {
+            if *held & LINE == (at >> 4) + 1 {
+                *held &= !UNWRITTEN;
+            }
+        } else if *held & UNWRITTEN == 0 {
+            *held |= UNWRITTEN;
+            let start = (at & !15) as usize;
+            self.unwritten[index] = self.ram[start..start + 16].try_into().expect("a line");
+        }
     }
 
     #[inline(always)]
@@ -1340,7 +1369,7 @@ impl Burst<'_> {
         let data = &mut self.data[(address >> 4) as usize % DATA_LINES];
         let changed = *data & CHANGED != 0;
         let (code_line, data_line) = ((physical >> 5) + 1, (physical >> 4) + 1);
-        let held = *data & !CHANGED == data_line;
+        let held = *data & LINE == data_line;
         let clocks = match word.rt() {
             // Index Invalidate, and then as Index Store Tag.
             0x00 => {
@@ -1373,7 +1402,7 @@ impl Burst<'_> {
             }
             // Create Dirty Exclusive.
             0x0d => {
-                *data = data_line | CHANGED;
+                *data = if held { *data } else { data_line } | CHANGED;
                 0
             }
             // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.

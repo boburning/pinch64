@@ -49,6 +49,8 @@ impl Sample {
             clear: &|_, _| true,
             fetched: &mut [0; 512],
             data: &mut self.data(),
+            unwritten: &mut [[0; 16]; 512],
+            cached_segment: 4,
             fill_cost: 44,
             data_fill_cost: 44,
             budget,

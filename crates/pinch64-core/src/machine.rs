@@ -584,6 +584,9 @@ impl Machine {
                 held = true;
             }
         }
+        if !cached && let Some(fast) = &mut self.fast {
+            fast.show_unwritten(range.clone());
+        }
         if !held {
             self.ram[range.clone()].copy_from_slice(bytes);
             crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
