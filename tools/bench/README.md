@@ -1875,8 +1875,8 @@ at every checkpoint. Successful replay returns `ReplayCounts` for the
 work actually done over all segments. A rewind can run the same code
 twice. A recording made after takeover can omit earlier instructions.
 It also omits which cache lines were held, so a guest that uses Index
-Load Tag can then read another TagLo. Replay reports that as a
-divergence.
+Load Tag can then read another TagLo. The same holds for a segment
+that starts at a restore. Replay reports that as a divergence.
 
 - `compiled` counts only words retired by prepared CPU functions.
 - `interpreted` counts other burst words. A cut after each instruction
