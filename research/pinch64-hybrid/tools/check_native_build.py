@@ -50,7 +50,7 @@ class NativeBuild(unittest.TestCase):
                         symbols, image, self.plan], check=True, capture_output=True)
         original = self.plan.read_bytes()
         self.assertEqual(self.build(), {"functions": 3, "words": 7,
-                                        "mapped_memory": 0, "libraries": 1})
+                                        "mapped_functions": 0, "left_out": 0, "libraries": 1})
         self.assertEqual(self.plan.read_bytes(), original)
         self.assertEqual(self.output.stat().st_mode & 0o077, 0)
 
@@ -80,7 +80,7 @@ class NativeBuild(unittest.TestCase):
         prefix = "80001000 " + "00000000x," * (14 * 1024)
         self.plan.write_text(prefix + "24020001\n" + prefix + "24020001h\n")
         self.assertEqual(self.build(), {"functions": 2, "words": 28674,
-                                        "mapped_memory": 0, "libraries": 2})
+                                        "mapped_functions": 0, "left_out": 0, "libraries": 2})
         version, = self.output.iterdir()
         _, first, second = (version / "index").read_text().splitlines()
         self.assertNotEqual(first, second)
@@ -93,15 +93,19 @@ class NativeBuild(unittest.TestCase):
         expected = [f"{pc:08x} {words}" for pc in range(0x80001000, 0x8000f000, 0x1000)]
         self.assertCountEqual(parts, expected + ["8000f000 24020001", "8000f000 24020001h"])
 
-    def test_only_compile_whole_kseg0_functions(self):
-        # A mapped address, a function straddling KSEG1, then a branch and slot.
-        self.plan.write_text("00002000 00000000\n9ffffffc 00000000,00000000\n"
+    def test_compile_whole_cached_or_mapped_functions(self):
+        # A function over two mapped pages, one straddling KSEG1, then a
+        # branch and slot.
+        self.plan.write_text("00002ffc 24020001,03e00008,00000000\n"
+                             "9ffffffc 00000000,00000000\n"
                              "80010000 24020001,1440fffe,24420001\n")
-        self.assertEqual(self.build(), {"functions": 1, "words": 3,
-                                        "mapped_memory": 2, "libraries": 1})
+        self.assertEqual(self.build(), {"functions": 2, "words": 6,
+                                        "mapped_functions": 1, "left_out": 1,
+                                        "libraries": 1})
         manifest, = self.output.rglob("*.functions")
         self.assertEqual(manifest.read_text().splitlines()[1:-1],
-                         ["80010000 24020001,1440fffe,24420001"])
+                         ["00002ffc 24020001", "00003000 03e00008,00000000",
+                          "80010000 24020001,1440fffe,24420001"])
 
     def test_refuse_bad_input_before_building(self):
         for text in ("", "a0000000 00000000", "80000002 00000000",

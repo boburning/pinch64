@@ -162,16 +162,18 @@ def membership(pc, word, active, sections, image):
             if result != "mapped_unbuilt":
                 result = "unresolved"
         elif share["agreement"](stored, word, kind) in (share["EXACT"], share["MASKED"]):
-            # The compiler skips the entire function if it crosses the boundary.
-            if 0x8000_0000 <= first and end <= 0xA000_0000:
-                return "mapped_kseg0"
+            # The compiler skips the entire function if any of it is in KSEG1
+            # or if it crosses into or out of KSEG0.
+            if (end <= 0x8000_0000 or 0x8000_0000 <= first and end <= 0xA000_0000
+                    or 0xC000_0000 <= first):
+                return "mapped_built"
             result = "mapped_unbuilt"
     return result
 
 
 def selection(data, sections, image):
     groups = {k: Counter(dict.fromkeys(PATHS, 0)) for k in (
-        "mapped_kseg0", "mapped_unbuilt", "unresolved", "unmapped", "new_variant")}
+        "mapped_built", "mapped_unbuilt", "unresolved", "unmapped", "new_variant")}
     selected = []
     for (pc, word, *row), spans in share["covering"](data["words"], share["spans_of"](sections)):
         key = membership(pc, word, spans, sections, image)

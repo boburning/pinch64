@@ -20,8 +20,10 @@ AI int stop_at(Ctx *c, u32 pc, int why) {
   c->pc = sx(pc);
   return why;
 }
-// Entry assumes readable direct-mapped pages and a match for the fixed
-// bits of the plan. Low address bits alone cannot identify a valid entry.
+// Entry assumes readable pages and a match for the fixed bits of the plan.
+// A part at a mapped address is on one page, whose translation the
+// dispatcher has just checked in `map`. It holds until the part returns.
+// Low address bits alone cannot identify a valid entry.
 AI int can_enter(const Ctx *c) {
   return !c->slot && !(c->pc & 3) && c->pc == sx((u32)c->pc);
 }
@@ -42,12 +44,12 @@ AI int short_block(Ctx *c, u32 extra, u32 unrun) {
   c->left += unrun;
   return 1;
 }
-AI int block_word(Ctx *c, u32 pc, u32 w, u32 next, int fill, u32 rest, int done) {
+AI int block_word(Ctx *c, u32 pc, u32 pa, u32 w, u32 next, int fill, u32 rest, int done) {
   if (UNLIKELY(!done)) {
     c->left += rest + 1;
     return stop_at(c, pc, STEP);
   }
-  if (fill) fetched(c, pc, pc & 0x1fffffff);
+  if (fill) fetched(c, pc, pa);
   if (is_in(LOADS | STORES, w) && !ends_page(pc)) stall(c, waits(w, next));
   if (is_in(STORES, w) && UNLIKELY(c->stale)) {
     c->left += rest;
@@ -97,23 +99,24 @@ AI int leave_slot(Ctx *c, u32 pc, u64 resume) {
 // Use the interpreter's full-width target and link. A branch with a live
 // slot may pass the budget. Count each word only after it takes effect,
 // whether this pair ended a block or ran one instruction at a time.
-AI void retire_transfer_word(Ctx *c, u32 pc, int by_word) {
+AI void retire_transfer_word(Ctx *c, u32 pc, u32 pa, int by_word) {
   c->left--;
   c->stepped += by_word;
-  fetched(c, pc, pc & 0x1fffffff);
+  fetched(c, pc, pa);
 }
-AI int transfer_at(Ctx *c, u32 pc, u32 w, u32 slot, int by_word) {
+// The slot, if the part holds it, is on the same physical page.
+AI int transfer_at(Ctx *c, u32 pc, u32 pa, u32 w, u32 slot, int by_word) {
   if (UNLIKELY(c->left <= 0)) return stop_at(c, pc, QUANTUM);
   const int kind = branch_kind(w);
   if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return stop_at(c, pc, STEP);
   u64 to;
   const int run = transfer(c, c->r, w, kind, sx(pc), &to);
   if (run && !slot && may_idle(w, kind, sx(pc), to)) return stop_at(c, pc, IDLE);
-  retire_transfer_word(c, pc, by_word);
+  retire_transfer_word(c, pc, pa, by_word);
   if (run) {
     if (branch_kind(slot) != NOT_BRANCH || !op(c, c->r, slot, 1))
       return leave_slot(c, pc + 4, to);
-    retire_transfer_word(c, pc + 4, by_word);
+    retire_transfer_word(c, pc + 4, pa + 4, by_word);
   }
   c->pc = to;
   return UNLIKELY(c->stale) ? NEXT : 0;

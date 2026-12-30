@@ -8,6 +8,7 @@ use pinch64_hybrid::{Access, Burst, Exit, Interpreter, Page, Report};
 #[path = "../../../crates/pinch64-core/src/reference/fast/cache_times.rs"]
 mod cache_times;
 mod dispatch;
+mod mapped;
 mod timing;
 
 const START: u64 = 0xffff_ffff_8000_0000;

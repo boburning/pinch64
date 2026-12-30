@@ -174,15 +174,17 @@ class Read(unittest.TestCase):
 
         self.assertEqual(match(hi, ()), "unmapped")
         self.assertEqual(match(other), "new_variant")
-        self.assertEqual(match(other, (a, b)), "mapped_kseg0")
-        self.assertEqual(match(hi + 1, kind="R_MIPS_HI16"), "mapped_kseg0")
+        self.assertEqual(match(other, (a, b)), "mapped_built")
+        self.assertEqual(match(hi + 1, kind="R_MIPS_HI16"), "mapped_built")
         self.assertEqual(match(other, kind="R_MIPS_HI16"), "new_variant")
         self.assertEqual(match(hi + 1, kind="R_MIPS_26"), "new_variant")
         self.assertEqual(match(hi, kind="R_MIPS_32"), "unresolved")
-        self.assertEqual(match(other, (a, b), "R_MIPS_32"), "mapped_kseg0")
+        self.assertEqual(match(other, (a, b), "R_MIPS_32"), "mapped_built")
         self.assertEqual(match(hi, [(BASE, BASE + 12, 0, 0)]), "unresolved")
-        for pc, size, want in [(0x9FFF_FFFC, 4, "mapped_kseg0"), (0x9FFF_FFFC, 8, "mapped_unbuilt"),
-                               (0xA000_0000, 4, "mapped_unbuilt"), (0x1000, 4, "mapped_unbuilt")]:
+        for pc, size, want in [(0x9FFF_FFFC, 4, "mapped_built"), (0x9FFF_FFFC, 8, "mapped_unbuilt"),
+                               (0xA000_0000, 4, "mapped_unbuilt"), (0xBFFF_FFFC, 8, "mapped_unbuilt"),
+                               (0xC000_0000, 4, "mapped_built"), (0x1000, 4, "mapped_built"),
+                               (0x7FFF_FFFC, 4, "mapped_built"), (0x7FFF_FFFC, 8, "mapped_unbuilt")]:
             first["delta"] = -pc
             self.assertEqual(tool["membership"](pc, hi, [(pc, pc + size, 0, 0)], [first], image),
                              want)
@@ -226,7 +228,7 @@ class Command(unittest.TestCase):
         step, = outcome["steps"]
         self.assertTrue(step["partial"])
         self.assertEqual(step["paths"]["dropped"]["interpreted"], 90)
-        self.assertEqual(step["paths"]["mapped_kseg0"],
+        self.assertEqual(step["paths"]["mapped_built"],
                          {"interpreted": 2, "stepped_inside": 5, "stepped_outside": 0})
         self.assertEqual(step["observed"]["gained"], {"exact": 32, "masked": 0})
         self.assertEqual(step["observed"]["retired"], 39)

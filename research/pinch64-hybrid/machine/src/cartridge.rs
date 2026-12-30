@@ -9,6 +9,7 @@ use super::burst::{Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, UNFIL
 use super::{Engine, LINE_FILL, PageMap};
 use crate::fallback::Capture;
 use crate::reference::{InstructionFlow, Step};
+use crate::tlb::Translation;
 use crate::{BusIdentity, FallbackRecord};
 use crate::{
     ControllerState, CpuObservation, DebugRegisters, ExecutionExit, GuestTime, Machine,
@@ -41,14 +42,23 @@ fn inside_function(m: &Machine) -> bool {
     let Some(cpu) = m.fast_map.as_ref().and_then(|map| map.research.as_ref()) else {
         return false;
     };
-    cpu.interpreter.covers_step(m.cpu.pc.0, &m.ram, |page| {
+    let translate = |address: u32| {
+        let address = VirtualAddress(address as i32 as u64);
+        match m.cop0.as_ref()?.tlb.translate(address, crate::Access::Load) {
+            Translation::Mapped(mapping) => Some(mapping.physical.0),
+            _ => None,
+        }
+    };
+    let readable = |page: usize| {
         m.rdram_map().is_identity(m.ram.len())
             && !m.mi_repeat_active()
             && !m.mi_upper_active()
             && m.dp
                 .as_ref()
                 .is_none_or(|dp| dp.guarded_page_words(page / 64).0 & (1 << (page % 64)) == 0)
-    })
+    };
+    cpu.interpreter
+        .covers_step(m.cpu.pc.0, &m.ram, translate, readable)
 }
 
 // Count here, before the scheduler folds different exits together. A

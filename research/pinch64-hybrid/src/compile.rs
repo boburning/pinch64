@@ -58,8 +58,10 @@ const BATCH_WORDS: usize = 8000;
 pub struct Built {
     functions: usize,
     words: usize,
-    /// Functions not wholly within KSEG0, left to the interpreter.
-    mapped_memory: usize,
+    /// Of these, at addresses that go through the TLB.
+    mapped_functions: usize,
+    /// In or across the uncached direct segment, left to the interpreter.
+    left_out: usize,
     libraries: usize,
 }
 
@@ -93,8 +95,10 @@ fn write(plan: &str, output: &Path) -> io::Result<Build> {
     for (index, line) in plan.lines().enumerate() {
         let function = Function::from_line(line)
             .ok_or_else(|| io::Error::other(format!("invalid plan on line {}", index + 1)))?;
-        if !function.in_kseg0() {
-            built.mapped_memory += 1;
+        if function.mapped() {
+            built.mapped_functions += 1;
+        } else if !function.in_kseg0() {
+            built.left_out += 1;
             continue;
         }
         built.functions += 1;
@@ -102,7 +106,7 @@ fn write(plan: &str, output: &Path) -> io::Result<Build> {
         parts.extend(function.split());
     }
     if parts.is_empty() {
-        return Err(io::Error::other("no functions in KSEG0"));
+        return Err(io::Error::other("no functions in cached or mapped memory"));
     }
 
     // A previous build, even an incomplete one, is never an input.

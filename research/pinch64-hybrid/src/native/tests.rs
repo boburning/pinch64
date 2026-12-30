@@ -54,21 +54,47 @@ fn a_transfer_at_the_split_keeps_its_slot() {
 }
 
 #[test]
-fn use_only_whole_kseg0_functions() {
-    for (line, expected) in [
-        ("7ffffffc 00000000,00000000", false),
-        ("80000000 00000000", true),
-        ("9ffffffc 00000000", true),
-        ("9ffffffc 00000000,00000000", false),
-        ("a0000000 00000000", false),
-        ("fffffffc 00000000", false),
+fn use_only_functions_wholly_in_kseg0_or_wholly_mapped() {
+    for (line, kseg0, mapped) in [
+        ("00000000 00000000", false, true),
+        ("7ffffffc 00000000", false, true),
+        ("7ffffffc 00000000,00000000", false, false),
+        ("80000000 00000000", true, false),
+        ("9ffffffc 00000000", true, false),
+        ("9ffffffc 00000000,00000000", false, false),
+        ("a0000000 00000000", false, false),
+        ("bffffffc 00000000,00000000", false, false),
+        ("c0000000 00000000", false, true),
+        ("fffffffc 00000000", false, true),
     ] {
+        let function = Function::from_line(line).unwrap();
         assert_eq!(
-            Function::from_line(line).unwrap().in_kseg0(),
-            expected,
+            (function.in_kseg0(), function.mapped()),
+            (kseg0, mapped),
             "{line}"
         );
     }
+}
+
+#[test]
+fn a_mapped_function_ends_a_part_with_each_page() {
+    // JAL is the last word of its page and keeps no slot there.
+    let line = "00401ff8 24020001,0c100000,24020002,03e00008,00000000";
+    let parts = Function::from_line(line).unwrap().split();
+    let lines: Vec<_> = parts.iter().map(Function::to_line).collect();
+    assert_eq!(
+        lines,
+        [
+            "00401ff8 24020001,0c100000",
+            "00402000 24020002,03e00008,00000000"
+        ]
+    );
+    assert_eq!(parts[0].in_page(), 0xff8..0x1000);
+    assert_eq!(parts[1].in_page(), 0..12);
+    let long = format!("00401004 {}", vec!["00000000"; 2048].join(","));
+    let parts = Function::from_line(&long).unwrap().split();
+    let lengths: Vec<_> = parts.iter().map(Function::len).collect();
+    assert_eq!(lengths, [1023, 1024, 1]);
 }
 
 // Run these same generated functions on the Arm64 builder without the

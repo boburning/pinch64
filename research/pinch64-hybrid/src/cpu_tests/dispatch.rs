@@ -7,7 +7,7 @@ use super::*;
 use pinch64_hybrid::compile::Prepared;
 use std::{cell::Cell, sync::Arc};
 
-fn prepared(plan: &str) -> Interpreter {
+pub(super) fn prepared(plan: &str) -> Interpreter {
     Interpreter::with_functions(BYTES, Arc::new(Prepared::compile(plan).unwrap()))
 }
 

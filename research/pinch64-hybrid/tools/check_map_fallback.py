@@ -86,7 +86,7 @@ class Rebuild(unittest.TestCase):
             gain = len(CALLEE) * returns
             step, = result["fallback"]["steps"]
             self.assertFalse(step["partial"])
-            self.assertGreater(step["paths"]["mapped_kseg0"]["stepped_inside"], 0)
+            self.assertGreater(step["paths"]["mapped_built"]["stepped_inside"], 0)
             self.assertGreater(step["paths"]["mapped_unbuilt"]["stepped_outside"], 0)
             original, = result["fallback"]["original"]
             holdout = result["fallback"]["holdout"]

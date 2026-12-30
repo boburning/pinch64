@@ -1110,12 +1110,16 @@ cargo run --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid --
 ```
 
 The compiler accepts eight-digit hexadecimal addresses and words, aligned
-functions and the relocation fields above. It counts only functions wholly
-inside KSEG0 (`80000000` through `9fffffff`) in the JSON `functions` and
-`words` totals. `mapped_memory` counts functions left out. A malformed
-line or a plan without any KSEG0 function fails before creating output.
-`libraries` counts batches compiled for x86-64-v2. A long function can span
-several entries. Two variants count separately in the input totals but share
+functions and the relocation fields above. It compiles functions wholly
+inside KSEG0 (`80000000` through `9fffffff`) and functions wholly at
+addresses that go through the TLB (below `80000000`, or from `c0000000`).
+The JSON `functions` and `words` totals count both, and `mapped_functions`
+the second kind. `left_out` counts the rest, which touch KSEG1. A mapped
+function becomes one entry for each 4 KiB page, because neighboring pages
+can lie apart in RAM. Each entry checks the live translation and the bytes
+there. A malformed line or a plan with nothing to compile fails before
+creating output. `libraries` counts batches compiled for x86-64-v2. A long
+function can span several entries. Two variants count separately in the input totals but share
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
@@ -1190,8 +1194,8 @@ cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid c
 
 `Interpreter::with_functions` takes the RAM size and a shared `Prepared`
 build. Each machine indexes the parts that fit entirely in its RAM. Each
-entry requires an aligned, sign-extended KSEG0 PC, readable direct mappings
-on every page and a match for every fixed bit of the part. A page waiting
+entry requires an aligned, sign-extended PC, a readable translation of every
+page (the direct one in KSEG0) and a match for every fixed bit of the part. A page waiting
 for drawing stays with the interpreter, which requests publication only
 when needed. Call `invalidate` after mapping or permission changes, as
 for an interpreted burst.
@@ -2063,7 +2067,8 @@ same runtime. A partial file from an interrupted write fails validation.
 
 - `fallback.steps` gives one result per pair. `paths` splits actual C
   retirements and both kinds of reference step. Across all overlays, a
-  matching word in a complete KSEG0 function counts as `mapped_kseg0`.
+  matching word in a function that the compiler takes counts as
+  `mapped_built`.
   A match only in a function the compiler skips is `mapped_unbuilt`.
   This tests map membership. It cannot explain a slow path or prove that
   the whole loaded function matched. No address alias stands in for a PC.
