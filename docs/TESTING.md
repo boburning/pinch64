@@ -4559,6 +4559,29 @@ variation and withhold the affected speed claim. Similar task counts cannot
 establish equal output or correct console timing. Keep default player
 journeys separate.
 
+### Choose the number of runs
+
+Use the fewest runs that settle the question. These counts come from
+[past records](https://github.com/boburning/pinch64/issues/15#issuecomment-8205135034). A plan already posted keeps its own.
+
+- **Equal results.** Run each side once with the same input. Repeat only when
+  the results differ, or when repeatability is itself the question.
+- **Limits for speed or sound.** Run twice. Run a third time if the two
+  disagree, or if either is closer to a limit than the two are to each other.
+  Any miss means that the limit was not held every time. Say how many runs
+  missed it, and check that all runs reached the same scene.
+- **Speed differences.** Take two alternating rounds. If they agree and their
+  mean differs by more than 10%, that settles which side is faster, but its size
+  is still rough. To claim a smaller difference or its size, use about seven or
+  more alternating rounds and report an interval. If the difference would not
+  change the decision, stop after two.
+
+Every change keeps its automatic tests, and its cloud game comparisons where
+emulation could change. Use the owner's PC or Steam Deck only when a change
+could affect real speed, sound or graphics, or when native work needs a
+measurement there. Make the full check of an installed preview once, on the
+build meant to become the beta.
+
 ### Player experience measurement and release budgets
 
 M4-04 establishes the measurement points and yields paced baselines. M5-03
@@ -4585,8 +4608,8 @@ Use two Pinch64 comparisons when changing execution defaults.
   by up to about ±10% in emulation-thread CPU. Repeats with fixed stack and code addresses still
   varied by about ±3%, and a layout that ran fast once did not stay fast
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7888321333)).
-  Use about seven or more alternating runs per arm there and report an
-  interval. Keep overlapping waits separate. Fewer host instructions,
+  [Choose the number of runs](#choose-the-number-of-runs) by the size of the
+  difference. Keep overlapping waits separate. Fewer host instructions,
   more native work or a smaller queue alone cannot establish a speedup.
   Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.
