@@ -63,14 +63,18 @@ can finish binding an untouched, freshly formatted card without history.
 Never guess the owner of a used card or replace a missing card.
 
 Each medium has its own lock and `SaveHistory`. A missing primary with
-surviving history blocks a blank start. Before replacement and on both
+surviving history blocks a blank start. If this build finds no cartridge
+save board, existing cartridge progress or history for the same digest
+blocks opening the game before card creation. Before replacement and on both
 End decisions, the worker rechecks the mount against disk, including
 that first cartridge write and the card's owner record. A failure on
 one medium leaves the other eligible to save. Storage errors retain the
 session for retry. This path never opens the diagnostic `m1.state`.
 
 Android has no card repair UI. Keep the last mountable card on disk
-while a guest update fails the ownership, format or note check. This
+while a guest update fails the ownership, format or note check. Such
+an update breaks the count of consecutive unchanged requests for an
+unsettled save. A completed save keeps its recovery protection. This
 includes [Doom 64's unfinished note](../../docs/HARDWARE_RESEARCH.md#doom-64-us-revision-0).
 For [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023),
 `PakActivity` also protects a temporary empty directory. Only guest

@@ -133,6 +133,35 @@ fn changed_owner_blocks_publication_and_both_end_decisions() {
 }
 
 #[test]
+fn unmatched_cartridge_progress_blocks_only_that_image_before_card_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rom = counters();
+    rom[0x3c..0x40].copy_from_slice(b"EDE\0"); // no cartridge save
+    let base = dir.path().join(sha256_hex(&rom));
+    let old = base.with_extension("sav");
+    fs::write(&old, b"keep").unwrap();
+    let mut swapped = rom.clone();
+    for pair in swapped.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    assert!(Game::open(dir.path(), swapped).is_err());
+    assert!(!base.with_extension("mpk.lock").exists());
+    assert!(!base.with_extension("mpk").exists());
+    assert!(!base.with_extension("owner").exists());
+    let history = old.with_added_extension("previous");
+    fs::create_dir(&history).unwrap();
+    let copy = history.join("keep");
+    fs::rename(&old, &copy).unwrap();
+    assert!(Game::open(dir.path(), rom.clone()).is_err());
+    assert!(!base.with_extension("mpk.lock").exists());
+    assert!(!old.exists());
+    *rom.last_mut().unwrap() ^= 1;
+    let game = Game::open(dir.path(), rom).unwrap();
+    assert!(game.session.controller_pak().is_some());
+    assert_eq!(fs::read(copy).unwrap(), b"keep");
+}
+
+#[test]
 fn an_incomplete_directory_keeps_the_last_mountable_card_until_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let mut rom = counters();

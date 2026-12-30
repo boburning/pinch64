@@ -47,13 +47,16 @@ impl Game {
         // Some titles have a small cartridge save and need a card for
         // progress. Resolve before opening either writable destination.
         let pak = AutoPak::at_launch((&image).into())[0];
-        let mut progress = image
-            .save_capacity()
-            .map(|size| Progress::open(root, image.sha256(), size))
-            .transpose()
-            .map_err(
+        let mut progress = if let Some(size) = image.save_capacity() {
+            Some(Progress::open(root, image.sha256(), size).map_err(
                 |_| "Cannot open the cartridge save. Check its size, history and other sessions.",
-            )?;
+            )?)
+        } else {
+            Progress::require_no_cartridge_progress(root, image.sha256()).map_err(|_| {
+                "Cannot use existing cartridge progress. This build found no save board for the game."
+            })?;
+            None
+        };
         let (card, accessory) = match pak {
             AutoPak::ControllerSave | AutoPak::PossibleSave => {
                 let (card, bytes) = GameCard::open(root, image.sha256()).map_err(|_| {

@@ -19,7 +19,9 @@ pub(super) struct Progress {
     confirmed: Option<Box<[u8]>>,
     published: bool,
     retry: bool,
-    unchanged_requests: u32,
+    // None during an unpublished card mutation. Returning to the old
+    // bytes starts a fresh streak at zero, unless they already settled.
+    unchanged_requests: Option<u32>,
 }
 
 fn existing(path: &Path, size: usize) -> io::Result<Option<Box<[u8]>>> {
@@ -47,6 +49,18 @@ fn existing(path: &Path, size: usize) -> io::Result<Option<Box<[u8]>>> {
 }
 
 impl Progress {
+    pub(super) fn require_no_cartridge_progress(root: &Path, digest: [u8; 32]) -> io::Result<()> {
+        let save = destination(root, digest, "sav");
+        for path in [&save, &save.with_added_extension("previous")] {
+            match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn open(root: &Path, digest: [u8; 32], size: usize) -> io::Result<Self> {
         Self::acquire(destination(root, digest, "sav"), size)
     }
@@ -77,7 +91,7 @@ impl Progress {
             published: confirmed.is_some(),
             confirmed,
             retry: false,
-            unchanged_requests: 0,
+            unchanged_requests: Some(0),
         })
     }
 
@@ -112,7 +126,8 @@ impl Progress {
     pub(super) fn commit(&mut self, bytes: &[u8], closing: bool) -> io::Result<()> {
         let changed = self.confirmed.as_deref() != Some(bytes);
         if !changed && !self.retry && !closing {
-            self.unchanged_requests = self.unchanged_requests.saturating_add(1);
+            self.unchanged_requests =
+                Some(self.unchanged_requests.map_or(0, |n| n.saturating_add(1)));
             return Ok(());
         }
         // The lock spans the entire mount. Also check for external changes
@@ -122,9 +137,12 @@ impl Progress {
             return Ok(());
         }
         let previous = self.confirmed.as_deref().filter(|_| self.published);
-        let result =
-            self.history
-                .write_progress(&self.path, bytes, previous, self.unchanged_requests);
+        let result = self.history.write_progress(
+            &self.path,
+            bytes,
+            previous,
+            self.unchanged_requests.unwrap_or(0),
+        );
         self.record_publication(bytes, result)
     }
 
@@ -138,7 +156,7 @@ impl Progress {
         self.retry = result.is_err();
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {
             if self.confirmed.as_deref() != Some(bytes) {
-                self.unchanged_requests = 0;
+                self.unchanged_requests = Some(0);
             }
             self.confirmed = Some(bytes.into());
             self.published = true;
@@ -234,6 +252,13 @@ impl GameCard {
             self.file.commit(bytes, closing)?;
         } else if closing {
             self.file.check_destination(CONTROLLER_PAK_BYTES)?;
+        } else if self
+            .file
+            .unchanged_requests
+            .is_some_and(|n| n < SaveHistory::WHOLE_REQUESTS)
+        {
+            // The next replacement must still protect a settled primary.
+            self.file.unchanged_requests = None;
         }
         Ok(pending)
     }
@@ -280,6 +305,44 @@ mod tests {
         fs::create_dir(&history).unwrap();
         assert!(open().is_err());
         assert!(!path.exists() && !owner.exists());
+    }
+
+    #[test]
+    fn pending_card_changes_break_a_quiet_streak_but_keep_a_completed_save() {
+        for after in [299, 599, 600] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut card, mut bytes) = GameCard::open(dir.path(), [1; 32]).unwrap();
+            let history = card.file.path.with_added_extension("previous");
+            let write = |card: &mut GameCard, bytes: &ControllerPak, count| {
+                for _ in 0..count {
+                    assert!(!card.commit(bytes, false).unwrap());
+                }
+            };
+            let interrupt = |card: &mut GameCard, bytes: &ControllerPak| {
+                let mut invalid = bytes.clone();
+                invalid[0x101] ^= 1;
+                invalid[0x201] ^= 1;
+                assert!(card.commit(&invalid, false).unwrap());
+            };
+            bytes[0x500] = 1;
+            let complete = bytes.clone();
+            write(&mut card, &bytes, 1 + 600);
+            interrupt(&mut card, &bytes);
+            bytes[0x500] = 2;
+            let next = bytes.clone();
+            write(&mut card, &bytes, 1 + 300);
+            interrupt(&mut card, &bytes);
+            // Returning to these bytes is a change in its own right.
+            write(&mut card, &bytes, 1 + after);
+            for n in [3, 4, 5] {
+                bytes[0x500] = n;
+                write(&mut card, &bytes, 1);
+            }
+            let kept = if after == 600 { next } else { complete };
+            let copy = history.join(pinch64_host::previous_save_name(kept.as_slice()));
+            assert!(copy.exists(), "lost recovery after {after} quiet requests");
+            assert_eq!(fs::read(copy).unwrap(), kept.as_slice());
+        }
     }
 
     #[test]

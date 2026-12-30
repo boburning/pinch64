@@ -59,6 +59,7 @@ impl GameCardOwner {
 
     /// Open a dedicated card under the caller's lifetime lock. The caller
     /// chooses the private path, checks aliases and reads the existing card.
+    /// The adapter decides how to handle a save note collision.
     /// A fresh launch can supply a serial generator. A reinsertion cannot
     /// create either file. On any failure, recheck both files on the next try.
     pub fn open(
