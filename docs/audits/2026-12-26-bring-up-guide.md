@@ -660,8 +660,8 @@ compare the trial's `compiled.json` with the exact run using
 
 Some counts are not gates. Record them:
 
-- `built` below the plan's count, with `mapped_memory` above 0: functions
-  outside KSEG0, such as boot code or TLB-mapped code, are interpreted.
+- `built` below the plan's count, with `left_out` above 0: functions in
+  KSEG1, such as boot code, are interpreted. TLB-mapped functions are built.
 - `regions_mismatched` above 0: prepared code did not equal memory, as with
   code that shares addresses. It is not run.
 - `inexact_dropped` above 0: not explained. Say so.
@@ -903,7 +903,7 @@ Then record the outcome row. Corrections are added, not written over.
 | A screen is slow on exact and at full rate on base | Only exact timing shows it | No span: run the base floor first | Round two |
 | Span marks missed on base at `tol 2.00` | Base and exact pictures of one moment differ | Set a wider tolerance from exact runs, up front | Round two |
 | Steady mark missed under a setting, span marks matched | The fixed-input walk ends elsewhere at full rate | A trial copy without the steady marks. Keep both results | Round two |
-| Trial's `built` is below the plan's; `mapped_memory` above 0 | Functions outside KSEG0 are not compiled | Expected. Check the compiled share | Round two |
+| Trial's `built` is below the plan's; `left_out` above 0 | Functions in KSEG1 are not compiled | Expected. Check the compiled share | Round two |
 | `regions_mismatched` above 0 | Prepared code differs from memory, as with shared addresses | Affects only the compiled share. Record it | Round two |
 | `inexact_dropped` above 0, trial passes | Not determined | Record it | Round two |
 | Key check: absent starts at the vectors and in boot code | The decompilation lists no functions there | Count them and say so | Round two |

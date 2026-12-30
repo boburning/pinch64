@@ -4,6 +4,8 @@
 
 /// Bytes per instruction cache line, as in `fetched` in sem.h.
 pub(crate) const LINE: usize = 32;
+/// Bytes that the guest can map apart from their neighbors.
+pub(crate) const PAGE: usize = 4096;
 pub(crate) const MAX_BLOCK: usize = 64;
 
 /// Whether a word is a load or store that `sem.h` can complete.

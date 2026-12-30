@@ -290,7 +290,7 @@ fn partial_record_stays_partial_without_fabricating_calls() {
     assert_eq!(step["partial"], true);
     assert_eq!(step["paths"]["dropped"]["interpreted"], 90);
     assert_eq!(
-        step["paths"]["mapped_kseg0"],
+        step["paths"]["mapped_built"],
         json!({"interpreted":2,"stepped_inside":5,"stepped_outside":0})
     );
     assert_eq!(step["observed"]["gained"], json!({"exact":32,"masked":0}));

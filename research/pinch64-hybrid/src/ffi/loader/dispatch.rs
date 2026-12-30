@@ -6,9 +6,11 @@
 
 use super::{Ctx, Entry, Prepared};
 use crate::{NO_READ, PAGE, UNFILLED, region::LINE};
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-const KSEG0: u64 = 0xffff_ffff_8000_0000;
+const KSEG0: u32 = 0x8000_0000;
 const NEXT: i32 = 4;
 const QUANTUM: i32 = 1;
 
@@ -20,13 +22,20 @@ pub(crate) struct Index {
     code: Arc<Prepared>,
     // (module, entry) pairs in plan order, including overlapping overlays.
     by_page: Vec<Vec<(usize, usize)>>,
+    // Parts at mapped addresses, by the only virtual page of each.
+    mapped: HashMap<u32, Vec<(usize, usize)>>,
 }
 
 impl Index {
     pub(crate) fn new(code: Arc<Prepared>, pages: &mut [u8], lines: &mut [u8]) -> Self {
         let mut by_page = vec![Vec::new(); pages.len()];
+        let mut mapped: HashMap<_, Vec<_>> = HashMap::new();
         for (m, module) in code.modules.iter().enumerate() {
             for (i, (part, _)) in module.entries.iter().enumerate() {
+                if part.mapped() {
+                    mapped.entry(part.page()).or_default().push((m, i));
+                    continue;
+                }
                 let span = part.physical();
                 if span.end > pages.len() * PAGE {
                     continue;
@@ -38,18 +47,27 @@ impl Index {
                 lines[span.start / LINE..span.end.div_ceil(LINE)].fill(1);
             }
         }
-        Self { code, by_page }
+        Self {
+            code,
+            by_page,
+            mapped,
+        }
     }
 
     // Share the address and overlay checks between entry and reporting.
     fn lookup(&self, pc: u64, mut accepts: impl FnMut(&super::Function) -> bool) -> Option<Entry> {
-        let pc = usize::try_from(pc.checked_sub(KSEG0)?).ok()?;
-        if !pc.is_multiple_of(4) {
+        let low = pc as u32;
+        if pc != low as i32 as u64 || !low.is_multiple_of(4) {
             return None;
         }
-        for &(m, i) in self.by_page.get(pc / PAGE)? {
+        let parts = if low >> 29 == KSEG0 >> 29 {
+            self.by_page.get((low - KSEG0) as usize / PAGE)
+        } else {
+            self.mapped.get(&(low / PAGE as u32))
+        };
+        for &(m, i) in parts? {
             let (part, entry) = &self.code.modules[m].entries[i];
-            if part.physical().contains(&pc) && accepts(part) {
+            if part.contains(low) && accepts(part) {
                 return Some(*entry);
             }
         }
@@ -63,10 +81,18 @@ impl Index {
         &self,
         pc: u64,
         ram: &[u8],
+        translate: impl Fn(u32) -> Option<u32>,
         readable: impl Fn(usize) -> bool,
     ) -> bool {
         self.lookup(pc, |part| {
-            let span = part.physical();
+            let span = if part.mapped() {
+                match translate(pc as u32) {
+                    Some(physical) if (physical as usize) < ram.len() => in_ram(part, physical),
+                    _ => return false,
+                }
+            } else {
+                part.physical()
+            };
             (span.start / PAGE..span.end.div_ceil(PAGE)).all(&readable)
                 && ram.get(span).is_some_and(|bytes| part.matches(bytes))
         })
@@ -76,6 +102,10 @@ impl Index {
     // SAFETY: c is a live with_context borrow for this installation.
     unsafe fn find(&self, c: &mut Ctx) -> Option<Entry> {
         self.lookup(c.pc, |part| {
+            if part.mapped() {
+                // SAFETY: As for this function.
+                return unsafe { matches_mapped(c, part) };
+            }
             let span = part.physical();
             // SAFETY: Only whole parts in installed RAM enter the index.
             // All their page numbers fit the private map. Do not lift a
@@ -123,16 +153,58 @@ impl Index {
 // map and callbacks as the C interpreter. A read grant alone is insufficient.
 unsafe fn mapped(c: &mut Ctx, first: usize, end: usize) -> bool {
     for page in first..end {
-        let va = (KSEG0 as u32) + (page * PAGE) as u32;
-        // SAFETY: There are 2^20 entries, indexed by a 32-bit address.
-        let entry = unsafe { &mut *c.map.add((va >> 12) as usize) };
-        if *entry == UNFILLED {
-            // SAFETY: fill has exclusive use of the callback object, disjoint
-            // from the private map, until this synchronous call returns.
-            *entry = unsafe { (c.fill)(c.fill_with, va) };
-        }
-        if *entry & (0xffff_f000 | NO_READ) != (page * PAGE) as u32 {
+        let va = KSEG0 + (page * PAGE) as u32;
+        // SAFETY: As for this function.
+        let entry = unsafe { translation(c, va) };
+        if entry & (0xffff_f000 | NO_READ) != (page * PAGE) as u32 {
             return false;
+        }
+    }
+    true
+}
+
+// SAFETY: c is a live with_context borrow.
+unsafe fn translation(c: &mut Ctx, va: u32) -> u32 {
+    // SAFETY: There are 2^20 entries, indexed by a 32-bit address.
+    let entry = unsafe { &mut *c.map.add((va >> 12) as usize) };
+    if *entry == UNFILLED {
+        // SAFETY: fill has exclusive use of the callback object, disjoint
+        // from the private map, until this synchronous call returns.
+        *entry = unsafe { (c.fill)(c.fill_with, va) };
+    }
+    *entry
+}
+
+// Physical bytes of a part at a mapped address, given any address on its page.
+fn in_ram(part: &super::Function, physical: u32) -> Range<usize> {
+    let (page, span) = (physical as usize / PAGE * PAGE, part.in_page());
+    page + span.start..page + span.end
+}
+
+// Which RAM holds the part is only known here. The generated code reads the
+// same translation, which cannot change before it returns. Mark the lines
+// first, so that a store to one of them through any address stops the code.
+// Marks from an earlier translation remain. They only cost such a stop.
+// SAFETY: As for find.
+unsafe fn matches_mapped(c: &mut Ctx, part: &super::Function) -> bool {
+    // SAFETY: As for this function.
+    let entry = unsafe { translation(c, part.page() * PAGE as u32) };
+    if entry & NO_READ != 0 {
+        return false;
+    }
+    let span = in_ram(part, entry);
+    // SAFETY: Page::entry only grants reads of pages wholly in RAM, and the
+    // part ends with its page. No call to C or callback overlaps this borrow.
+    let live = unsafe { std::slice::from_raw_parts(c.ram.add(span.start), span.len()) };
+    if !part.matches(live) {
+        return false;
+    }
+    // SAFETY: The flags cover all of RAM. The C code only reads them, and it
+    // does not run now.
+    unsafe {
+        *c.code_pages.add(span.start / PAGE) = 1;
+        for line in span.start / LINE..span.end.div_ceil(LINE) {
+            *c.code_lines.add(line) = 1;
         }
     }
     true

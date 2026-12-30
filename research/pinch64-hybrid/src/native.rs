@@ -15,7 +15,7 @@
 //! `csrc/native.h` for its two forms of each word.
 
 use crate::region::{
-    self, CACHE, Kind, LINE, MAX_BLOCK, accesses, branch_target, jump_target, kind, most,
+    self, CACHE, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind, most,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -98,6 +98,32 @@ impl Function {
         self.start >> 29 == 4 && u64::from(self.start) + 4 * self.len() as u64 <= 0xa000_0000
     }
 
+    /// Wholly within addresses that go through the TLB: KUSEG, or KSSEG
+    /// and KSEG3 above the direct segments. A function that ends KUSEG is
+    /// left out: the next PC is no sign-extended address, so it must fault,
+    /// and generated code only keeps the low half of a sequential PC.
+    pub(crate) fn mapped(&self) -> bool {
+        let end = u64::from(self.start) + 4 * self.len() as u64;
+        end < 0x8000_0000 || self.start >= 0xc000_0000
+    }
+
+    pub(crate) fn contains(&self, pc: u32) -> bool {
+        self.index(pc).is_some()
+    }
+
+    /// Byte range within its page of a part at a mapped address.
+    pub(crate) fn in_page(&self) -> std::ops::Range<usize> {
+        assert!(self.mapped());
+        let start = self.start as usize % PAGE;
+        assert!(start + 4 * self.len() <= PAGE);
+        start..start + 4 * self.len()
+    }
+
+    /// The page number of its first word.
+    pub(crate) fn page(&self) -> u32 {
+        self.start / PAGE as u32
+    }
+
     /// Physical byte range of a whole KSEG0 part.
     pub(crate) fn physical(&self) -> std::ops::Range<usize> {
         assert!(self.in_kseg0());
@@ -133,16 +159,22 @@ impl Function {
     }
 
     /// Parts of at most [`LONGEST`] words, none of which parts a transfer from
-    /// its slot.
+    /// its slot. Two pages at mapped addresses need not be neighbors in RAM,
+    /// so there a part also ends with its page. The interpreter then runs a
+    /// transfer whose slot is on the next page.
     pub(crate) fn split(self) -> Vec<Self> {
-        if self.len() <= LONGEST {
+        let mapped = self.mapped();
+        if self.len() <= LONGEST && !mapped {
             return vec![self];
         }
         let mut parts = Vec::new();
         let mut from = 0;
         while from < self.words.len() {
-            let mut to = (from + LONGEST).min(self.words.len());
-            if to < self.words.len()
+            let left_on_page = (PAGE - self.pc(from) as usize % PAGE) / 4;
+            let longest = if mapped { left_on_page } else { LONGEST };
+            let mut to = (from + longest).min(self.words.len());
+            if !mapped
+                && to < self.words.len()
                 && !matches!(kind(self.words[to - 1].bits), Kind::Plain | Kind::Refused)
             {
                 to -= 1;
@@ -157,7 +189,7 @@ impl Function {
     }
 
     fn pc(&self, at: usize) -> u32 {
-        self.start + 4 * at as u32
+        self.start.wrapping_add(4 * at as u32)
     }
 
     /// The word at this index if its operation is known.
@@ -179,14 +211,24 @@ impl Function {
         if free == 0 {
             return format!("{bits:#010x}u");
         }
-        let physical = self.pc(at) & 0x1fff_ffff;
+        let physical = self.physical_text(at);
         format!(
-            "({:#010x}u | (live(c, {physical:#x}u) & {free:#x}u))",
+            "({:#010x}u | (live(c, {physical}) & {free:#x}u))",
             bits & !free
         )
     }
 
-    /// Low bits used to find possible edges inside this KSEG0 function.
+    /// The C text for the physical address of the word.
+    fn physical_text(&self, at: usize) -> String {
+        let pc = self.pc(at);
+        if self.mapped() {
+            format!("(base | {:#x}u)", pc as usize % PAGE)
+        } else {
+            format!("{:#x}u", pc & 0x1fff_ffff)
+        }
+    }
+
+    /// Low bits used to find possible edges inside this function.
     /// The CPU computes the full target, including crossings below KSEG0.
     fn target(&self, at: usize) -> Option<u32> {
         let word = self.word(at)?;
@@ -236,6 +278,14 @@ impl Function {
             "int {name}(Ctx *c) {{\n  u64 *const r = c->r; int why, by_word;\n  if (!can_enter(c)) return INTERPRET;"
         )
         .unwrap();
+        if self.mapped() {
+            let page = self.page();
+            writeln!(
+                out,
+                "  const u32 base = c->map[{page:#x}] & ~0xfffu; (void)base;"
+            )
+            .unwrap();
+        }
         writeln!(out, "  switch (((u32)c->pc - {start:#x}u) >> 2) {{").unwrap();
         for at in 0..self.words.len() {
             let form = if blocks.contains(&at) { 'L' } else { 'X' };
@@ -314,7 +364,8 @@ impl Function {
             let call = region::call_on(word, &self.text(at));
             writeln!(
                 out,
-                "  if ((why = block_word(c, {pc:#x}u, {word:#010x}u, {next:#010x}u, {}, {owed}, {call}))) return why;",
+                "  if ((why = block_word(c, {pc:#x}u, {}, {word:#010x}u, {next:#010x}u, {}, {owed}, {call}))) return why;",
+                self.physical_text(at),
                 u8::from(enters),
             )
             .unwrap();
@@ -340,7 +391,7 @@ impl Function {
     /// One instruction, or a transfer with its slot.
     fn write_one(&self, at: usize, blocks: &BTreeSet<usize>, out: &mut String) {
         let pc = self.pc(at);
-        let physical = pc & 0x1fff_ffff;
+        let physical = self.physical_text(at);
         write!(out, "X{at}: ").unwrap();
         let Some(word) = self.word(at) else {
             writeln!(out, "return stop_at(c, {pc:#x}u, INTERPRET);").unwrap();
@@ -357,7 +408,7 @@ impl Function {
                 };
                 writeln!(
                     out,
-                    "if ((why = one_{entry:#04x}(c, {text}, {pc:#x}u, {physical:#x}u))) return why;"
+                    "if ((why = one_{entry:#04x}(c, {text}, {pc:#x}u, {physical}))) return why;"
                 )
                 .unwrap();
                 return;
@@ -376,13 +427,13 @@ impl Function {
         writeln!(out, "by_word = 1;\nT{at}:").unwrap();
         writeln!(
             out,
-            "  if ((why = transfer_at(c, {pc:#x}u, {text}, {}, by_word))) return why;",
+            "  if ((why = transfer_at(c, {pc:#x}u, {physical}, {text}, {}, by_word))) return why;",
             self.text(at + 1)
         )
         .unwrap();
         // A 32-bit plan address is only a hint for an internal edge. The
         // shared transfer has already set the full 64-bit PC for every exit.
-        let after = (kind(word.bits) == Kind::Branch).then_some(pc + 8);
+        let after = (kind(word.bits) == Kind::Branch).then_some(pc.wrapping_add(8));
         for target in [self.target(at), after].into_iter().flatten() {
             if self.index(target).is_some() {
                 writeln!(

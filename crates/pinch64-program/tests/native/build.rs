@@ -42,7 +42,7 @@ fn compile_the_planners_output_and_keep_both_variants() {
     let original = w.bytes(PLAN);
     assert_eq!(
         w.invoke(&BUILD),
-        json!({"functions":3,"words":7,"mapped_memory":0,"libraries":1})
+        json!({"functions":3,"words":7,"mapped_functions":0,"left_out":0,"libraries":1})
     );
     assert_eq!(w.bytes(PLAN), original);
     private(&w.path(OUT));
@@ -95,7 +95,7 @@ fn shared_parts_of_long_variants_are_compiled_once() {
     w.put(PLAN, format!("{prefix}24020001\n{prefix}24020001h\n"));
     assert_eq!(
         w.invoke(&BUILD),
-        json!({"functions":2,"words":28674,"mapped_memory":0,"libraries":2})
+        json!({"functions":2,"words":28674,"mapped_functions":0,"left_out":0,"libraries":2})
     );
     let version = version(&w);
     let index = fs::read_to_string(version.join("index")).unwrap();
@@ -124,15 +124,15 @@ fn shared_parts_of_long_variants_are_compiled_once() {
 
 #[test]
 #[ignore = "requires Linux research binary and clang"]
-fn only_compile_whole_kseg0_functions() {
+fn compile_whole_cached_or_mapped_functions() {
     let w = Work::new();
     w.put(
         PLAN,
-        "00002000 00000000\n9ffffffc 00000000,00000000\n80010000 24020001,1440fffe,24420001\n",
+        "00002ffc 24020001,03e00008,00000000\n9ffffffc 00000000,00000000\n80010000 24020001,1440fffe,24420001\n",
     );
     assert_eq!(
         w.invoke(&BUILD),
-        json!({"functions":1,"words":3,"mapped_memory":2,"libraries":1})
+        json!({"functions":2,"words":6,"mapped_functions":1,"left_out":1,"libraries":1})
     );
     let manifests: Vec<_> = files(&w.path(OUT))
         .into_iter()
@@ -144,7 +144,11 @@ fn only_compile_whole_kseg0_functions() {
     let lines: Vec<_> = manifests[0].lines().collect();
     assert_eq!(
         lines[1..lines.len() - 1],
-        ["80010000 24020001,1440fffe,24420001"]
+        [
+            "00002ffc 24020001",
+            "00003000 03e00008,00000000",
+            "80010000 24020001,1440fffe,24420001"
+        ]
     );
 }
 

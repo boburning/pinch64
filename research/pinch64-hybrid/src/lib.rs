@@ -16,6 +16,8 @@ mod region;
 pub mod rsp;
 pub mod timing;
 
+use region::PAGE;
+
 /// Host CPU time for the command-line trial. Never a guest clock or an
 /// input to execution. A missing reading leaves timing out of the result.
 pub fn thread_cpu_time() -> Option<std::time::Duration> {
@@ -26,7 +28,6 @@ pub fn thread_cpu_time() -> Option<std::time::Duration> {
         .ok()
 }
 
-const PAGE: usize = 4096;
 const NO_READ: u32 = 1;
 const NO_WRITE: u32 = 2;
 const REFUSE: u32 = NO_READ | NO_WRITE;
@@ -192,10 +193,18 @@ impl Interpreter {
     /// Would this reference step be inside a matching function part?
     /// Check before the step, including when the scheduler skipped a burst.
     /// `readable` must confirm direct KSEG0 read access for each physical
-    /// 4 KiB page, without publication. This grants no execution permission.
-    pub fn covers_step(&self, pc: u64, ram: &[u8], readable: impl Fn(usize) -> bool) -> bool {
+    /// 4 KiB page, without publication. `translate` gives the physical
+    /// address of a fetch through the TLB, if it hits. This grants no
+    /// execution permission.
+    pub fn covers_step(
+        &self,
+        pc: u64,
+        ram: &[u8],
+        translate: impl Fn(u32) -> Option<u32>,
+        readable: impl Fn(usize) -> bool,
+    ) -> bool {
         self.functions.as_ref().is_some_and(|code| {
-            ram.len() == self.bytes as usize && code.covers_step(pc, ram, readable)
+            ram.len() == self.bytes as usize && code.covers_step(pc, ram, translate, readable)
         })
     }
 

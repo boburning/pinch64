@@ -109,7 +109,7 @@ pub fn hybrid() -> Result<()> {
             "build::a_failure_starts_no_further_compiler",
             "build::compile_the_planners_output_and_keep_both_variants",
             "build::failed_compile_cannot_publish_an_index",
-            "build::only_compile_whole_kseg0_functions",
+            "build::compile_whole_cached_or_mapped_functions",
             "build::refuse_an_existing_output_or_link",
             "build::refuse_bad_input_before_building",
             "build::shared_parts_of_long_variants_are_compiled_once",

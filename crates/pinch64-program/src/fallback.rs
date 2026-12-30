@@ -297,7 +297,12 @@ fn membership(pc: u32, word: u32, active: &[Span], map: &CodeMap, image: &[u8]) 
             section.holds(pc, word, image),
             Some(Match::Exact | Match::Masked)
         ) {
-            if span.start >= 0x8000_0000 && span.end <= 0xa000_0000 {
+            // As the compiler takes them: wholly in KSEG0 or wholly mapped,
+            // but not up to the end of KUSEG.
+            if span.end < 0x8000_0000
+                || span.start >= 0x8000_0000 && span.end <= 0xa000_0000
+                || span.start >= 0xc000_0000
+            {
                 return Mapped;
             }
             result = Unbuilt;
@@ -331,7 +336,7 @@ impl Observation {
             !partial || !selected.is_empty(),
             "incomplete fallback with no eligible observations"
         );
-        let mut grouped = json!({"mapped_kseg0":paths(groups[Group::Mapped as usize]),
+        let mut grouped = json!({"mapped_built":paths(groups[Group::Mapped as usize]),
             "mapped_unbuilt":paths(groups[Group::Unbuilt as usize]),
             "unresolved":paths(groups[Group::Unresolved as usize]),
             "unmapped":paths(groups[Group::Unmapped as usize]),"new_variant":paths(groups[Group::Variant as usize])});
@@ -525,7 +530,11 @@ mod tests {
             (0x9fff_fffc, 4, Mapped),
             (0x9fff_fffc, 8, Unbuilt),
             (0xa000_0000, 4, Unbuilt),
-            (0x1000, 4, Unbuilt),
+            (0xbfff_fffc, 8, Unbuilt),
+            (0x1000, 4, Mapped),
+            (0xc000_0000, 4, Mapped),
+            (0x7fff_fff8, 4, Mapped),
+            (0x7fff_fffc, 4, Unbuilt),
         ] {
             assert_eq!(check(pc, size, hi, None, false), want);
         }

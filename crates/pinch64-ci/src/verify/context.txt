@@ -1,6 +1,7 @@
 ffi::checks_every_context_field_against_c
 rsp::ffi::checks_every_context_field_against_c
 native::tests::a_transfer_at_the_split_keeps_its_slot
+native::tests::a_mapped_function_ends_a_part_with_each_page
 native::tests::whole_functions_match_the_interpreter_at_retirement
 compile::tests::refuse_incomplete_or_changed_builds_before_loading
 compile::tests::refuse_substitution_even_with_consistent_disk_hashes

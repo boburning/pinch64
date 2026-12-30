@@ -266,7 +266,7 @@ fn observed_function_rebuilt_and_executed() {
         panic!()
     };
     assert_eq!(step["partial"], false);
-    assert!(n(&step["paths"]["mapped_kseg0"]["stepped_inside"]) > 0);
+    assert!(n(&step["paths"]["mapped_built"]["stepped_inside"]) > 0);
     assert!(n(&step["paths"]["mapped_unbuilt"]["stepped_outside"]) > 0);
     let [original] = array(&fallback["original"]) else {
         panic!()
