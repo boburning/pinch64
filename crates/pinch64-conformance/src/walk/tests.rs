@@ -280,21 +280,28 @@ fn mismatched_legacy_or_malformed_records_leave_all_outputs_unchanged() -> Resul
 
 #[test]
 fn input_changes_within_a_round_cannot_publish_it() -> Result<()> {
-    for change_hook in [false, true] {
+    for changed in ["walker_sha256", "pinch64_sha256", "skip_patch_sha256"] {
         let f = Fixture::new()?;
         f.runner(ORIGINAL)?;
         let err = f
             .args
             .walk(&f.pin(), |_| {
-                if change_hook {
-                    f.runner(PATCHED)?;
-                } else {
-                    fs::write(&f.args.pinch64, b"replacement")?;
+                match changed {
+                    "walker_sha256" => fs::write(&f.walker, b"replacement")?,
+                    "pinch64_sha256" => fs::write(&f.args.pinch64, b"replacement")?,
+                    "skip_patch_sha256" => f.runner(PATCHED)?,
+                    _ => unreachable!(),
                 }
                 Ok(observed(COMPLETE))
             })
             .unwrap_err();
-        assert!(err.to_string().contains("walk inputs changed"));
+        let message = err.to_string();
+        assert!(message.contains("walk inputs changed"));
+        assert!(message.contains(changed), "{message}");
+        assert!(!message.contains(&identity::file(&f.walker)?));
+        if changed == "skip_patch_sha256" {
+            assert!(message.contains("nemu64_source_sha256"), "{message}");
+        }
         let out = &f.args.out_dir;
         assert_eq!(fs::read_dir(out)?.count(), 1);
         let record = parse_json(&fs::read(out.join("skips.json"))?)?;

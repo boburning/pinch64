@@ -229,10 +229,21 @@ impl Options {
         let identity = identity::observe(self, pin)?;
         let check = || -> Result<()> {
             process::check()?;
-            ensure!(
-                identity::observe(self, pin)? == identity,
-                "walk inputs changed; keep these results and start a fresh output directory"
-            );
+            let current = identity::observe(self, pin)?;
+            if current != identity {
+                // Report only the fixed top-level names from our own observation.
+                let changed = identity
+                    .as_object()
+                    .context("expected a walk identity")?
+                    .keys()
+                    .filter(|key| current.get(*key) != identity.get(*key))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!(
+                    "walk inputs changed ({changed}). Keep these results and start a fresh output directory"
+                );
+            }
             Ok(())
         };
         let out = &self.out_dir;

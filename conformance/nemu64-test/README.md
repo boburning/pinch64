@@ -137,7 +137,16 @@ is excluded. Use a clean, unmodified pin for ordinary baseline refreshes.
 A changed binary, source, applied patch, relevant override or option refuses resume
 before executing the ROM or changing existing output. Inputs are checked again
 around each round before publishing skips or a baseline. Host deadlines may
-change because host timeouts never become guest skips. Legacy bare skip maps and runs from earlier walker implementations have
+change because host timeouts never become guest skips.
+
+`walk inputs changed` names the changed identity fields from `skips.json`
+without printing their values. For example, a parallel Cargo
+test can replace the walker in `target/debug` with a different build of
+the same source. This changes `walker_sha256` even when the emulator and
+guest are unchanged. Finish the build before starting a fresh walk, or use
+separate Cargo output directories for concurrent builds.
+
+Legacy bare skip maps and runs from earlier walker implementations have
 incompatible identities. Preserve those records and start a fresh directory.
 Do not copy their skips into a new run. The diagnostic build receives the
 skip names in sorted order on every round. Resume records are replaced
