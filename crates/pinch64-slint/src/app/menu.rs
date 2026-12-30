@@ -192,7 +192,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Pending::None,
                 Phase::Paused | Phase::Interrupted,
                 MenuCommand::ScrollUp | MenuCommand::ScrollDown,
-            ) if ui.get_menu_has_notices() => {
+            ) if ui.get_menu_reads_arrows() => {
                 if command == MenuCommand::ScrollUp {
                     Key::UpArrow
                 } else {
