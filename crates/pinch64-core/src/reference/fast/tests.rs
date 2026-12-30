@@ -1440,6 +1440,10 @@ fn a_word_waits_for_the_one_after_it() {
             let end = bench.burst(&mut probe, 500);
             assert_eq!(end, (End::Idle, 2, 498 - wait), "{name}");
         }
+        // The exact step runs Index Load Tag, but the load has waited.
+        write(&mut probe.ram, CODE, &[load(1, 6), i(0x2f, 6, 5, 0)]);
+        (probe.pc, probe.slot) = (CODE as i32 as u64, None);
+        assert_eq!(bench.burst(&mut probe, 500), (End::Step, 1, 498));
     }
 }
 

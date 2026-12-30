@@ -19,8 +19,9 @@
 //!   near the line by SP DMA, PI, SI or an exact step ends all this for the
 //!   whole line. Drawing over the line does not. The CPU always reads its own
 //!   stores, also after an invalidation without a write-back;
-//! * at most [`POSTED`] such changes wait for the RSP. A store or CACHE that
-//!   would add one more is an exact step. A fill that would shows them all;
+//! * at most [`POSTED`] such changes wait for the RSP. Stores in a row to one
+//!   line count once. A store or CACHE that would add one more first ends the
+//!   slice. A fill that would shows them all;
 //! * an instruction in a burst takes one tick. One whose line is not among
 //!   those that the VR4300's instruction cache would hold also takes
 //!   [`LINE_FILL`], and so does a load or store for the data cache. Uncached
@@ -1205,9 +1206,17 @@ impl Machine {
                     .fast_map
                     .as_ref()
                     .and_then(|map| map.word(&self.ram, pc));
-                Progress::Step {
-                    local: word.is_some_and(|word| cpu_local(word, &self.cpu.gpr)),
+                let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
+                let fast = self.fast_state();
+                if !local && fast.posts as usize == POSTED {
+                    // Perhaps only the full list refused this word. A step now
+                    // would sync first, which empties the list. If the word
+                    // then had to wait for drawing, a burst would run it after
+                    // that, so the host would decide which of them does.
+                    fast.slice_end = 0;
+                    return Progress::Used(0);
                 }
+                Progress::Step { local }
             }
             _ => Progress::Used(count),
         }

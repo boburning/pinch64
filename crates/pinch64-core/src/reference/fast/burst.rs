@@ -39,8 +39,7 @@ pub(super) const UNWRITTEN: u32 = 1 << 29;
 /// The rest of the record.
 pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
 
-/// The most entries in [`Burst::posted`]. A full list lets no further store
-/// through.
+/// The most entries in [`Burst::posted`].
 pub(super) const POSTED: usize = 128;
 
 /// One burst's view of the machine. Every reference is to guest state except

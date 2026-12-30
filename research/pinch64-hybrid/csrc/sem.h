@@ -273,11 +273,10 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
   u32 e = page(c, va, NO_WRITE);
   if (UNLIKELY(e & NO_WRITE)) return 0;
   *pa = (e & ~0xfffu) | ((u32)va & 0xfff);
+  const int code = UNLIKELY(c->code_pages[*pa >> 12]) && c->code_lines[*pa >> 5];
+  if (code && !interpreter) return 0;
   if (UNLIKELY((u32)va >> 29 != c->cached_segment) && !post_store(c, *pa)) return 0;
-  if (UNLIKELY(c->code_pages[*pa >> 12]) && c->code_lines[*pa >> 5]) {
-    if (!interpreter) return 0;
-    code_stored(c, *pa);
-  }
+  if (code) code_stored(c, *pa);
   accessed(c, (u32)va, *pa, CHANGED);
   withhold(c, (u32)va, *pa);
   return 1;

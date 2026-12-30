@@ -385,6 +385,37 @@ fn many_requests_do_not_change_what_the_rsp_reads() {
     });
 }
 
+/// A store that finds the list of changes for the RSP full lets the RSP catch
+/// up, which can submit a fill over the same address. The store then costs the
+/// same whether the host draws at once or when the store needs it.
+#[test]
+fn a_full_list_of_changes_does_not_depend_on_the_host() {
+    let digests = |defer, request, restore_every| {
+        let mut run = Run::new(Host {
+            guest: noting_guest,
+            defer,
+            request,
+            restore_every,
+            ..Host::default()
+        });
+        let digests = run.digests();
+        assert!(run.pauses > 50, "{} drawing pauses", run.pauses);
+        digests
+    };
+    let expected = digests(false, None, None);
+    for (defer, request, restore_every) in [
+        (true, None, None),
+        (false, Some(97), None),
+        (true, Some(97), Some(19)),
+        (true, Some(1), None),
+    ] {
+        assert!(
+            digests(defer, request, restore_every) == expected,
+            "deferral {defer}, request {request:?}, restore {restore_every:?}"
+        );
+    }
+}
+
 /// Whole laps of the RSP's wait pass without running when they only load. The
 /// CPU finds the same counts at the same times when each lap stores instead,
 /// which makes every one run.
