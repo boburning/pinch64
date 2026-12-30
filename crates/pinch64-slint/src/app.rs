@@ -409,6 +409,7 @@ impl Desktop {
             told_software: false,
             told: (SharedString::default(), false),
             picture: None,
+            picture_wider: false,
             state_picture: None,
             flashing: None,
             screenshot: None,

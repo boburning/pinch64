@@ -279,6 +279,34 @@ mod tests {
     }
 
     #[test]
+    fn each_picture_keeps_the_shape_it_was_drawn_for() {
+        let mut test = HeldPictures::new();
+        test.player.exchange.observation().phase = Phase::Playing;
+        // The next field can change the shape while one is being read.
+        for (field, wider) in [(1, false), (2, true)] {
+            let exchange = &test.player.exchange;
+            let frame = Some(picture(10));
+            let mut out = exchange.observation();
+            out.pictures.submit(exchange, field, frame, wider);
+            drop(out);
+            if field == 1 {
+                test.started.recv_timeout(TIMEOUT).unwrap();
+            }
+        }
+        for (field, wider) in [(1, false), (2, true)] {
+            if field == 2 {
+                test.started.recv_timeout(TIMEOUT).unwrap();
+            }
+            test.release.send(()).unwrap();
+            let FrameUpdate::Replace(frame) = test.notified().frame else {
+                panic!("picture {field} missing");
+            };
+            assert_eq!((frame.field, frame.wider), (field, wider));
+        }
+        test.player.finish().unwrap();
+    }
+
+    #[test]
     fn interrupted_delivery_cancels_the_read_and_its_replacement() {
         let session =
             CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();

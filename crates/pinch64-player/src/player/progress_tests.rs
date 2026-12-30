@@ -5323,31 +5323,19 @@ fn a_game_starts_where_the_player_chose_for_it() {
 }
 
 #[test]
-fn a_wider_view_reaches_the_machine_and_its_pictures_in_play() {
+fn a_wider_view_reaches_the_machine_with_the_next_field() {
     let scratch = Scratch::new("wider-play");
     let mut active = copied_game(&scratch.0);
     let exchange = Exchange::default();
-    for (saved, wider) in [
-        (None, false),
-        (Some(WiderView(true)), true),
-        (Some(WiderView(false)), false),
-    ] {
-        exchange.output.lock().unwrap().wider_view = GameView {
+    for saved in [None, Some(WiderView(true)), Some(WiderView(false))] {
+        let view = GameView {
             saved,
             problem: None,
         };
-        let mut shown = None;
-        // Some fields come before the guest's first picture.
-        for _ in 0..200 {
-            active.step(&exchange, &|| {}, false);
-            assert_eq!(active.session.machine().wider_view(), wider);
-            let mut output = exchange.output.lock().unwrap();
-            if let FrameUpdate::Replace(frame) = output.pictures.take(&exchange) {
-                shown = Some(frame.wider);
-                break;
-            }
-        }
-        assert_eq!(shown, Some(wider));
+        exchange.output.lock().unwrap().wider_view = view;
+        active.step(&exchange, &|| {}, false);
+        let wider = active.session.machine().wider_view();
+        assert_eq!(wider, saved == Some(WiderView(true)));
     }
 }
 

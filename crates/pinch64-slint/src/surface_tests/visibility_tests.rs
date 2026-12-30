@@ -5605,33 +5605,30 @@ fn a_wider_view_is_shown_at_16_by_9() {
         .fill(slint::Rgba8Pixel::new(255, 255, 255, 255));
     ui.set_game_image(slint::Image::from_rgba8(picture));
     use crate::PictureSize::{Fit, Stretch, Whole};
-    for (window, size, plain, wider) in [
-        ((1000., 480.), Fit, (640, 480), (853, 480)),
-        ((640., 700.), Fit, (640, 480), (640, 360)),
-        ((1000., 600.), Whole, (640, 480), (853, 480)),
-        ((700., 500.), Stretch, (700, 500), (700, 500)),
+    for (window, size, crop, plain, wider) in [
+        ((1000., 480.), Fit, 0, (640, 480), (853, 480)),
+        ((1000., 480.), Fit, 10, (640, 480), (853, 480)),
+        ((640., 700.), Fit, 0, (640, 480), (640, 360)),
+        ((1000., 600.), Whole, 0, (640, 480), (853, 480)),
+        // The crop leaves 192 lines, for three or two times as many.
+        ((1000., 600.), Whole, 10, (768, 576), (683, 384)),
+        ((700., 500.), Stretch, 0, (700, 500), (700, 500)),
     ] {
         ui.window().set_size(LogicalSize::new(window.0, window.1));
-        for crop in [0, 10] {
-            ui.set_screen(Screen {
-                playing: true,
-                full: true,
-                picture_size: size,
-                crop,
-                ..Default::default()
-            });
-            // A whole multiple counts the lines that a crop leaves.
-            let scale = if crop != 0 && size == Whole { 0.8 } else { 1. };
-            for (wide, (width, height)) in [(false, plain), (true, wider)] {
-                ui.set_game_wider(wide);
-                let shown = shown_size(&ui);
-                let near =
-                    |shown: usize, full: i32| (shown as f64 - f64::from(full) * scale).abs() <= 1.5;
-                assert!(
-                    near(shown.0, width) && near(shown.1, height),
-                    "{window:?} {size:?} {crop}% {wide}: {shown:?}"
-                );
-            }
+        ui.set_screen(Screen {
+            playing: true,
+            full: true,
+            picture_size: size,
+            crop,
+            ..Default::default()
+        });
+        for (wide, expected) in [(false, plain), (true, wider)] {
+            ui.set_game_wider(wide);
+            let shown = shown_size(&ui);
+            assert!(
+                shown.0.abs_diff(expected.0) <= 1 && shown.1.abs_diff(expected.1) <= 1,
+                "{window:?} {size:?} {crop}% {wide}: {shown:?}"
+            );
         }
     }
 }

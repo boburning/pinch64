@@ -123,6 +123,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     view.save_digest = [0xba; 32];
     view.notes[0][3].name = *b"private pak note";
     view.frame = FrameUpdate::Replace(Frame {
+        wider: false,
         field: view.revision.field,
         width: 1,
         height: 1,
