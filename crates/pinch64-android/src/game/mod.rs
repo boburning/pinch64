@@ -16,7 +16,7 @@ mod window_tests;
 mod worker;
 
 use pictures::{Pictures, Ready};
-use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_core::{CartridgeImage, ControllerState, Engine};
 use pinch64_host::{
     Accessory, AutoPak, CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice,
     Renderer, Resampler, gameplay_input,
@@ -89,6 +89,7 @@ impl Game {
         let mut session =
             CartridgeSession::boot_image_to_play(image, save, plan.hardware, accessory)
                 .map_err(|e| format!("Cannot start game: {e}."))?;
+        session.set_engine(Engine::Fast);
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
         if !session.attach_renderer(renderer) {
@@ -291,7 +292,6 @@ mod card_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinch64_core::Engine;
 
     #[test]
     fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {
@@ -497,7 +497,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
         let mut game = Game::open(dir.path(), rom.clone()).unwrap();
-        assert_eq!(game.session.engine(), Engine::Exact);
         assert!(game.session.controller_pak().is_none());
         let draw = |game: &mut Game| {
             for _ in 0..32 {
@@ -513,6 +512,7 @@ mod tests {
             panic!("guest fill did not reach VI");
         };
         draw(&mut game);
+        assert_eq!(game.session.engine(), Engine::Fast);
         assert_eq!(&game.session.save().unwrap()[..4], &[0; 4]);
         game.button(0x8000, true);
         game.button(0x8000, false);
