@@ -2739,6 +2739,83 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
 }
 
 #[test]
+fn reset_shows_its_scope_before_a_key_press_or_click() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 32])),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    for (unreadable, label, scope) in [
+        (
+            false,
+            "Reset all keys",
+            "Resets game keys, speed keys and hotkeys for this profile.",
+        ),
+        (
+            true,
+            "Reset game keys",
+            "Resets only game keys. Can’t read speed keys or hotkeys.",
+        ),
+    ] {
+        let mut view = ui.get_keyboard();
+        view.speed_unreadable = unreadable;
+        ui.set_keyboard(view);
+        draw(&ui);
+        let reset = button(&ui, label);
+        let before = reset.absolute_position();
+        let check = || {
+            draw(&ui);
+            inside(&ui, label);
+            inside(&ui, "Done");
+            assert_eq!(reset.absolute_position(), before);
+            assert_eq!(reset.accessible_description().as_deref(), Some(scope));
+            let heading = ElementHandle::find_by_accessible_label(&ui, scope)
+                .next()
+                .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+                .next()
+                .unwrap();
+            assert!(heading.absolute_position().y > 0.);
+            assert!(
+                heading.absolute_position().y + heading.size().height <= list.absolute_position().y
+            );
+        };
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(before.x + 20., before.y + 12.),
+        });
+        check();
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        keystroke(&ui, Key::Backtab);
+        check();
+        capture(
+            &ui,
+            if unreadable {
+                "keyboard-reset-game"
+            } else {
+                "keyboard-reset-all"
+            },
+        );
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, scope)
+                .next()
+                .is_none()
+        );
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     let ui = compact();
     ui.set_screen(Screen {
@@ -2811,13 +2888,22 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
             button(&ui, "Reset all keys").accessible_enabled(),
             Some(status != KeyboardStatus::Saving && capture_key == 0)
         );
-        // The full status remains in the scroll body and on the exits.
-        let feedback = button(&ui, exit).accessible_description().unwrap();
+        // Keep progress in the scroll body. A disabled Done must not
+        // leave "Saving" behind in the reader's description cache.
+        let feedback = button(&ui, exit).accessible_description();
         wheel(&ui, &list, true, 100_000.);
         let message = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
             .next()
             .unwrap();
-        assert_eq!(message.accessible_label().unwrap(), feedback);
+        if status == KeyboardStatus::Saving {
+            assert_eq!(
+                message.accessible_label().as_deref(),
+                Some("Saving keyboard settings…")
+            );
+            assert!(feedback.unwrap_or_default().is_empty());
+        } else {
+            assert_eq!(message.accessible_label().unwrap(), feedback.unwrap());
+        }
         let list_top = list.absolute_position().y;
         let list_bottom = list_top + list.size().height;
         assert!(message.absolute_position().y >= list_top - 1.);
@@ -3044,11 +3130,12 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
             button(&ui, mapping).accessible_description().as_deref(),
             Some(reason)
         );
-        assert!(
+        // The neighboring action keeps its scope, never the mapping error.
+        assert_eq!(
             button(&ui, "Reset all keys")
                 .accessible_description()
-                .unwrap_or_default()
-                .is_empty()
+                .as_deref(),
+            Some("Resets game keys, speed keys and hotkeys for this profile.")
         );
         let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
             .next()
@@ -3057,7 +3144,7 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
         let header = |label| {
             let text = ElementHandle::find_by_accessible_label(&ui, label)
                 .next()
-                .unwrap();
+                .unwrap_or_else(|| panic!("hidden {label} at {w}×{h}, {size}px"));
             let y = text.absolute_position().y;
             let bottom = y + text.size().height;
             assert!(
@@ -3073,6 +3160,24 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
             let (start, _) = header(reason);
             assert!(start > end, "result overlaps the heading at {w}×{h}");
         }
+        // Reaching for Reset must leave the current mapping error readable.
+        let pos = button(&ui, "Reset all keys").absolute_position();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(pos.x + 20., pos.y + 12.),
+        });
+        draw(&ui);
+        capture(&ui, &format!("{name}-reset"));
+        let (_, end) = header("Game keys, speed keys, hotkeys");
+        let (start, _) = header(if size > 30. {
+            "F2 in use by Quick save"
+        } else {
+            reason
+        });
+        assert!(start >= end);
+        within_scroll(&ui, "KeyboardPanel", mapping);
+        assert_eq!(button(&ui, "Reset all keys").absolute_position(), pos);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        draw(&ui);
     }
     assert!(
         button(&ui, "Done")

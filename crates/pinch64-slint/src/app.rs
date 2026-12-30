@@ -388,7 +388,7 @@ impl Desktop {
             progress: Progress::default(),
             recovery: None,
             gamepads: gamepad::Editor::new(&settings),
-            keyboard: keyboard::Editor::new(settings.keyboard),
+            keyboard: keyboard::Editor::new(settings.keyboard, settings.speed),
             speed_readable: settings.speed,
             text_size_readable: settings.text_size,
             appearance_readable: settings.appearance,
