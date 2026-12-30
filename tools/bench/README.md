@@ -848,6 +848,54 @@ Exit 0 means the rounds were read and says nothing about the threshold.
 Exit 2 means they could not be used. The reading is for the host and
 workload that were measured.
 
+### Count instructions before a device run
+
+On Linux, a count of host instructions is a first filter for a speed idea
+before anyone books a Steam Deck. On a noisy shared host it still repeats to
+within a few instructions. Install Valgrind from the distribution (3.22 was
+used here), then count both [build copies](#compare-builds). Raise `--fields`
+until the scene does the work the change is about.
+
+```sh
+for label in base candidate; do
+  valgrind --tool=callgrind --smc-check=all-non-file \
+    --toggle-collect='*run_field_observing_exceptions*' \
+    --callgrind-out-file="$comparison/$label.callgrind" \
+    "$comparison/$label/pinch64" cartridge run --fast --fields 60 \
+    "$comparison/compute.z64" --format json > "$comparison/$label.json"
+done
+cmp "$comparison/base.json" "$comparison/candidate.json" &&
+grep -H '^summary:' "$comparison"/*.callgrind
+```
+
+Read the counts only if the reports are equal. Otherwise the builds may have
+done different guest work. The toggle limits the count to emulating fields.
+A summary of 0 means that the function was renamed or inlined, or that the
+build has no symbols. The count includes the fields from power-on. To leave
+them out, count a shorter run as well and subtract it. A count takes 40 to 80
+times as long as the run itself. Counts of retail cartridges follow the rules
+for [retail output](#limit-noise-on-shared-hosts).
+
+[Four ideas with Steam Deck results](https://github.com/boburning/pinch64/issues/2534#issuecomment-8230830927)
+were counted afterwards, mostly over 300 undrawn fields of play in a few games:
+
+- The Deck showed 0.2 to 1.2 times the counted saving, about half in the
+  middle. A second Deck record of one idea reaches 2 times. Measure on the
+  device before claiming a gain.
+- Differences of more than 3 points on the Deck came out in the right order,
+  but almost all of those pairs involved the same two large gains.
+- Two ideas that were equal on the Deck differed by a factor of two in the
+  instructions they saved, so do not choose between close ideas this way.
+- A count says nothing about branch prediction, memory layout or waiting.
+  A cycle estimate from Callgrind's cache and branch events (`--cache-sim`,
+  `--branch-sim`) predicted losses for two interpreter ideas that gained on
+  the Deck, so it is not a better guide.
+- Public images can show a larger saving than games. One idea counted as 0.885
+  on `compute.z64` and 0.93 to 0.95 in play.
+- No idea that lost on the Deck, or whose count hardly changed, was available.
+  Skipping the device for a change that is meant to do less work, but hardly
+  lowers the count, is therefore a judgment.
+
 ### Classify where fetched code came from
 
 From the repository root, `cargo xtask program --help` lists the offline
