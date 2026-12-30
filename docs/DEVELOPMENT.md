@@ -39,17 +39,19 @@ focused compile or test feedback, use `cargo test --locked -p PACKAGE` with the
 affected package and test target. The [case guide](../cases/README.md#command)
 includes the negative control and defines its nonzero exit.
 
-For a CPU-heavy test that steps the guest for many fields, use the same
-`opt-level=1` test profile setting as `Required`. This retains debug
-assertions and overflow checks. Use a checkout-owned target directory to
-keep the optimized artifacts available for subsequent focused runs.
+The workspace [test profile](../Cargo.toml) uses `opt-level = 1`, the level
+`Required` runs, because tests step the guest for many fields. Debug
+assertions and overflow checks stay on. A plain `cargo test` therefore runs
+what CI runs:
 
 ```sh
-CARGO_BUILD_BUILD_DIR="$PWD/target/host-opt1" \
-    cargo --config profile.test.opt-level=1 test --locked --target-dir target/host-opt1 \
-    -p pinch64-host --test cartridge \
+cargo test --locked -p pinch64-host --test cartridge \
     skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary -- --exact
 ```
+
+To inspect variables in a debugger, add `--config profile.test.opt-level=0`
+after `cargo`. On the December 30 cloud host the core's unit tests took 989
+seconds that way and 58 with the default.
 
 - Desktop builds compile SDL from source and need CMake and a native build
   toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
@@ -145,7 +147,8 @@ for tool ownership, timings and limits.
   to check the developer packages. Use `cargo xtask ci verify hybrid` on
   Linux x86-64 with the native prerequisites
   to exercise the production planners, loaded functions and negative controls.
-  Use `cargo xtask skills` after editing agent instructions.
+  Use `cargo xtask skills` after editing agent instructions, or a heading
+  or local link in a guide.
 
 Some synthetic replay tests exercise the same privacy checks as private
 inputs. A directory under any Git checkout, even an ignored directory in
@@ -416,7 +419,8 @@ Use the [documentation index](README.md) to find the owner of changed behavior.
 Update that document when a public command, architectural contract, support
 claim or required check changes. When a change invalidates a repository
 [skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
-alongside its source. Check affected links and examples during
+alongside its source. `Required` checks that local links and headings in
+the guides resolve. Check affected examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 
@@ -1544,8 +1548,8 @@ that only the four select, because the core has tests that need it. The
 standalone player, and fail when a feature list needs an update. The ignored
 full-disk room test always runs separately on a small tmpfs.
 
-The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
-loopback tests. They run one at a time in a child of the same test binary
+The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for the long
+loopback tests that call `ran_in_child`. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
 while releasing and rebinding its socket. For diagnosis run
@@ -1584,7 +1588,8 @@ substantiate imported-memory coverage, since default selection can use mirroring
 The optimized test profile in `Required` retains Rust debug assertions and
 overflow checks. It uses `CARGO_PROFILE_TEST_DEBUG=limited` to reduce build
 time while keeping source locations and function names in Rust backtraces.
-Use the local default for inspecting variables in a debugger. CI optimizes the
+For inspecting variables in a debugger, pass
+`--config profile.test.opt-level=0`. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 The [Windows session workflow](../.github/workflows/windows-session.yml)

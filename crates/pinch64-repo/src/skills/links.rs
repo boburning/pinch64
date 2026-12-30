@@ -9,8 +9,9 @@ use std::{
 
 type Headings = BTreeSet<String>;
 
-/// Plain ATX headings in the local Markdown profile. Fence lengths and
-/// duplicate headings matter for fragment identifiers.
+/// Plain ATX headings and explicit `<a id="…">` anchors in the local Markdown
+/// profile. Fence lengths and duplicate headings matter for fragment
+/// identifiers.
 fn ids(source: &str) -> Headings {
     let mut seen = Headings::new();
     let mut fence = None;
@@ -35,6 +36,12 @@ fn ids(source: &str) -> Headings {
             continue;
         }
         if first != b'#' || length > 6 || !line[length..].starts_with([' ', '\t']) {
+            // An explicit anchor outside a fence is a target too.
+            for rest in line.split("<a id=\"").skip(1) {
+                if let Some((id, _)) = rest.split_once('"') {
+                    seen.insert(id.to_owned());
+                }
+            }
             continue;
         }
         let title = line[length..].trim();
@@ -60,11 +67,13 @@ fn ids(source: &str) -> Headings {
     seen
 }
 
+/// Skills may link only to files. Guides may also name a folder.
 pub(super) fn check(
     root: &Path,
     source: &Path,
     body: &str,
     headings: &mut BTreeMap<PathBuf, Headings>,
+    folders: bool,
 ) -> Result<()> {
     for rest in body.split("](").skip(1) {
         let Some((link, _)) = rest.split_once(')') else {
@@ -87,7 +96,8 @@ pub(super) fn check(
             .canonicalize()
             .with_context(|| format!("Missing local reference {link}"))?;
         ensure!(
-            target.starts_with(root) && target.is_file(),
+            target.starts_with(root)
+                && (target.is_file() || folders && anchor.is_empty() && target.is_dir()),
             "Missing or external local reference {link}"
         );
         if !anchor.is_empty()

@@ -85,6 +85,11 @@ cargo xtask skills
 cargo test --locked -p pinch64-repo skills::
 ```
 
+The plain command also checks that every local link and heading reference
+resolves in the root documents, `docs/*.md` and each tool or crate README.
+Dated records under `docs/audits` describe an earlier revision and are left
+out.
+
 The `--write` option refreshes known generated files only after validating the
 sources and mirror layout. It refuses unexpected components and never deletes
 extra files. Inspect and remove a retired skill's generated files explicitly. Run the
