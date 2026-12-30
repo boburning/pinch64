@@ -77,17 +77,17 @@ invocation still require their own observations; see the evaluation record.
 
 ## Authoring and maintenance
 
-Run from the checkout root with Python 3.9 or newer:
+Run the following from the checkout root with the pinned Rust toolchain.
 
 ```sh
-python3 -I tools/skills/maintain.py --write
-python3 -I tools/skills/maintain.py
-python3 -I -B -m unittest discover -s tools/skills
+cargo xtask skills --write
+cargo xtask skills
+cargo test --locked -p pinch64-repo skills::
 ```
 
-Use `python` where that is the Python 3 executable on Windows. `--write` refreshes
-known generated files; it refuses unexpected components and never deletes extra
-files. Inspect and remove a retired skill's generated files explicitly. Run the
+The `--write` option refreshes known generated files only after validating the
+sources and mirror layout. It refuses unexpected components and never deletes
+extra files. Inspect and remove a retired skill's generated files explicitly. Run the
 check in a fresh checkout/worktree when changing discovery infrastructure.
 `Required` checks content, local file references, provenance pin formats, the
 retained license digest and exact mirror equality, plus the checker's failure

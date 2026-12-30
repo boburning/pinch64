@@ -14,6 +14,7 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   package      Build, check and assemble release artifacts
   roms         Write the public benchmark cartridges
   setup        Install the pinned tools for a chosen workflow
+  skills       Validate agent skills and refresh generated mirrors
 
 Run a command with --help for its options.";
 
@@ -23,7 +24,7 @@ fn main() {
     let package = match task.to_str() {
         Some("-h" | "--help" | "help") => return println!("{HELP}"),
         Some("ci") => "pinch64-ci",
-        Some("setup" | "doctor") => "pinch64-repo",
+        Some("setup" | "doctor" | "skills") => "pinch64-repo",
         Some("roms") => "pinch64-fixtures",
         Some("hooks") => "pinch64-hooks",
         Some("package") => "pinch64-package",

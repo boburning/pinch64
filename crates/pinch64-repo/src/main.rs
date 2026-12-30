@@ -2,6 +2,7 @@
 
 mod doctor;
 mod setup;
+mod skills;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -21,6 +22,8 @@ enum Task {
         #[arg(value_enum, default_value = "rust")]
         workflow: doctor::Workflow,
     },
+    /// Check agent skills, their local links, provenance and generated mirrors.
+    Skills(skills::Options),
     /// Install workflow helpers. OS libraries, SDK licenses and devices remain local.
     Setup {
         #[command(subcommand)]
@@ -60,6 +63,7 @@ const TARGETS: [&str; 2] = ["aarch64-linux-android", "x86_64-linux-android"];
 fn main() -> Result<()> {
     match Cli::parse().command {
         Task::Doctor { workflow } => doctor::check(workflow, &pins()?),
+        Task::Skills(options) => options.run(),
         Task::Setup { tools } => tools.install(&pins()?),
     }
 }

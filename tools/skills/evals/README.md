@@ -77,7 +77,7 @@ results separately; Linux Git materialization is not native Windows evidence.
 For a naming comparison use separate checkouts with the same prompts and
 descriptions. In the isolated candidate move both the canonical and mirror
 directories to the new name, then change the canonical frontmatter name.
-Run `python3 -I tools/skills/maintain.py --write`
+Run `cargo xtask skills --write`
 and verify with the same command without `--write`. Compare the default
 catalogs and actual implicit loads in fresh sessions. Record whether
 descriptions were visible if known.

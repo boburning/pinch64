@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+type Headings = BTreeSet<String>;
+
+/// Plain ATX headings in the local Markdown profile. Fence lengths and
+/// duplicate headings matter for fragment identifiers.
+fn ids(source: &str) -> Headings {
+    let mut seen = Headings::new();
+    let mut fence = None;
+    for line in source.lines() {
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        if indent > 3 {
+            continue;
+        }
+        let line = &line[indent..];
+        let Some(first) = line.as_bytes().first().copied() else {
+            continue;
+        };
+        let length = line.bytes().take_while(|&b| b == first).count();
+        if let Some((marker, width)) = fence {
+            if first == marker && length >= width && line[length..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if matches!(first, b'`' | b'~') && length >= 3 {
+            fence = Some((first, length));
+            continue;
+        }
+        if first != b'#' || length > 6 || !line[length..].starts_with([' ', '\t']) {
+            continue;
+        }
+        let title = line[length..].trim();
+        let plain = title.trim_end_matches('#');
+        let text = if plain.ends_with(char::is_whitespace) {
+            plain.trim_end()
+        } else {
+            title
+        };
+        let base = text
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'))
+            .collect::<String>()
+            .replace(' ', "-");
+        if !seen.insert(base.clone()) {
+            let mut n = 1;
+            while !seen.insert(format!("{base}-{n}")) {
+                n += 1;
+            }
+        }
+    }
+    seen
+}
+
+pub(super) fn check(
+    root: &Path,
+    source: &Path,
+    body: &str,
+    headings: &mut BTreeMap<PathBuf, Headings>,
+) -> Result<()> {
+    for rest in body.split("](").skip(1) {
+        let Some((link, _)) = rest.split_once(')') else {
+            continue;
+        };
+        if link.is_empty()
+            || link.contains(char::is_whitespace)
+            || link.starts_with("https://")
+            || link.starts_with("http://")
+        {
+            continue;
+        }
+        let (path, anchor) = link.split_once('#').unwrap_or((link, ""));
+        let target = if path.is_empty() {
+            source.to_owned()
+        } else {
+            source.parent().unwrap().join(path)
+        };
+        let target = target
+            .canonicalize()
+            .with_context(|| format!("Missing local reference {link}"))?;
+        ensure!(
+            target.starts_with(root) && target.is_file(),
+            "Missing or external local reference {link}"
+        );
+        if !anchor.is_empty()
+            && target
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("md"))
+        {
+            if !headings.contains_key(&target) {
+                headings.insert(target.clone(), ids(&fs::read_to_string(&target)?));
+            }
+            ensure!(
+                headings[&target].contains(anchor),
+                "Missing local heading {link}"
+            );
+        }
+    }
+    Ok(())
+}
