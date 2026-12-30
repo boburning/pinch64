@@ -6,19 +6,38 @@ revision recorded in that source. Both print archive and binary SHA-256
 digests. You can also prepare a [driver check](#vulkan-driver-check) on
 demand. These commands keep their outputs local.
 
+Run `cargo xtask package --help` from the workspace root. The [Rust
+packager](../../crates/pinch64-package/src/lib.rs) uses Cargo’s pinned
+graph and has no dependency on emulator binaries. Its producers export
+the requested commit into private temporary build directories. Use a
+short temporary path with space for a full build and vendored source.
+The output directory receives only completed artifacts. A failed attempt
+may leave an empty output directory.
+
+For repeated builds or large source archives, CI compiles the same command
+once with `cargo build --locked --release -p pinch64-package`. Replace
+`cargo xtask package` with `target/release/pinch64-package` (add `.exe`
+on Windows) to use that optimized binary. Compile it in the trusted
+checkout before providing GitHub credentials to a command that needs them.
+
+Cargo owns the dependencies for archive I/O, checksums, X11 and native
+API bindings. The package commands require no Python interpreter or Xlib
+module. The Alpine AppImage build still uses Meson, which needs Python
+inside the build container. Other project tools have their own prerequisites.
+
 ## Vulkan driver check
 
 To compare the same authored renderer fixtures on another machine, build
 on native Linux x64 or Windows x64. Use the repository Rust toolchain,
-Git, Python 3.11+, tar and a C++17 compiler. Linux needs binutils. On
+Git and a C++17 compiler. Linux needs binutils. On
 Windows use an x64 developer prompt with MSVC 14.44, dumpbin and its
-Visual C++ redistributables. Use `python` there. Use a short, new output
+Visual C++ redistributables. Use a short, new output
 path and keep Linux build paths free of whitespace.
 
 ```sh
 git submodule update --init third_party/parallel-rdp-standalone
 cargo fetch --locked
-python3 -I -B tools/package/rdp.py --out NEW_DIRECTORY
+cargo xtask package rdp --out NEW_DIRECTORY
 ```
 
 The command exports HEAD and its pinned renderer, then builds offline.
@@ -42,9 +61,9 @@ optional diagnostics. Publication and release qualification remain separate.
 
 Build a native x64 candidate on the host that will run it. The checked-in
 [Linux](../../.github/workflows/player.yml) and
-[Windows](../../.github/workflows/windows-player.yml) workflows list the
-host packages and select the compiler. No external game, profile or artwork
-is an input. Keep those files outside the source tree and output directory.
+[Windows](../../.github/workflows/windows-player.yml) workflows select the
+compiler and call the [Ubuntu setup](../../.github/actions/native-setup/ubuntu.sh)
+and [MSVC setup](msvc.cmd). No external game, profile or artwork is an input. Keep those files outside the source tree and output directory.
 
 ### Build the desktop player
 
@@ -64,16 +83,13 @@ cargo build --locked --release -p pinch64-slint --no-default-features --features
 - On Ubuntu 24.04 install the development headers for Fontconfig, audio,
   input and the desktop. Use a working Vulkan driver and loader. Start
   `target/release/pinch64`. The package boot check also needs Xvfb, xauth,
-  python3-xlib and a Vulkan device. CI uses Mesa's software Vulkan driver.
+  the XTEST extension and a Vulkan device. CI uses Mesa's software Vulkan driver.
+
+On Ubuntu 24.04 with the standard `ubuntu.sources` file, install
+`build-essential` and use the same package list as the hosted job.
 
 ```sh
-sudo apt-get install build-essential cmake pkg-config libfontconfig-dev fonts-dejavu-core \
-    libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
-    libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-    libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libxkbcommon-x11-0 \
-    libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev \
-    libgl-dev libegl-dev libdbus-1-dev libibus-1.0-dev libudev-dev \
-    libvulkan1 mesa-vulkan-drivers xvfb xauth python3-xlib
+bash .github/actions/native-setup/ubuntu.sh player
 ```
 
 The production player runs games on the fast engine and rooms on the exact
@@ -86,20 +102,20 @@ extracted player from any directory.
 
 ### Make a candidate
 
-Use Python 3.11 or newer, tar and a short, fresh output path. The
+Use a fresh output path. The
 Windows compiler tools must include the matching x64 Visual C++ release
 redistributables. On Linux use paths without whitespace for Cargo and
-build inputs. Use `python` for the same commands on Windows.
+build inputs. Run these commands on either host.
 
 ```sh
 cargo fetch --locked
-python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --tests --source --verify
+cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source --verify
 ```
 
-- The script exports the named commit and pinned renderer, builds a
+- The packager exports the named commit and pinned renderer, builds a
   release binary, checks the selected target graph and stages the player.
-  Use the script from the revision being packaged. The script does not
-  include uncommitted changes in the export.
+  Use the command from the revision being packaged. Uncommitted changes
+  stay outside the export.
 - `--tests` runs the player service and generated UI tests with inspection
   enabled **after** staging the production binary. The expected controls
   and progress cases must appear and pass, including the decision to close a
@@ -108,19 +124,19 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   needs Vulkan and runs in Linux CI. Neither check establishes a native
   picker or live GPU presentation.
 - `--source` writes the corresponding source with versioned crates from
-  the Cargo cache. With `--verify` the script rebuilds it offline under a
+  the Cargo cache. With `--verify` the packager rebuilds it offline under a
   second path with an empty Cargo home and compares the complete player
   archives. Without `--source`, verification repeats the Git export.
   Compare on the same host with the same toolchain. A successful offline
   comparison writes a `.source-sha256` file next to the player with the
   player archive digest and the digest of every source path and file body.
 - <a id="profile-training"></a>`--pgo` optimizes the player with a host
-  profile from [`training.py`](training.py). Install the toolchain's
-  profile tools first with `rustup component add llvm-tools-preview`. The
-  script builds an instrumented player and headless diagnostic in **one**
+  profile from the [shared trainer](../../crates/pinch64-package/src/training.rs).
+  Install the toolchain's profile tools first with `rustup component add llvm-tools-preview`. The
+  packager builds an instrumented player and headless diagnostic in **one**
   Cargo command and fails unless every player crate keeps the same features
   there. A profile only applies to identically built crates. It then runs the
-  headless diagnostic on the benchmark images that `tools/bench/roms.py`
+  headless diagnostic on the benchmark images that [`pinch64-fixtures`](../../crates/pinch64-fixtures)
   generates, 45 fields each, and on the [training
   scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
   for 300 fields, each once on the fast engine and once on the exact one,
@@ -145,14 +161,14 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   reuse a released one. `--verify` repeats the training and
   compares the resulting packages byte for byte. The indexed profile also
   holds the instrumented build's ID, which follows the build path, so the
-  script digests the profile's text form. No private game, recording or stored
+  packager digests the profile's text form. No private game, recording or stored
   profile is an input. The package `MANIFEST.json` records the images, the
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
   instrumented build adds a second full release build and training time. The
-  script deletes its build tree and raw profiles after merging. The candidate
-  and release workflows build both players this way, and `libretro.py --pgo`
+  packager deletes its build tree and raw profiles after merging. The candidate
+  and release workflows build both players this way, and `cargo xtask package libretro --pgo`
   trains the libretro core with the same images. Pull requests
-  [don't](#candidate-and-release-scope). Without `--pgo` either script still
+  [don't](#candidate-and-release-scope). Without `--pgo` either command still
   fails if training would change its package's crate features. Guest results must not
   change. A profile changes only host code generation. In headless runs on a
   Linux VM, link-time optimization on top made games slower and doubled the
@@ -167,7 +183,7 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
 ### Verify the installed player
 
 Verify a trusted package from this build with
-`python3 -I -B tools/package/check_player.py PACKAGE`. The checker compares
+`cargo xtask package check-player PACKAGE`. The checker compares
 the manifest with every installed file, checks engine selection, executable
 layout and license texts, and requires the Windows runtime DLLs. It does
 not authenticate a download. Use the release checksums before opening one.
@@ -176,8 +192,8 @@ For a Linux candidate, check both the archive and the
 [AppImage](#linux-appimage) on a private X11 display.
 
 ```sh
-xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.tar.gz
-xvfb-run -a /usr/bin/python3 -I -B tools/package/check_player.py --boot PACKAGE.AppImage
+xvfb-run -a cargo xtask package check-player --boot PACKAGE.tar.gz
+xvfb-run -a cargo xtask package check-player --boot PACKAGE.AppImage
 ```
 
 The player starts from a different working directory, with its software
@@ -186,7 +202,7 @@ in the player's own mapped window and write the expected 32 KiB SRAM.
 The checker requests a normal window close, requires a successful exit
 and checks the save again. Slint must report the software renderer in
 its startup diagnostics on both runners. This covers the X11 path. For a local development
-build the same guest check is available with `--executable target/debug/pinch64`.
+build the same guest check is available with `--binary target/debug/pinch64`.
 Both then start the player as a launcher would, with `--exit-after-game`
 and a guest in a folder with spaces and non-ASCII names: ending it from
 the pause menu (with `--fullscreen`, which Xvfb without a window manager
@@ -201,7 +217,10 @@ must each end the player with its documented status and one connection to
 the desktop's session bus, where it says why. Help, and a wrong option in
 a terminal, must make none.
 
-The Windows candidate workflow extracts to a path containing a space,
+On native Windows, run
+`cargo xtask package check-player PACKAGE.zip --windows-session`.
+For a local build, use `--binary target/debug/pinch64.exe --windows-session`.
+The candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
 window normally. It then starts the player with a wrong option, which must
 show a message window and exit with 2 once that is closed. Record actual guest GPU, input, native picker, audio
@@ -217,7 +236,7 @@ Linux and Windows player jobs each upload a player archive and its rebuild
 receipt. The Linux job also supplies the AppImage and its runtime sources.
 The receipts stay internal to assembly.
 
-On pull requests, the Windows workflow runs `player.py --tests` alone, then
+On pull requests, the Windows workflow runs `cargo xtask package player --tests` alone, then
 the same installed checks. It proves that the package builds, passes its
 tests, matches its manifest and opens, and that training would keep the
 player's crate features. It does **not** prove that:
@@ -230,7 +249,7 @@ A manual run, a `player-candidate-*` tag and every
 [preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
 failure there stops the preview, and the run says what PRs skip. Before
 merging a change to the profile steps, the trainer, the training scene,
-`tools/bench/roms.py`, the source archive or the toolchain, dispatch the
+[`pinch64-fixtures`](../../crates/pinch64-fixtures), the source archive or the toolchain, dispatch the
 workflow. Other changes can also upset reproducibility, and then the next
 preview fails.
 
@@ -267,19 +286,19 @@ links in those releases. Use their own guides for library replacement.
 
 ### Linux AppImage
 
-`appimage.py` turns the Linux player archive into
+`cargo xtask package appimage` turns the Linux player archive into
 `pinch64-player-<commit12>-x86_64-unknown-linux-gnu.AppImage`. It holds the same files,
 plus `AppRun` (a link to `bin/pinch64`), a desktop entry, an icon and
 `licenses/AppImage-runtime/`. That folder holds the notices, the CycloneDX SBOM
 and the build records of the runtime in front of the image. The Linux candidate workflow
-builds and boots this image. Local builds need Git, Docker for the runtime
-and `squashfs-tools` 4.6 or later for the image.
+builds and boots this image. Local builds need Git and curl for the sources, Docker for the
+runtime and `diff` and `squashfs-tools` 4.6 or later for the image.
 
 ```sh
-python3 -I -B tools/package/appimage.py fetch target/ai-src
-python3 -I -B tools/package/appimage.py runtime target/ai-src target/ai-runtime
+cargo xtask package appimage fetch target/ai-src
+cargo xtask package appimage runtime target/ai-src target/ai-runtime
 player="target/pc/pinch64-player-$(git rev-parse HEAD | cut -c1-12)-x86_64-unknown-linux-gnu"
-python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
+cargo xtask package appimage pack --verify "$player.tar.gz" \
   target/ai-runtime target/ai-src "$player.AppImage"
 ```
 
@@ -289,8 +308,12 @@ python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
    packaging (its patches) at a pinned aports commit with `git archive`, free
    of the host's Git settings. Nothing prebuilt from AppImage is used.
 2. `runtime` checks those inputs, imports the minirootfs into Docker and
-   builds the AppImage type 2 runtime twice with
-   [build-runtime.sh](appimage/build-runtime.sh), at the same paths. The C
+   builds the AppImage type 2 runtime twice in a disposable container.
+   The [Alpine adapter](appimage/build-runtime.sh) invokes apk, Make, Meson
+   and Ninja at fixed paths. Rust supplies archive names, validates package
+   pins, normalizes the link trace, writes the AppImage marker after stripping
+   the ELF and removes the temporary Docker tag. `CARGO_BUILD_JOBS` also
+   sets native build and image compression parallelism. The C
    library is Alpine's pinned `musl-dev` revision, and clang links Alpine's
    GCC startup objects and libgcc. Both builds must give identical bytes, the
    same Alpine package list and the same link inputs. It prints the package
@@ -310,13 +333,13 @@ python3 -I -B tools/package/appimage.py pack --verify "$player.tar.gz" \
    the bytes. CI uses Ubuntu 24.04's.
 
 The runtime statically links libfuse (LGPL-2.1) and musl, so a release with
-the AppImage must also offer every archive `appimage.py published` names.
+the AppImage must also offer every archive `cargo xtask package appimage published` names.
 Release assembly preserves those six archives in
 `Pinch64-<version>-AppImage-runtime-source.tar.gz`, with their original filenames
 and bytes, the two revision markers, member checksums and reconstruction guide.
 The separate `Pinch64-<version>-source.tar.gz` remains the application/core source.
 Earlier releases retain their original individual runtime source downloads.
-`check_player.py` inspects a private copy without running it. It checks the
+`cargo xtask package check-player` inspects a private copy without running it. It checks the
 entry point and icon links, runtime notices, build records, runtime digest
 and the same file inventory and hashes as the tarball. With `--boot`, it
 starts that copy, confirms the player runs from the mount and checks the
@@ -326,13 +349,13 @@ guest, renderer and close as above. This requires FUSE (`fusermount3`).
 
 Download both source archives from the same release and check them against its
 `SHA256SUMS`. Extract each into a fresh directory. From the extracted application
-source, use its matching scripts and the runtime-source directory:
+source, use the matching tools and runtime-source directory.
 
 ```sh
 # Replace this with the extracted directory for your exact release.
 runtime_sources="/path/to/Pinch64-VERSION-AppImage-runtime-source"
-python3 -I -B tools/package/appimage.py prepare-sources "$runtime_sources"
-python3 -I -B tools/package/appimage.py runtime "$runtime_sources" /path/to/new-runtime-output
+cargo xtask package appimage prepare-sources "$runtime_sources"
+cargo xtask package appimage runtime "$runtime_sources" /path/to/new-runtime-output
 ```
 
 `prepare-sources` verifies the extracted inventory, component hashes and revision
@@ -349,7 +372,7 @@ without working FUSE mounts can use the Linux player tar archive.
 
 ## Libretro core
 
-`libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
+`cargo xtask package libretro` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
 archive, and a separate symbols archive. Pass `--verify` to check that the
 same toolchain produces identical bytes under different checkout and Cargo
@@ -360,23 +383,23 @@ the core with the [player's training](#profile-training), as the releases do.
 It needs `rustup component add llvm-tools-preview` and adds a second release
 build. At `9a41fca6` it took 2 to 3% off the CPU time of `retro_run` in three
 games on a Linux VM, with the same sound and pictures. There the core drew on
-its own device with software Vulkan. The script publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+its own device with software Vulkan. The command publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
 ```bash
-python3 -I tools/package/libretro.py --out /tmp/pinch64-package --source --verify --pgo
+cargo xtask package libretro --out /tmp/pinch64-package --source --verify --pgo
 ```
 
-On Linux it needs Python 3.9 or later, the pinned toolchain from `rust-toolchain.toml`,
-the host C and C++ compiler (`build-essential`), `git`, GNU `tar` and
-binutils (`objdump`, `ld`, `readelf`, `objcopy`). The
+On Linux it needs the pinned toolchain from `rust-toolchain.toml`,
+the host C and C++ compiler (`build-essential`), `git` and
+binutils (`objdump`, `ld`, `readelf`, `objcopy`). Install GDB for symbol checks. The
 paraLLEl-RDP submodule must be initialized in the main checkout. The build is
 offline once the Cargo registry holds the locked crates.
 
 ### Windows x64
 
 Use an x64 Visual Studio developer prompt with the Windows SDK, Git,
-Windows tar, Python 3.9+, the pinned Rust MSVC toolchain and LLVM
-(`clang-cl` and `lld-link` on PATH). Use a matching compiler and C++
+the pinned Rust MSVC toolchain and LLVM
+(`clang-cl`, `lld-link` and `llvm-readobj` on PATH). Use a matching compiler and C++
 library. The hosted job selects MSVC 14.44 with
 `VsDevCmd.bat -arch=x64 -host_arch=x64 -vcvars_ver=14.44` for LLVM 20.
 It uses `dumpbin /DEPENDENTS` to read imports. Initialize the same
@@ -385,11 +408,11 @@ From the checkout run
 
 ```bat
 cargo fetch --locked
-python -I tools/package/libretro.py --out dist --source --verify --pgo
+cargo xtask package libretro --out dist --source --verify --pgo
 ```
 
 The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
-runs on demand and for changes to the Python package tools or the workflow
+runs on demand and for changes to the Rust package tools or the workflow
 itself. It rebuilds the DLL and zip, checks every packaged file against the
 manifest, and loads the extracted DLL in a separate process to query the
 libretro API and system information. It then checks the symbols archive
@@ -398,7 +421,7 @@ linker map at the address the DLL exports, and boots the save check below.
 It uploads the package only when the release workflow calls it.
 
 On either host you can run this load check on a trusted local build with
-`python -I tools/package/check_libretro.py PATH_TO_ZIP`. It executes the
+`cargo xtask package check-libretro PATH_TO_ZIP`. It executes the
 library. The archive's manifest cannot establish its origin. Without
 options, the check does not run a game, initialize Vulkan or check the
 frontend's save path.
@@ -415,51 +438,61 @@ in the save memory the core shares with the frontend. `--boot picture` also
 requires the red picture in the delivered frames. That needs a Vulkan device on
 the host, because without one the core delivers no VI picture.
 
-`release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
-`release.py plan` chooses the next `v<version>-preview.<n>` tag from the
+`cargo xtask package release` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
+`cargo xtask package release plan` chooses the next `v<version>-preview.<n>` tag from the
 remote tags and release names. For bounded requests and read-only inspection,
-use [preview.py](preview.py) with the [runner instructions](../../docs/DEVELOPMENT.md#preview-releases).
+use `cargo xtask package preview` with the [runner instructions](../../docs/DEVELOPMENT.md#preview-releases).
 Ordinary plans reuse a suitable published preview.
 Discovery pages through prereleases and checks the publisher's source line
 against the peeled tag. Historical Qt packages, Slint with separate runtime archives and Slint
 with a bundled runtime each have their own ordered checksum list. When changing public names, order or the source line, keep the old
-format readable in `release.published()` and test the transition. Only
+format readable in [the release history reader](../../crates/pinch64-package/src/release/history.rs) and test the transition. Only
 the publication workflow appends the publisher attempt to the notes.
 
-`release.py assemble` checks the input identities for one
+`cargo xtask package release assemble` checks the input identities for one
 commit and writes nine public assets under a fresh `OUT/release`: the Windows
 player ZIP, Linux AppImage and tar archive, both core ZIPs, unchanged common source,
 one runtime-source collection, merged core symbols ZIP and `SHA256SUMS`.
 GitHub also supplies its own two source-code links; these do not replace the
 vendored corresponding source. `NOTES.md` becomes the release description and is
 not an uploaded asset.
-The plan job also inspects the selected commit's `RELEASE_CONTRACT` declaration
-through `plan --release-tools`, without executing that script. An older passing
-commit can predate the workflow's required commands or source handoff. A scheduled
-run skips it before any builds with an explicit compatibility reason; manual
-dispatch fails with instructions to wait for a compatible commit's `Required`.
-Keep this declaration and workflow consumers aligned when changing their interface.
+The workflow compiles its [release policy](../../crates/pinch64-package/src/release/workflow.rs)
+without a GitHub token. The planner reads the selected commit’s
+[plain compatibility marker](release-contract) alongside its manifest.
+It does not execute the candidate’s packaging tools to make that decision.
+An older passing commit may predate a required command or source handoff.
+A scheduled run defers an incompatible build. Manual dispatch reports why
+it must wait for a compatible commit to pass Required. Change the marker
+whenever a workflow and producer cannot safely mix versions. Contract v5
+introduces this Rust command surface and requires a training record in
+both players and both cores.
+
+Assembly uses the selected revision’s own package reader. Publication
+checks the attempt, asset list, checksums, tag and blockers with a separate
+build at the workflow revision. The workflow runs the advisory lookup
+again before upload and verifies the peeled tag afterwards.
+
 Pass the Linux core artifact folder first. Keep each player's
 `.source-sha256` beside it. Assembly checks both players against the actual
 source archive from the Linux core job, including the renderer and vendored
 crates. This comparison covers file paths and bytes across hosts. Permissions
 and archive compression can differ. In the Linux player folder include
 the AppImage, its `.inputs.json` receipt and each archive named by
-`appimage.py published`. Assembly checks the receipt against the player
+`cargo xtask package appimage published`. Assembly checks the receipt against the player
 tarball, image and all six archives before aggregating the runtime sources.
 It reads back the deterministic source collection and compares every member with
 the verified input and generated metadata. The release-level `SHA256SUMS` covers
 the other eight assets; the collection contains its own component hashes. The
-receipts stay private. `release.py inventory --tag TAG` prints the expected public
+receipts stay private. `cargo xtask package release inventory --tag TAG` prints the expected public
 names, including `SHA256SUMS`; the workflow compares this exact list before publishing.
 
 #### Release changes and notes
 
-Before assembly, prepare changes with the existing authenticated GitHub CLI:
+Use the existing authenticated GitHub CLI to read the changes before assembly.
 
 ```sh
-python3 -I -B tools/package/release.py changes --commit "$commit" --tag "$tag" > changes.json
-python3 -I -B tools/package/release.py assemble --commit "$commit" --tag "$tag" \
+cargo xtask package release changes --commit "$commit" --tag "$tag" > changes.json
+cargo xtask package release assemble --commit "$commit" --tag "$tag" \
   --changes changes.json --out /path/to/new-output \
   /path/to/release-linux /path/to/release-player-linux \
   /path/to/release-windows /path/to/release-player-windows
@@ -489,8 +522,8 @@ This organization does not attach website approval labels or qualify an announce
 
 ### What the libretro command does
 
-1. Uses a temporary detached worktree of `--revision` (default `HEAD`) and
-   fills in the submodule at its pinned commit with `git archive`.
+1. Exports `--revision` (default `HEAD`) and its pinned renderer into a
+   private temporary directory using `git archive` for each repository.
    Uncommitted changes are not packaged, hooks do not run, and the
    repository's configuration is not changed.
 2. Builds with `cargo build --locked --release` on an x86-64 Linux or Windows
@@ -510,10 +543,11 @@ This organization does not attach website approval labels or qualify an announce
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
    to `/target` and Cargo home to `/cargo`. `SOURCE_DATE_EPOCH` is the commit
    time, `LC_ALL` is `C` and `PINCH64_COMMIT` is the commit, whose first 12
-   digits the core adds to the version it reports. The script drops environment variables that would
+   digits the core adds to the version it reports. The packager drops environment variables that would
    change the build: `RUSTC`, `RUSTFLAGS`, compiler wrappers,
    `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`, `CARGO_UNSTABLE_*`,
-   `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,
+   `CARGO_PROFILE_*`, `CARGO_BUILD_*` (except `CARGO_BUILD_JOBS`),
+   `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,
    `CRATE_CC_NO_DEFAULTS` and every `CFLAGS`/`CXXFLAGS`/`CPPFLAGS`/`LDFLAGS`
    variant. It does not neutralize Cargo configuration files outside the
    checkout, such as `~/.cargo/config.toml`.
@@ -546,18 +580,19 @@ This organization does not attach website approval labels or qualify an announce
      - the Rust standard library, whose license entry points to
        `licenses/rust-std/`.
 
-     The script fails if the shader bank's SHA-256 or upstream paraLLEl-RDP
+     The packager fails if the shader bank's SHA-256 or upstream paraLLEl-RDP
      commit differs from its record in `crates/pinch64-rdp/generated/README.md`
      (the commit is checked against `third_party/parallel-rdp-standalone/COMMIT`),
      or if Volk's recorded version differs from its header.
 
      The dependency graph is flat, because everything is linked into one
      file. The timestamp is the commit time, and the serial number is
-     derived from the contents, so the package stays reproducible. The bill
+     a UUIDv8 derived from SHA-256 of the contents. The bill
      does not cover the system or compiler runtimes that are linked or
      loaded, or std's own internal crates;
    - `MANIFEST.json`: the commit, the paraLLEl-RDP export commit, the
-     `rustc`, `cargo`, C, C++, `ld`, Python and zlib versions, the build
+     `rustc`, `cargo`, C, C++ and linker versions, packager version and
+     compression backend (`flate2/zlib-rs`), the build
      command, every file's
      SHA-256, the training record of a `--pgo` build under `profile_guided`,
      any crate without a license text in its package, and the
@@ -584,7 +619,7 @@ This organization does not attach website approval labels or qualify an announce
    lowercase hex. `SYMBOLS.json` and `MANIFEST.json`
    record the key as the build ID. The map gives each function's address, not
    source lines.
-   `check_libretro.py PACKAGE --symbols SYMBOLS` checks that a symbols archive
+   `cargo xtask package check-libretro PACKAGE --symbols SYMBOLS` checks that a symbols archive
    (a per-platform one; repack a folder of the merged release archive first)
    belongs to the package, is filed under the key it reads from the core
    (`readelf` on Linux, `llvm-readobj` on Windows), and locates `retro_run`
@@ -601,38 +636,37 @@ This organization does not attach website approval labels or qualify an announce
    - the paraLLEl-RDP export at the pinned commit;
    - `vendor/`, the output of `cargo vendor --locked --versioned-dirs`, which
      holds every registry crate in `Cargo.lock` for every target;
-   - `.cargo/config.toml`, which builds from `vendor/` instead of crates.io;
+   - `.cargo/config.toml`, which preserves the checkout’s `xtask` alias and
+     points Cargo at the included `vendor/` directory;
    - `SOURCE.md`, which names the commits and gives the offline build command.
 
-   The script refuses any path that would appear twice, such as a commit
-   that already has either of the last two files, and any symlink or special
-   file. `cargo vendor` runs offline. Run `cargo fetch --locked` first to
-   cache the locked registry crates for every target. On Windows, Git's
-   line-ending settings and missing executable bits change some entries.
+   The packager refuses duplicate paths, symlinks, special files and unreviewed
+   Cargo configuration alongside the alias. It rereads committed inputs when
+   writing the archive so build outputs cannot enter it. `cargo vendor` runs
+   offline. Run `cargo fetch --locked` first to cache the crates for every
+   target. Executable bits in the vendor tree can differ on Windows.
 7. With `--verify`, repeats the build under other checkout and target
    directory names and fails unless the second archive and the second symbols
    archive are byte-identical. On failure it prints where their entries
    differ.
    Without `--source`, Cargo home is mapped but stays the same in both builds.
    With `--source`, the second build unpacks the source archive and builds it
-   with `--offline` and an empty Cargo home. The vendored crates are mapped to
+   with `CARGO_NET_OFFLINE=true` and an empty Cargo home. The vendored crates are mapped to
    the same `/cargo/registry/src/` path as the registry's, so a matching core
    shows that the archive alone reproduces it.
 
 It prints the archive's SHA-256 and the core's, the symbols archive's and
-the build ID, and with `--source` the source archive's. The core's digest is
-the stable identity of a build. The
-archive's also depends on the zlib version and on the tool versions that
-`MANIFEST.json` records. The source archive's also depends on the Python
-version that writes it.
-Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
-for a usage error.
+the build ID, and with `--source` the source archive's. The core’s digest identifies that build. Archive bytes can change with
+the locked compression backend, recipe or tool versions. Exit status is 0
+on success, 1 when a step fails or the builds differ, and 2 for a usage error.
 
-The full package tests in CI include the release tools and require
-[Python 3.11 or newer](../../docs/DEVELOPMENT.md#python-for-contributors)
-on both hosts. Run `python3 -I -B -m unittest discover -s tools/package`.
-For just the libretro builder and loader tests on Python 3.9+, append
-`-p "test_*libretro.py"`. Use `python` on Windows.
+Run `cargo test --locked -p pinch64-package` for the package, release and
+preview checks. On Linux with private Xvfb and squashfs-tools installed, use
+`xvfb-run -a cargo test --locked -p pinch64-package -- --ignored squashfs_round_trip xvfb_pid_filter`.
+With the renderer initialized and locked crates cached, run
+`cargo test --locked -p pinch64-package -- --ignored committed_player_graph_and_license_inventory`
+to check real player features and linked licenses without compiling the player.
+The live platform workflows also exercise the binaries they produce.
 
 ### Libretro scope and limits
 

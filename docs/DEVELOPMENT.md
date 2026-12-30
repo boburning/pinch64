@@ -1490,8 +1490,8 @@ On PRs neither builds the profile-guided player that a release ships or
 rebuilds it from the source archive. Before merging a change to the profile
 steps, their inputs, the source archive or the toolchain, dispatch the
 candidate workflows on the branch. See [what each run proves](../tools/package/README.md#candidate-and-release-scope).
-For changes to `check_player.py` or `check_libretro.py`, dispatch the
-Linux candidate workflow to exercise the extracted package. Verify the
+For changes to `cargo xtask package check-player` or `check-libretro`,
+dispatch the Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
 device, desktop portal and native GPU claims separate.
 CI also reports the effective SDL configuration.
@@ -2063,8 +2063,8 @@ as GitHub pre-releases tagged `v<version>-preview.<n>`, with `<version>` the wor
 version in `Cargo.toml`. The owner decided this
 [on December 18](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569).
 
-**Assets.** `release.py assemble` publishes each package under a plain
-name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
+**Assets.** `cargo xtask package release assemble` stages each package
+under a plain name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
 theirs without knowing build targets. Each release includes these files.
 
 - `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
@@ -2097,15 +2097,17 @@ It also matches the image, runtime sources and Linux player tarball to the
 receipt from the verified AppImage build. The receipts stay out of the release.
 Only after those checks does it aggregate the six runtime archives, preserving
 their filenames and bytes and reading back the collection. The workflow compares
-the exact assembled filenames with `release.py inventory`, and checks all hashes,
-before publishing. Application/core source layout and receipts remain unchanged.
+the exact assembled filenames with `cargo xtask package release inventory`
+and checks all hashes before publishing. The source archive preserves
+the checkout’s Cargo alias alongside the offline vendor configuration.
 Slint sources are vendored with the other crates. Keep published
 `qt-sources-*` releases and their original files available to everyone
 using an earlier player. Those releases still supply the corresponding
 Qt and ICU sources. The site lists only application versions.
 
-**Request a preview.** From a trusted current main checkout with Git, Python
-3.11+ and authenticated `gh`, use the full **merged** SHA needed for testing
+**Request a preview.** From a trusted current main checkout with the
+repository Rust toolchain, Git and authenticated `gh`, use the full
+**merged** SHA needed for testing
 (the squash on main, not the PR head). These examples use the merge of #1788.
 Keep one owner for the request and wait. Share the run/attempt and final
 release evidence on the owning issue. Other runners can inspect without writing.
@@ -2113,12 +2115,12 @@ release evidence on the owning issue. Other runners can inspect without writing.
 ```sh
 minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCommit.oid)
 # Inspect or reuse only. Omit --json for text.
-python3 -IB tools/package/preview.py "$minimum" --json
+cargo xtask package preview "$minimum" --json
 # Request, adopt or reuse. Repeat with the same private path to resume.
 state="$HOME/pinch64-$minimum.json"
-python3 -IB tools/package/preview.py "$minimum" --state "$state" --timeout 5400 --json
+cargo xtask package preview "$minimum" --state "$state" --timeout 5400 --json
 # Only for a deliberate additional build, with its own fresh state file
-python3 -IB tools/package/preview.py "$minimum" --state "$state.rebuild" --rebuild
+cargo xtask package preview "$minimum" --state "$state.rebuild" --rebuild
 ```
 
 Only `published` and `reused` exit zero. The command verifies that the
@@ -2135,7 +2137,8 @@ outside the checkout (set `repo` to the checkout's absolute path):
 zip="Pinch64-${tag#v}-Windows-x64.zip"
 gh release download "$tag" -R boburning/pinch64 -p "$zip" -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-python3 -IB "$repo/tools/package/check_player.py" "$zip"
+archive="$PWD/$zip"
+(cd "$repo" && cargo xtask package check-player "$archive")
 test "$(unzip -p "$zip" MANIFEST.json | jq -r .commit)" = "$source"
 git -C "$repo" merge-base --is-ancestor "$minimum" "$source"
 ```
@@ -2175,6 +2178,10 @@ complete published descendant suffices, even as main advances. The
 serialized planner checks again after other runs finish. If no suitable
 release exists, the selected commit must include the minimum. A scheduled
 run skips incompatible release tools and manual planning reports a failure.
+The planner compares the [release contract](../tools/package/release-contract)
+as plain data. Only the selected build and assembly use the candidate’s
+tools. The workflow revision owns the release gates and publication checks.
+Compile the tools before giving them GitHub credentials.
 The Actions UI on main also accepts optional `minimum` and `rebuild` inputs.
 Rebuild requests a new number for the qualified candidate and cannot roll
 back source or bypass a gate. A pushed preview tag still names its own
@@ -2194,8 +2201,8 @@ exact commit:
   lookup refuses the release even if the alert issue is closed or unlabeled.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
-  `player.py --source --verify --tests --pgo` and the core jobs
-  `libretro.py --source --verify --pgo`, so each of them is
+  `cargo xtask package player --source --verify --tests --pgo` and the core jobs
+  `cargo xtask package libretro --source --verify --pgo`, so each of them is
   profile-guided
   ([#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7905230562)),
   and assembly rejects a manifest without a training record. Assembly
@@ -2206,13 +2213,13 @@ exact commit:
   digests. This includes the SBOM and notices, and no license text may be
   missing.
 - Each core loads, and each symbols archive matches its core.
-- Each extracted core boots the public guest of `check_libretro.py --boot`, and
-  the guest's saved word reaches the frontend's save memory. Linux also checks
+- `cargo xtask package check-libretro --boot` boots a public guest on each
+  extracted core. The guest's saved word reaches the frontend's save memory. Linux also checks
   the guest's picture. The Windows runner has no Vulkan device, so Windows
   checks the save only.
 - Each player passes the service and semantic UI tests with named control
-  and progress results. `player.py` checks the archive after extraction.
-  `check_player.py` checks its target, engines, inventory, license texts
+  and progress results. `cargo xtask package player` checks the archive after
+  extraction. `cargo xtask package check-player` checks its target, engines, inventory, license texts
   and required runtime files.
 - Build the AppImage runtime twice from pinned sources and pack the Linux
   player twice. Require identical bytes for each pair. Verify the mounted

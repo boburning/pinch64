@@ -2058,7 +2058,7 @@ const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
 const CARTRIDGE_SAMPLE_RATE: (u32, u16) = (host::OUTPUT_RATE, 1);
 const LIBRARY_NAME: &CStr = c"Pinch64";
 /// The package version, and the start of the commit that the package tool
-/// (`tools/package/libretro.py`) built. Previews share one package version.
+/// (`cargo xtask package libretro`) built. Previews share one package version.
 static LIBRARY_VERSION: LazyLock<CString> = LazyLock::new(|| {
     let mut version = env!("CARGO_PKG_VERSION").to_owned();
     if let Some(commit) = option_env!("PINCH64_COMMIT") {

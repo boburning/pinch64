@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Local driver qualification for the test executables packaged by tools/package/rdp.py.
+//! Local driver qualification for the test executables packaged by `cargo xtask package rdp`.
 
 #![forbid(unsafe_code)]
 
