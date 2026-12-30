@@ -4116,6 +4116,16 @@ mod tests {
         assert!(joined.contains("You joined with"));
         assert_eq!(host.ui.get_room().joined, "");
 
+        // A Back shortcut must reach the same refusal as the keyboard.
+        crate::app::menu::navigate(
+            &host.ui,
+            Phase::Playing,
+            Pending::None,
+            vec![pinch64_player::MenuCommand::FrameAdvance],
+        );
+        assert_eq!(host.ui.get_screen().brief_notice, "Unavailable in rooms.");
+        assert!(host.app.borrow().view.hold.is_none());
+
         // Either player pauses and resumes the game for both.
         let paused = |rig: &Rig| rig.app.borrow().view.phase == Phase::Paused;
         for (asks, resumes) in [(&host, &guest), (&guest, &host), (&host, &host)] {

@@ -1520,7 +1520,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15, 14, 1, 6]);
+    sources.extend([16, 2, 9, 8, 15, 14, 1, 6, 4, 255]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1553,6 +1553,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ..controls.clone()
     });
     button(ui, "Rewind · Back + D-pad left");
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[23]),
+        ..controls.clone()
+    });
+    button(ui, "Frame advance · Unassigned");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -3002,6 +3007,7 @@ fn resuming_retires_the_preferred_pause_action() {
 // F9 asks for frame advance only from a playing game that is not busy.
 // The hold reads as text, and the game keeps its keyboard focus.
 fn frame_advance_key_and_status() {
+    use pinch64_player::{MenuCommand, Pending, Phase};
     use slint::platform::{Key, WindowEvent};
 
     let settle =
@@ -3110,6 +3116,30 @@ fn frame_advance_key_and_status() {
     settle();
     assert_eq!(tap(Key::F9), [Intent::Advance]);
     assert_eq!(tap(Key::Escape), [Intent::Pause]);
+    let pad = |phase, command| {
+        app::menu::navigate(&ui, phase, Pending::None, vec![command]);
+        seen.take()
+    };
+    assert_eq!(
+        pad(Phase::Playing, MenuCommand::FrameAdvance),
+        [Intent::Advance]
+    );
+    assert_eq!(
+        pad(Phase::Playing, MenuCommand::TogglePause),
+        [Intent::Pause]
+    );
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    });
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    settle();
+    assert_eq!(pad(Phase::Paused, MenuCommand::FrameAdvance), []);
+    assert_eq!(pad(Phase::Paused, MenuCommand::Activate), [Intent::Resume]);
     ui.hide().unwrap();
 }
 
@@ -3168,6 +3198,7 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
     assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     for (command, intent) in [
+        (MenuCommand::FrameAdvance, Intent::Advance),
         (MenuCommand::QuickSave, Intent::QuickSave),
         (MenuCommand::QuickLoad, Intent::QuickLoad),
         (MenuCommand::Screenshot, Intent::Screenshot),
@@ -3361,6 +3392,13 @@ fn quick_state_keys_and_notice() {
         text: Key::Shift.into(),
     });
     assert_eq!(tap(Key::F7), [Intent::Advance]);
+    app::menu::navigate(
+        &ui,
+        Phase::Playing,
+        Pending::None,
+        vec![MenuCommand::FrameAdvance],
+    );
+    assert_eq!(seen.take(), [Intent::Advance]);
     ui.set_advance_key("F7".into());
     ui.set_screen(Screen {
         holding: true,

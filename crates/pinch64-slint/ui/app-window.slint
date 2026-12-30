@@ -22,7 +22,7 @@ import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
 import { Bindings, ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
-import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView, PressMode } from "gamepad-panel.slint";
+import { GamepadLabels, GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView, PressMode } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView, PressMode }
 import { Typing, TypingPanel } from "typing.slint";
 export { Typing }
@@ -398,6 +398,9 @@ export component AppWindow inherits Window {
     in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3, Key.F4, Key.F5, Key.F6];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
+    in property <int> advance-pad: 255;
+    private property <string> advance-chord: root.advance-pad < GamepadLabels.inputs.length
+        ? @tr("Back + {}", GamepadLabels.inputs[root.advance-pad]) : "";
     in property <ProgressView> progress;
     // What the game looked like when the current slot’s state was saved.
     in property <image> state-picture;
@@ -627,10 +630,23 @@ export component AppWindow inherits Window {
     pure function blank-step(count: int) -> string {
         return @tr("{n} field. No field this step." | "{n} fields. No field this step." % count);
     }
-    private property <string> compact-hold-text: root.screen.held-blank
+    // Fit the longest result and the chosen chord on separate lines.
+    // Keep the same size across steps, including a blank field.
+    pad-reserve := Text {
+        visible: false;
+        font-size: 32px;
+        text: root.blank-step(2147483647) + "\n" + root.advance-chord;
+    }
+    private property <length> pad-size: min(root.play-size, 32px * (root.width - 40px) / pad-reserve.preferred-width);
+    private property <string> compact-hold-text: root.advance-chord != ""
+        ? (root.screen.held-blank ? root.blank-step(root.screen.held-fields)
+            : @tr("{n} field." | "{n} fields." % root.screen.held-fields)) + "\n" + root.advance-chord
+        : root.screen.held-blank
         ? root.blank-step(root.screen.held-fields)
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields);
-    private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
+    private property <string> advance-steps: root.advance-chord == ""
+        ? @tr("{} steps, Esc pauses.", root.advance-key)
+        : @tr("{} or {} steps. Esc or Back pauses.", root.advance-key, root.advance-chord);
 
     private property <string> rewind-text: root.screen.rewinding == Rewinding.off ? @tr("Rewind is off. Turn it on in the pause menu.")
         : root.screen.rewinding == Rewinding.progress ? root.join(root.rewound-text, @tr("Can’t go back past the last save or Pak change."))
@@ -823,7 +839,7 @@ export component AppWindow inherits Window {
                     visible: false;
                     width: reserve.width;
                     font-size: root.play-size;
-                    text: status.compact ? root.blank-step(2147483647) : "";
+                    text: status.compact ? root.blank-step(2147483647) + (root.advance-chord == "" ? "" : "\n" + root.advance-chord) : "";
                     wrap: word-wrap;
                 }
                 step-at-size := Text {
@@ -839,6 +855,7 @@ export component AppWindow inherits Window {
                     // A longer count or a step with no field can turn one
                     // line into two. Fit the longer form in the same space.
                     font-size: !self.compact ? 1rem
+                        : root.advance-chord != "" ? min(root.pad-size, self.limit / 2 / stage.line-height-em)
                         : short-reserve.preferred-height <= self.limit ? root.play-size
                         : min(root.play-size, self.limit / 2 / stage.line-height-em);
                     property <bool> below: self.visible
@@ -1020,7 +1037,7 @@ export component AppWindow inherits Window {
                         // should leave the middle of the held picture clear.
                         property <bool> compact: full-hold.preferred-height + max(64px, 3rem) + 28px
                             > min(banner.y, stage.height / 2);
-                        font-size: self.compact ? stage.note-size : 1rem;
+                        font-size: !self.compact ? 1rem : root.advance-chord != "" ? min(stage.note-size, root.pad-size) : stage.note-size;
                         x: 8px;
                         width: parent.width - 16px;
                         text: self.compact ? root.compact-hold-text : root.hold-text;

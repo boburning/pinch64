@@ -776,7 +776,7 @@ fn speed_settings_never_save_during_play_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x0A\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x04\x00\x00\x60"
+        b"P64SPD\x0B\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x04\xFF\x00\x00\x60"
             .to_vec()
     );
 
@@ -837,7 +837,7 @@ fn speed_settings_never_save_during_play_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3, 4, 255],
             rewind: true,
             rewind_key: crate::speed::key::TAB,
         }
