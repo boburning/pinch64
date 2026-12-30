@@ -2109,7 +2109,7 @@ cargo xtask program learn --interpreter target/release/pinch64 \
 - Every native report must equal the interpreted run of the session. Exit
   0 means that all did, 1 that one differed and learning stopped there,
   and 2 that a step failed. `runs` has the [CPU share](#run-and-replay-a-cartridge-from-the-research-cli)
-  of each native run, and `compiled_percent` is that of the last. It is
+  of each native learning run, and `compiled_percent` is that of the last. It is
   coverage of this session, no measure of speed or of other scenes.
 - To measure play after a menu, add e.g. `--share-from-request 1200`.
   Use the zero-based script index from power-on. It must have a field
@@ -2121,6 +2121,18 @@ cargo xtask program learn --interpreter target/release/pinch64 \
   entire session. [Sampling](#run-and-replay-a-cartridge-from-the-research-cli)
   adds host work and larger private reports. Each report must fit in
   64 MiB. Keep the same start on resume.
+- To check whether the final plan works on another path, add
+  `--holdout-input "$private/other.txt"` from the start. After every
+  learning run agrees, the command plays that script twice from power-on,
+  interpreted and with the final plan. Both use the same initial save,
+  memory size and field count as training. Neither contributes to the map.
+  A difference on this script also makes `passed` false and exits 1.
+- Read the separate `holdout` for `report_equal`, `share` and
+  `compiled_percent`. With `--share-from-request` it also has an `interval`.
+  The requested start must exist in both sessions. Use the same scripts on
+  resume. The command rejects a byte-for-byte copy of `--input`. Confirm
+  that the second script actually reaches different play before drawing
+  conclusions about reuse.
 - The work directory is private. The result is the `map.N`, `plan.N` and
   `image.N` with the largest N. `NAME.N.err` holds a run's messages.
 - After an interruption repeat the command with `--resume`. Finished runs
