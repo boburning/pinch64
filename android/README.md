@@ -307,6 +307,26 @@ may contain the same picture. Check `AudioTrack` routes, playback-head
 movement, short writes and underrun deltas within one track. Record
 capture and input overhead, power, thermal status and process memory.
 
+### Game audio interruptions
+
+When a nonblocking write returns
+[`ERROR_DEAD_OBJECT`](https://developer.android.com/reference/android/media/AudioTrack#ERROR_DEAD_OBJECT),
+the game worker releases the invalid track. While the activity is resumed
+and still holds the same audio focus request, it can open one replacement
+per activation. The worker drops the failed buffer. Earlier short writes
+keep their accepted frame counts. Check for `AudioTrack invalidated` and
+a fresh set of track counters starting with the next buffer. A transient
+focus interruption pauses and flushes the track. Regaining focus does
+not renew the retry.
+
+If the replacement fails or another write error stops audio, return to
+the app to retry. Check that play continued and that the resume tick
+matches the suspension tick. A route change can leave the same track
+working. Record whether Android actually invalidated it. In a separate
+development build, a one-shot simulated write result can exercise this
+path without disturbing other audio clients. Identify any such injection
+and repeat ordinary playback on the unmodified build.
+
 ### Tracing game controls
 
 With the [device lease](#optional-usb-smoke-check), record a short, private
