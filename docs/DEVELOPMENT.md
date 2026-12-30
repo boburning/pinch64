@@ -1411,26 +1411,15 @@ an existing suite needs no parallel entry here.
   comparison because the research RSP needs x86. Keep both long sweeps
   and their reach counts. A cloud CPU does not qualify an Android device.
 
-[Workspace selection](../crates/pinch64-ci/src/verify/workspace.rs)
-checks the service without Slint. `verify player` groups the player,
-host, room and libretro without changing standalone player features.
-`verify workspace` excludes them, preserving the host feature the
-core tests need. Use `room-full-disk` only with a dedicated empty
-1 MiB tmpfs at `PINCH64_SMALL_TMPFS`. The
-`pinch64-ci` tests compare both selections with the whole workspace and the
-standalone player, and fail when a feature list needs an update. The ignored
-full-disk room test always runs separately on a small tmpfs.
+See the [player and workspace verifier](../crates/pinch64-ci/src/verify/workspace.rs)
+for service tests without Slint, feature comparisons and reruns on the
+accurate engine (not the x86-64 default). Use [`room-full-disk`](../crates/pinch64-ci/src/verify/mod.rs)
+only with a dedicated empty 1 MiB tmpfs at `PINCH64_SMALL_TMPFS`.
 
-The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for the long
-loopback tests that call `ran_in_child`. They run one at a time in a child of the same test binary
-so another room can use SDL in the parent. The child must report exactly
-one pass for its own test. The chosen-port case excludes those children
-while releasing and rebinding its socket. For diagnosis run
-`cargo test --locked -p pinch64-player --lib player::room_tests` with the
-variable set, then unset it for the ordinary in-process path.
-The progress tests and two room tests then run again with
-`PINCH64_ENGINE=accurate`, the engine that the player doesn't choose on
-x86-64.
+To diagnose [room test isolation](../crates/pinch64-player/src/player/room_tests.rs),
+run `cargo test --locked -p pinch64-player --lib player::room_tests`
+with `PINCH64_PARALLEL_ROOM_TESTS=1`, then unset it for the ordinary
+in-process path.
 
 ### Platform and package checks
 
