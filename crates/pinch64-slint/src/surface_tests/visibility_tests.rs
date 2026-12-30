@@ -4,7 +4,7 @@ use super::*;
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use pinch64_player::{MenuCommand, Pending, Phase};
 use slint::platform::{Key, WindowEvent};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn testing_backend() {
@@ -27,6 +27,63 @@ fn compact() -> AppWindow {
 fn draw(ui: &AppWindow) {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(380));
     ui.window().take_snapshot().unwrap();
+}
+
+#[test]
+fn a_clicked_game_can_leave_the_list() {
+    use slint::platform::PointerEventButton::Left as button;
+    testing_backend();
+    for label in ["Continue", "Forget"] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1060., 690.));
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_recent_games(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::RecentGame {
+                label: "Alpha.z64".into(),
+                found: label == "Continue",
+                continues: label == "Continue",
+                ..Default::default()
+            },
+        ])));
+        let clicks = Rc::new(Cell::new(0));
+        // The player opens a game or forgets it before the click returns.
+        let (weak, count) = (ui.as_weak(), clicks.clone());
+        let leave = move |_| {
+            count.set(count.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_screen(Screen {
+                waiting: true,
+                ..ui.get_screen()
+            });
+            ui.set_recent_games(slint::ModelRc::default());
+        };
+        if label == "Continue" {
+            ui.on_continue_recent(leave);
+        } else {
+            ui.on_forget_recent(leave);
+        }
+        ui.show().unwrap();
+        draw(&ui);
+        let position = {
+            let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+            let (at, size) = row
+                .map(|row| (row.absolute_position(), row.size()))
+                .unwrap();
+            slint::LogicalPosition::new(at.x + size.width / 2., at.y + size.height / 2.)
+        };
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        draw(&ui);
+        assert_eq!(clicks.get(), 1, "{label}");
+    }
 }
 
 fn wheel(ui: &AppWindow, list: &ElementHandle, over_bar: bool, delta_y: f32) {

@@ -2247,8 +2247,7 @@ Use existing PR or dashboard discussion for evidence and handoff. Dashboard
 controls remain available for recovery; do not force Pending Status Checks or
 Awaiting Schedule to bypass ordinary age or schedule. Check ordinary release age
 at review and resolution even for a manually restored proposal. The ordinary
-independent review, Required, exact-head squash and integrated-main
-verification remain mandatory.
+independent review, Required and exact-head squash remain mandatory.
 
 ### Automation coverage
 
@@ -2410,7 +2409,7 @@ or materially uncertain updates take independent high-effort review, with deeper
 or specialist review as warranted. The reviewer examines upstream evidence, the
 diff and integration improvements, integrity, and verification without writing to
 the candidate. The implementation owner resolves findings and completes the
-[guarded squash merge, main verification, and cleanup](DEVELOPMENT.md#complete-a-merged-pr).
+[guarded squash merge and cleanup](DEVELOPMENT.md#complete-a-merged-pr).
 
 ## Primary guidance
 

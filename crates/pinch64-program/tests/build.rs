@@ -608,6 +608,34 @@ fn code_repeated_beside_many_scenes_keeps_its_place() {
 }
 
 #[test]
+fn a_program_in_the_cartridge_and_in_memory_stays_in_one_section() {
+    // The memory copy also holds a handler below the program, so the first
+    // run reaches both. The rest of the program is out of that run's reach.
+    let part = |from: u32, n: u32| {
+        let mut words: Vec<_> = (0..n).map(|i| add(from + i)).collect();
+        words.extend([RET, 0]);
+        words
+    };
+    let (handler, first, rest) = (part(1, 10), part(100, 20), part(200, 40));
+    let (low, far) = (BASE - 0x400, BASE + 0x2_0000);
+    let mut words = ran(&handler, low, 0..handler.len());
+    words.extend(ran(&first, BASE, 0..first.len()));
+    words.extend(ran(&rest, far, 0..rest.len()));
+    let copy = 0x4_0000;
+    let data = image(&[
+        (ROM, &first),
+        (ROM + 0x2_0000, &rest),
+        (copy - 0x400, &handler),
+        (copy, &first),
+        (copy + 0x2_0000, &rest),
+    ]);
+    let (map, summary) = discover(&data, &[record(&data, words, vec![])], Sweep::Off);
+    assert_eq!(summary["pairs"]["anchored"], summary["pairs"]["retired"]);
+    let sections: Vec<_> = map.sections().iter().map(|s| (s.vram, s.rom)).collect();
+    assert_eq!(sections, [(low, Some(copy as u32 - 0x400))]);
+}
+
+#[test]
 fn unplaced_words_and_weak_runs_cannot_invent_nearby_code() {
     let data = image(&[(ROM, &PROGRAM)]);
     let other: Vec<_> = PROGRAM

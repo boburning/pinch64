@@ -144,6 +144,64 @@ pub fn required_state(api: &mut GitHub, sha: &str) -> Result<&'static str> {
     query_state(sha, |path| api.get(path))
 }
 
+/// A finished result of CI on `main`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MainResult {
+    pub sha: String,
+    pub url: String,
+    pub passed: bool,
+}
+
+/// The newest `main` push that has a result. Skip unfinished pushes and those
+/// that a newer push replaced before they ran, so waiting is never needed.
+/// GitHub also calls a run canceled when a job timed out or someone stopped it.
+/// Its failed `Required` job tells those from a replaced push.
+pub fn main_result(mut get: impl FnMut(&str) -> Result<Value>) -> Result<Option<MainResult>> {
+    let data = get("actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20")?;
+    let runs = data["workflow_runs"]
+        .as_array()
+        .context("Missing main push runs")?;
+    for run in runs {
+        let sha = run["head_sha"].as_str().unwrap_or_default();
+        ensure!(
+            run["event"] == "push"
+                && run["head_branch"] == "main"
+                && run["path"] == CI
+                && valid_sha(sha),
+            "Unexpected main push workflow"
+        );
+        if run["status"].as_str().context("Missing workflow status")? != "completed" {
+            continue;
+        }
+        let passed = match run["conclusion"]
+            .as_str()
+            .context("Missing workflow conclusion")?
+        {
+            "success" => {
+                required(run, &get(&jobs_path(run)?)?)?;
+                true
+            }
+            "cancelled" => {
+                let jobs = get(&jobs_path(run)?)?;
+                let failed = records(&jobs, "jobs", "main push jobs")?
+                    .iter()
+                    .any(|j| j["name"] == "Required" && j["conclusion"] == "failure");
+                if !failed {
+                    continue;
+                }
+                false
+            }
+            _ => false,
+        };
+        return Ok(Some(MainResult {
+            sha: sha.to_owned(),
+            url: run_url(run)?,
+            passed,
+        }));
+    }
+    Ok(None)
+}
+
 fn query_state(sha: &str, mut get: impl FnMut(&str) -> Result<Value>) -> Result<&'static str> {
     ensure!(valid_sha(sha), "Expected a full commit SHA");
     let Some(run) = main_push(&get(&push_path(sha))?, sha)? else {

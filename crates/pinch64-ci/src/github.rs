@@ -246,25 +246,23 @@ pub fn capture_until(
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "../tests/program/mod.rs"]
+mod program;
+
 #[cfg(unix)]
 #[test]
 fn short_budgets_and_ordinary_clients_never_repeat_a_request() {
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("gh");
-    // A child writes the script. If a parallel test forks while this process
-    // has it open for writing, starting it fails (ETXTBSY).
-    let script = r#"#!/bin/sh
+    program::write_program(
+        &cli,
+        r#"#!/bin/sh
 echo "$*" >> "$0.calls"
 printf 'HTTP/2 503\r\n\r\n'
 exit 1
-"#;
-    let written = Command::new("sh")
-        .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(&cli)
-        .arg(script)
-        .status()
-        .unwrap();
-    assert!(written.success());
+"#,
+    );
     let mut client = GitHub::with_cli(cli);
     assert!(client.get("fresh").is_err());
     assert!(client.get_conditional("status").is_err());

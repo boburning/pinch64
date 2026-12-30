@@ -136,3 +136,68 @@ fn an_associated_ci_run_alone_cannot_override_a_failing_platform() -> Result<()>
     assert!(pr_run(&pair(&platform), 77, SHA).is_err());
     Ok(())
 }
+
+#[test]
+fn main_result_skips_unfinished_and_replaced_pushes_and_catches_timeouts() {
+    let run = |id: u64, status: &str, conclusion: Value| {
+        let mut run = push();
+        run["id"] = json!(id);
+        run["status"] = json!(status);
+        run["conclusion"] = conclusion;
+        run
+    };
+    let pending = run(1, "in_progress", Value::Null);
+    let replaced = run(2, "completed", json!("cancelled"));
+    let timed_out = run(3, "completed", json!("cancelled"));
+    let failed = run(4, "completed", json!("failure"));
+    let passed = run(5, "completed", json!("success"));
+    let result = |runs: &[&Value]| {
+        main_result(|path| {
+            let mut job = job();
+            let jobs = match path {
+                "actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20" => {
+                    return Ok(json!({"total_count":2000,"workflow_runs":runs}));
+                }
+                "actions/runs/2/jobs?filter=latest" => vec![],
+                "actions/runs/3/jobs?filter=latest" => {
+                    job["conclusion"] = json!("failure");
+                    vec![job]
+                }
+                "actions/runs/5/jobs?filter=latest" => {
+                    job["run_id"] = json!(5);
+                    vec![job]
+                }
+                _ => panic!("unexpected read {path}"),
+            };
+            Ok(json!({"total_count":jobs.len(),"jobs":jobs}))
+        })
+    };
+    let state = |runs: &[&Value]| {
+        result(runs)
+            .unwrap()
+            .map(|main| (main.passed, main.url.contains("/runs/5/")))
+    };
+    assert_eq!(state(&[]), None);
+    assert_eq!(state(&[&pending, &replaced]), None);
+    assert_eq!(
+        state(&[&pending, &replaced, &passed, &failed]),
+        Some((true, true))
+    );
+    assert_eq!(state(&[&pending, &failed, &passed]), Some((false, false)));
+    assert_eq!(state(&[&timed_out, &passed]), Some((false, false)));
+    for (field, value) in [("name", "Tests"), ("conclusion", "failure")] {
+        let incomplete = main_result(|path| {
+            if path.contains("/runs?") {
+                return Ok(json!({"workflow_runs":[&passed]}));
+            }
+            let mut job = job();
+            job["run_id"] = json!(5);
+            job[field] = json!(value);
+            Ok(json!({"total_count":1,"jobs":[job]}))
+        });
+        assert!(incomplete.is_err(), "{field}");
+    }
+    let mut foreign = passed.clone();
+    foreign["event"] = json!("workflow_dispatch");
+    assert!(result(&[&foreign]).is_err());
+}

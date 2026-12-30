@@ -727,16 +727,20 @@ Not recorded as an owner decision: the current target for CPU code is to build e
 ahead of time and to enter a function's compiled form only after enough recent visits. It is a
 working reading and not an end state.
 
-Not recorded as an owner decision: the project's working stop rules that take the place of the
-removed one. Ordinary review can tighten them. Loosening them returns to the owner.
+Not recorded as an owner decision: the project's working rules that take the place of the removed
+one. Ordinary review can tighten them. Loosening them returns to the owner.
 
-- **One game.** Phase A's 12 agent session hours was a limit on the median of five games. Here it
-  is used as a limit for each game, on the
-  [guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock). A game that passes it is
-  stopped. Its cost and the cause go in the private cost log, and an unnamed note on
-  [#3](https://github.com/boburning/pinch64/issues/3) says that a game passed the limit and gives
-  the kind of cause. Work on it resumes only after that note gives a reason and a new limit. A
-  stopped game stays in the cost report.
+- **One game.** A game's bring-up has no limit in hours. Its cost is logged on the
+  [guide's clock](audits/2026-12-26-bring-up-guide.md#3-the-clock) and reported. When a game costs
+  clearly more than the ones before it, an unnamed note on
+  [#3](https://github.com/boburning/pinch64/issues/3) gives the cost, the kind of cause and whether
+  going on is worthwhile, and the working agent decides on that. Until December 30, 2026 a game that
+  passed 12 agent session hours was stopped. That number was phase A's limit on the median of five
+  games, and no reason was recorded for using it on each game. About another limit, the owner
+  [said that day](https://github.com/boburning/pinch64/issues/2394#issuecomment-8224083839):
+  "I don't want any arbitrary limits set". The project
+  [reads this as covering the 12 hours](https://github.com/boburning/pinch64/issues/4#issuecomment-8224913605),
+  so the number no longer stops work. Phase A's own gate and its results are unchanged.
 - **Repeated cause.** If the cost log shows the same main cause in two or more games, the guide or
   the tools are improved before another game is started.
 
@@ -1054,7 +1058,7 @@ owner to do something, the agent asks once for the whole predeclared batch.
 runtime other than under the landing rule above, anything that a player runs, a default, a shipped
 timing profile, a production compiler, renderer or runtime, and release support. A stop rule,
 budget or condition that the owner set or approved for a named experiment or for the catalogue,
-D33's working stop rules among them: D35 extends none of them, and a new line of inquiry runs
+D33's working rules among them: D35 extends none of them, and a new line of inquiry runs
 under its own budget. Publication, spending and the limits in [AGENTS.md](../AGENTS.md). A step
 that cannot be undone.
 
