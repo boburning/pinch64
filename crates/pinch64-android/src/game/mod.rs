@@ -11,10 +11,10 @@ mod progress;
 
 use pinch64_core::{CartridgeImage, ControllerState};
 use pinch64_host::{
-    CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice, Renderer, Resampler,
-    Scanout, gameplay_input,
+    Accessory, AutoPak, CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice,
+    Renderer, Resampler, Scanout, gameplay_input,
 };
-use progress::Progress;
+use progress::{GameCard, Progress};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,12 +22,14 @@ enum End {
     Ready,
     Writing,
     HaltedWhileWriting,
+    IncompleteCard,
 }
 
 struct Game {
     saw_field: bool,
     session: CartridgeSession,
     progress: Option<Progress>,
+    card: Option<GameCard>,
     resampler: Resampler,
     pcm: Vec<[i16; 2]>,
     held: u16,
@@ -42,6 +44,9 @@ impl Game {
         if plan.joybus_clock {
             return Err("This build does not support cartridges with a clock.".into());
         }
+        // Some titles have a small cartridge save and need a card for
+        // progress. Resolve before opening either writable destination.
+        let pak = AutoPak::at_launch((&image).into())[0];
         let mut progress = image
             .save_capacity()
             .map(|size| Progress::open(root, image.sha256(), size))
@@ -49,9 +54,19 @@ impl Game {
             .map_err(
                 |_| "Cannot open the cartridge save. Check its size, history and other sessions.",
             )?;
+        let (card, accessory) = match pak {
+            AutoPak::ControllerSave | AutoPak::PossibleSave => {
+                let (card, bytes) = GameCard::open(root, image.sha256()).map_err(|_| {
+                    "Cannot open the Controller Pak. Check its owner, history and other sessions."
+                })?;
+                (Some(card), Some(Accessory::ControllerPak(bytes)))
+            }
+            AutoPak::Empty | AutoPak::OptionalRumble => (None, None),
+        };
         let save = progress.as_ref().and_then(Progress::mounted);
-        let mut session = CartridgeSession::boot_image_to_play(image, save, plan.hardware, None)
-            .map_err(|e| format!("Cannot start game: {e}."))?;
+        let mut session =
+            CartridgeSession::boot_image_to_play(image, save, plan.hardware, accessory)
+                .map_err(|e| format!("Cannot start game: {e}."))?;
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
         if !session.attach_renderer(renderer) {
@@ -64,6 +79,7 @@ impl Game {
             saw_field: false,
             session,
             progress,
+            card,
             resampler: Resampler::new(OUTPUT_RATE),
             pcm: Vec::new(),
             held: 0,
@@ -140,13 +156,18 @@ impl Game {
     // The field can end during an accepted EEPROM or FlashRAM operation.
     // Only normal foreground play may advance it to completion.
     fn prepare_end(&mut self) -> Result<End, String> {
-        self.save(true)?;
-        Ok(if !self.session.machine().cartridge_save_busy() {
-            End::Ready
-        } else if self.session.halted().is_some() {
-            End::HaltedWhileWriting
+        let card_pending = self.save(true)?;
+        if self.session.machine().cartridge_save_busy() {
+            return Ok(if self.session.halted().is_some() {
+                End::HaltedWhileWriting
+            } else {
+                End::Writing
+            });
+        }
+        Ok(if card_pending {
+            End::IncompleteCard
         } else {
-            End::Writing
+            End::Ready
         })
     }
 
@@ -167,10 +188,12 @@ impl Game {
         Ok(())
     }
 
-    fn save(&mut self, closing: bool) -> Result<(), String> {
-        if let Some(file) = &mut self.progress {
-            #[cfg(target_os = "android")]
-            let _save = android::trace("Pinch64.save");
+    // A storage failure on either medium must not suppress the other
+    // commit. Report a pending guest card write only after both checks.
+    fn save(&mut self, closing: bool) -> Result<bool, String> {
+        #[cfg(target_os = "android")]
+        let _save = android::trace("Pinch64.save");
+        let cartridge = self.progress.as_mut().map_or(Ok(()), |file| {
             let bytes = self.session.save().ok_or("Missing cartridge save board.")?;
             file.commit(bytes, closing).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -178,15 +201,31 @@ impl Game {
                 } else {
                     "Could not save. Check storage, then retry End game."
                 }
-            })?;
+            })
+        });
+        let card = self.card.as_mut().map_or(Ok(false), |file| {
+            let bytes = self.session.controller_pak().ok_or("Missing Controller Pak.")?;
+            file.commit(bytes, closing).map_err(|_| {
+                "Could not save the Controller Pak. Check storage and card ownership, then retry End game."
+            })
+        });
+        match (cartridge, card) {
+            (Err(_), Err(_)) => Err(
+                "Could not save the cartridge or Controller Pak. Check storage and retry End game."
+                    .into(),
+            ),
+            (Err(message), _) | (_, Err(message)) => Err(message.into()),
+            (Ok(()), Ok(pending)) => Ok(pending),
         }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 #[path = "../../../pinch64-desktop/tests/support/mod.rs"]
 mod guest;
+
+#[cfg(test)]
+mod card_tests;
 
 #[cfg(test)]
 mod tests {
@@ -346,6 +385,7 @@ mod tests {
         let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
         let mut game = Game::open(dir.path(), rom.clone()).unwrap();
         assert_eq!(game.session.engine(), Engine::Exact);
+        assert!(game.session.controller_pak().is_none());
         let draw = |game: &mut Game| {
             for _ in 0..32 {
                 if let (true, Some(frame)) = game.run().unwrap() {

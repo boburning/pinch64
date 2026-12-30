@@ -9,7 +9,7 @@
 //! envelope, the RGBA5551 → XRGB8888 host conversion, the cartridge
 //! session ([`CartridgeSession`]), host audio resampling with queue steering
 //! ([`Resampler`], [`QueueSteering`]), per-field controller scripts ([`script`]),
-//! and shared desktop helpers for field pacing and writing save bytes.
+//! and shared helpers for field pacing and writing save bytes.
 //! It has no host-platform dependencies except, with the optional `rdp` feature,
 //! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Adapters choose when to pace,
 //! own presentation and I/O devices, and choose where to store state and saves.
@@ -25,6 +25,7 @@ pub mod content;
 #[cfg(feature = "rdp")]
 mod draws;
 pub mod game_boy_save;
+mod game_card;
 mod input;
 #[cfg(feature = "archive-content")]
 pub mod library;
@@ -52,6 +53,7 @@ pub use cartridge::{
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
+pub use game_card::GameCardOwner;
 pub use input::{ButtonLatch, ButtonRepeat, LATCHABLE_BUTTONS, StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
 pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};

@@ -18,10 +18,12 @@ pinch64-host = { path = "../pinch64-host" }
 # Native-method exports and Java arrays, strings and exceptions. Default
 # features only: no JVM invocation (`invocation`) is needed.
 jni = "0.22.4"
+# Nonzero serials at first creation of a private game card.
+getrandom = { version = "0.4.4", optional = true }
 
 [features]
 # Keep both the headless graph and the original diagnostic GPU-free.
-game = ["dep:slint", "dep:skia-bindings", "dep:ndk", "pinch64-host/android-storage32"]
+game = ["dep:slint", "dep:skia-bindings", "dep:ndk", "dep:getrandom", "pinch64-host/android-storage32"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { workspace = true, optional = true, features = ["backend-android-activity-06"] }
