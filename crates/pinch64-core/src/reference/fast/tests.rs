@@ -1440,11 +1440,13 @@ fn a_word_waits_for_the_one_after_it() {
             let end = bench.burst(&mut probe, 500);
             assert_eq!(end, (End::Idle, 2, 498 - wait), "{name}");
         }
-        // The exact step runs Index Load Tag, but the load has waited.
-        write(&mut probe.ram, CODE, &[load(1, 6), i(0x2f, 6, 5, 0)]);
-        (probe.pc, probe.slot) = (CODE as i32 as u64, None);
-        assert_eq!(bench.burst(&mut probe, 500), (End::Step, 1, 498));
     }
+    // The exact step runs Index Load Tag, but the load has waited.
+    let (mut bench, mut probe) = (Bench::new(), blank(CODE));
+    write(&mut probe.ram, CODE, &[load(1, 6), i(0x2f, 6, 5, 0)]);
+    probe.gpr[1] = DATA as i32 as u64;
+    let waited = 500 - 1 - 1 - 2 * FILL;
+    assert_eq!(bench.burst(&mut probe, 500), (End::Step, 1, waited));
 }
 
 #[test]
@@ -2178,7 +2180,7 @@ fn an_exact_cache_step_shows_the_line_it_writes_back_or_drops() {
 #[test]
 fn index_load_tag_finds_the_lines_held() {
     let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
-    fast.data[0x15c] = (0x59_55c0 >> 4) + 1 | CHANGED | UNWRITTEN;
+    fast.data[0x15c] = ((0x59_55c0 >> 4) + 1) | CHANGED | UNWRITTEN;
     fast.fetched[0xae] = (0x59_55c0 >> 5) + 1;
     let tag = |address, operation| fast.index_tag(address, operation);
     assert_eq!(tag(0xffff_ffff_8000_15c0, 5), 0x0005_95c0);
