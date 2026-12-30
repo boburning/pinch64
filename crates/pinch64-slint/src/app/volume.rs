@@ -126,8 +126,12 @@ impl super::Desktop {
         if failed {
             self.volume.clear_note();
             if !before && self.in_paused_room() {
-                let text = ui.global::<PlayerMessages>().get_volume_not_saved();
-                self.tell_for(text, super::quick::OFFER);
+                let text = ui.global::<PlayerMessages>();
+                self.tell_fitting(
+                    text.get_volume_not_saved(),
+                    text.get_brief_volume(),
+                    super::quick::OFFER,
+                );
             }
         }
     }
