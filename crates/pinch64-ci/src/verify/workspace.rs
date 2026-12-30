@@ -23,6 +23,14 @@ const WORKSPACE: &[&str] = &[
     "pinch64-ci",
     "--exclude",
     "pinch64-hooks",
+    "--exclude",
+    "pinch64-project",
+    "--exclude",
+    "pinch64-package",
+    "--exclude",
+    "pinch64-windows",
+    "--exclude",
+    "pinch64-android-tools",
 ];
 const PLAYER: &[&str] = &["-p", "pinch64-player", "--lib"];
 

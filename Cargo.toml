@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/pinch64-android",
+    "crates/pinch64-android-tools",
     "crates/pinch64-ci",
     "crates/pinch64-core",
     "crates/pinch64-desktop",
@@ -47,6 +48,7 @@ getrandom = "0.4.4"
 hex = "0.4.3"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"] }
 regex = "1.13.2"
+roxmltree = "0.21.3"
 rustix = "1.1.6"
 signal-hook = { version = "0.4.6", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["std"] }

@@ -123,24 +123,15 @@ for tool ownership, timings and limits.
 
 ### Python for contributors
 
-Use a supported Python **3.11 or newer** for broad test discovery. The
-package and map tools import `tomllib`, and CI tests use `contextlib.chdir`.
-Both are in the standard library from 3.11. Run from the checkout root with
-the chosen interpreter (`python` on Windows). For example, the full
-[package tests](../tools/package/README.md#what-the-libretro-command-does) run with
-`python3 -I -B -m unittest discover -s tools/package`.
-
-- The [libretro build](../tools/package/README.md#libretro-core),
-  [skill maintenance](SKILLS.md#authoring-and-maintenance),
-  and [CI waiter](#wait-for-ci)
-  each support Python 3.9+. Keep the interpreter and native tools required
-  by the specific command.
-- For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
-  under X11, use an interpreter that can import Xlib in isolation. Ubuntu CI
-  uses `python3-xlib`. Check with `/usr/bin/python3 -I -B -c "from Xlib import display"`.
-- The [Android build check](../android/README.md#check-a-revision-on-linux)
-  uses Python 3.10+ on Linux. The optional [USB picture check](../android/README.md#optional-usb-smoke-check)
-  also needs Pillow with LittleCMS support.
+While the remaining benchmark, native research, conformance, desktop,
+site and catalog checks use Python, run their discovery commands from
+the checkout root with Python **3.11 or newer** (`python` on Windows).
+The native map tools use standard-library `tomllib`. For example, use
+`python3 -I -B -m unittest discover -s tools/bench` for the benchmark suite.
+Setup, hooks, CI selection, issue tracking, package checks and the
+[Android checker](../android/README.md#checks) use Rust. Some upstream
+builds still need their own interpreter, including Meson in the Alpine
+[AppImage build](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
 
 Before running `tools/bench` tests, check where Python creates temporary
 directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.

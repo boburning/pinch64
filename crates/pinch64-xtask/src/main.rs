@@ -8,6 +8,7 @@ use std::{env, ffi::OsString, process::Command};
 
 const HELP: &str = "Usage: cargo xtask <command> [arguments...]
 
+  android      Check Android builds or exercise a local USB diagnostic
   ci           Check workflow results and run repository checks
   doctor       Check prerequisites for a chosen workflow
   hooks        Manage the optional per-clone Codex and Git hooks
@@ -24,6 +25,7 @@ fn main() {
     let task = args.next().unwrap_or_else(|| OsString::from("--help"));
     let package = match task.to_str() {
         Some("-h" | "--help" | "help") => return println!("{HELP}"),
+        Some("android") => "pinch64-android-tools",
         Some("ci") => "pinch64-ci",
         Some("setup" | "doctor" | "skills") => "pinch64-repo",
         Some("roms") => "pinch64-fixtures",

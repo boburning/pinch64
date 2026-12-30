@@ -413,8 +413,8 @@ dependency locks and verification metadata that can reach Android. When
 unsure, run both configurations with the same command. The check needs
 neither a phone nor an emulator. PC CI remains independent.
 
-Use a clean, trusted Linux x86-64 checkout with Python 3.10+ and
-`ANDROID_HOME`. Prepare the [build tools](#building) including SDK build
+Use a clean, trusted Linux x86-64 checkout with the pinned Rust toolchain
+and `ANDROID_HOME`. Prepare the [build tools](#building) including SDK build
 tools 36.0.0, the [renderer and both Skia archives](#optional-cartridge-player)
 and the pinned Gradle distribution first. Use an isolated development
 profile with verified Gradle and Cargo inputs already cached. The wrapper
@@ -422,8 +422,8 @@ can fetch its distribution before Gradle processes offline options.
 From the repository root run
 
 ```sh
-python3 -B android/test_check_build.py
-python3 -I android/check_build.py "$(git rev-parse HEAD)"
+cargo test --locked --profile dev -p pinch64-android-tools
+cargo xtask android check "$(git rev-parse HEAD)"
 ```
 
 The second command checks the revision before and after the run. It builds
@@ -432,8 +432,10 @@ caching disabled in fresh temporary directories under `android/app/build`.
 It leaves the normal APK outputs alone. For each debug configuration,
 it runs lint and the JVM suite including the host JNI tests below.
 It checks the recorded test names so filtered reports cannot silently
-lose coverage. Review changes to `REQUIRED_TESTS` in [the checker](check_build.py)
-when adding, renaming or retiring cases.
+lose coverage. Review changes to the
+[case list](../crates/pinch64-android-tools/src/check/cases.txt) and
+[JNI exports](../crates/pinch64-android-tools/src/check/jni.txt) when
+adding, renaming or retiring cases and methods.
 It checks the diagnostic debug and unsigned release APKs and the game
 debug APK for the expected launchers, ARM64 and x86-64 libraries and
 exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
@@ -498,13 +500,13 @@ all agents and worktrees. Use a dedicated, unlocked ARM64 test phone with
 English Android DocumentsUI. Keep it awake, leave the controls neutral and
 avoid interacting with it during the check. Authorize the local Linux SDK
 ADB server and put the exact USB serial alone in the private file
-`~/.config/pinch64/android-serial` (mode 600). Use Python 3.10+ with Pillow
-and LittleCMS support. From a trusted clean checkout with the SDK configured
+`~/.config/pinch64/android-serial` (mode 600). From a trusted clean
+checkout with the SDK configured
 and the build dependencies cached, run
 
 ```sh
-python3 android/test_device_smoke.py
-python3 android/device_smoke.py "$(git rev-parse HEAD)"
+cargo test --locked --profile dev -p pinch64-android-tools smoke::
+cargo xtask android smoke "$(git rev-parse HEAD)"
 ```
 
 For a separate local ADB server add `--port` with its port number. For a
@@ -534,8 +536,9 @@ green and blue in reading order within four sRGB levels per channel
 (allowing display profile rounding). Exit 1 indicates a different ABI or
 picture, guest halt or rejected scanout. Exit 2 means unavailable, including a
 busy lease, timeout, missing loader evidence or incompatible picker.
-The helper checks Pillow and LittleCMS before calling ADB or starting a build.
-Missing imaging support also returns 2. Check the device after an interrupted
+The helper decodes screenshots and converts embedded ICC profiles to sRGB
+with the locked `png` and `moxcms` crates. Unsupported images also return 2.
+Check the device after an interrupted
 transfer or cleanup error before running again. A pending cleanup record lists
 the temporary filename. A confirmed failure survives a cleanup error.
 

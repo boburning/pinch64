@@ -793,7 +793,6 @@ pinned SHA-256 before execution.
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | Python standard library | Python 3.11 or later | Host Python distribution | [Contributor tools and test discovery](DEVELOPMENT.md#python-for-contributors) |
 | Native symbol checks | GNU binutils and GDB on Linux, `dumpbin` and `llvm-readobj` on Windows | Host packages | [Libretro package build and load checks](../tools/package/README.md#libretro-core) |
-| Pillow with LittleCMS | Linux host packages for Python 3.10 or later | Host Python or OS distribution | Optional [Android USB check](../android/README.md#optional-usb-smoke-check) and its offline tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`; NDK `clang++` for Android cross-builds) | Host packages (`build-essential`); the Android NDK below | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
