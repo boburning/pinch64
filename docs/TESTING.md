@@ -4172,12 +4172,14 @@ rest before that. JSON reports also give why the other player left, the
 first request (counted from 1) with its controllers at rest, and the longest
 wait for its entry. A run stops with a `problem` where the two machines no
 longer [match](MULTIPLAYER.md#two-player-rooms). Requests run as fast as both machines allow, so this
-says nothing about play at real time. The invitation file admits its
-reader. Keep it out of logs and delete it afterwards.
+says nothing about play at real time. With `--fast` both players and the
+plain run use the fast engine. A room of both engines is refused. The
+invitation file admits its reader. Keep it out of logs and delete it afterwards.
 
 The authored tests compare both processes over loopback with the plain run
 for several seat splits and delays 1, 2 and 15, each with other states
-scripted on the ports that are not its own, with a guest that leaves early,
+scripted on the ports that are not its own, once on the fast engine, with a
+guest that leaves early,
 and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
 contracts, and datagrams no player sends. A link that is cut twice for
