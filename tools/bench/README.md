@@ -4605,11 +4605,20 @@ function Build-PgoArm([string] $name, [string[]] $profileFlags = @()) {
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $name" }
 }
 
+# Keep tool builds and their execution out of the training profile.
+$env:CARGO_TARGET_DIR = Join-Path $work 'tools'
+$env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
+$env:CARGO_ENCODED_RUSTFLAGS = $null
+cargo xtask roms (Join-Path $work 'roms')
+if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed" }
+
 Build-PgoArm 'stock'
 Build-PgoArm 'instrumented' @("-Cprofile-generate=$raw")
+$env:CARGO_ENCODED_RUSTFLAGS = $null
+$env:CARGO_TARGET_DIR = Join-Path $work 'tools'
+$env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
 $stock = Join-Path $work "stock\$target\release\pinch64.exe"
 $instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
-cargo xtask roms (Join-Path $work 'roms')
 foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
     $env:LLVM_PROFILE_FILE = Join-Path $raw "$name-%m-%p.profraw"
     $rom = Join-Path $work "roms\$name.z64"
