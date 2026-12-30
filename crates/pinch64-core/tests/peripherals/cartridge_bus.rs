@@ -326,6 +326,33 @@ fn narrow_rom_writes_keep_bit_one_in_the_pi_bus_address() {
 }
 
 #[test]
+fn rom_word_merge_stores_drive_the_shifted_register() {
+    // As in nemu64-test's swl_patterns and swr_patterns, the bus carries the
+    // low word of the shifted 64-bit register. LUI and ORI sign-extend it.
+    for (store, cursor, latch) in [
+        (0xa90a_0000, 0x1000_0004, 0x8765_4321), // swl t2, 0(t0)
+        (0xb90a_0003, 0x1000_0004, 0x8765_4321), // swr t2, 3(t0)
+        (0xa90a_0002, 0x1000_0006, 0xffff_8765), // swl t2, 2(t0)
+        (0xb90a_0002, 0x1000_0004, 0x6543_2100), // swr t2, 2(t0)
+    ] {
+        let mut machine = pio_program(&[
+            0x3c08_b000, // t0 = ROM
+            0x3c09_a460, // t1 = PI registers
+            0x3c0a_8765,
+            0x354a_4321, // t2
+            store,
+            0x8d22_0004, // PI_CART_ADDR
+            0x9d03_0000, // LWU, the word from SysAD remains in the latch
+        ]);
+        let report = run(&mut machine, 7);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(cursor), "{store:#x}");
+        assert_eq!(cpu.register(3), Some(latch), "{store:#x}");
+    }
+}
+
+#[test]
 fn rom_pio_cursor_can_supply_the_next_dma_source() {
     let program = [
         0x3c08_b000, // t0 = ROM
@@ -1152,6 +1179,36 @@ fn uncached_narrow_rom_reads_observe_the_two_parallel_bus_halfwords() {
             );
             assert_eq!(machine.observe_cpu().register(3), Some(expected));
         }
+    }
+}
+
+#[test]
+fn uncached_rom_word_merges_take_the_lanes_of_the_original_address() {
+    // nemu64-test 2084333b cart_memory: LWL from the cartridge is like LH
+    // and LB, so its bus address is the original one with bit 0 cleared.
+    // LWR starts at the aligned word. v0 holds $abcd8001 and a0 $fedcba98.
+    let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
+    for (opcode, register, offset, expected) in [
+        (0x22, 4, 0, 0xabcd_8001u32), // LWL
+        (0x22, 4, 1, 0xcd80_0198),
+        (0x22, 2, 2, 0xfedc_8001),
+        (0x22, 2, 3, 0xdccd_8001),
+        (0x26, 4, 0, 0xfedc_baab), // LWR
+        (0x26, 4, 1, 0xfedc_abcd),
+        (0x26, 4, 2, 0xfeab_cd80),
+        (0x26, 4, 3, 0xabcd_8001),
+    ] {
+        let instruction = (opcode << 26) | (8 << 21) | (register << 16) | offset;
+        let mut machine =
+            Machine::load_cartridge_test_program(image(instruction, data), VirtualAddress(ENTRY))
+                .unwrap();
+        let report = run(&mut machine, 9);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(
+            machine.observe_cpu().register(register as u8),
+            Some(expected as i32 as u64),
+            "{opcode:#x} +{offset}"
+        );
     }
 }
 

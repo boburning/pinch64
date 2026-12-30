@@ -367,6 +367,7 @@ impl Port<'_> {
                 });
             }
             2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet, self.time),
+            joybus::GAME_ID => packet[1] |= 0x80,
             command => {
                 if command == joybus::RESET_INFO {
                     *self.origin = [self.input.x, self.input.y];
@@ -2710,6 +2711,20 @@ mod tests {
             assert_eq!(si.eeprom_contents(), Some(expected.as_slice()));
             assert_eq!(si.next_due(), None);
         }
+    }
+
+    #[test]
+    fn a_controller_gives_a_game_id_no_response() {
+        // The request libdragon's pixelfx_send_game_id builds.
+        let request = [
+            11, 1, 0x1d, 0x47, 1, 0x53, 0xc6, 0x53, 0xc6, 0, 0, 0x43, 0x30, 0xaa, 0xfe,
+        ];
+        let mut reply = request;
+        reply[1] = 0x81;
+        let mut si = Si::cartridge(None);
+        let mut ram = issue_reply(&mut si, &request, 0, 6_400, true);
+        complete_reply(&mut si, &mut ram, 6_402, &reply);
+        assert_eq!(si.next_due(), None);
     }
 
     #[test]

@@ -823,25 +823,37 @@ impl Pi {
                 board.sdram_dma_span(self.cart, (word & 0x00ff_ffff) + 1, image_end, limit)
             });
         let drive_window = disk_drive.is_some() && DiskDrive::decodes_span(self.cart, 2);
-        let open_bus_end = Self::open_bus_window_end(
-            self.cart,
-            save.is_some(),
-            disk_drive.is_some(),
-        )
-        .or_else(|| {
-            // A DMA requests halfwords, including the last halfword where a
-            // complete PIO word would extend past the modeled PI aperture.
-            if !(UPPER_PI_START..UPPER_PI_END).contains(&self.cart) {
-                return None;
-            }
-            // An attached SummerCart64 decodes part of this space, where
-            // open-bus transfers would diverge.
-            match sc64.and_then(|board| board.decoded_window_start(self.cart, offset == 0x08)) {
-                Some(start) if self.cart >= start => None,
-                Some(start) => Some(start),
-                None => Some(UPPER_PI_END),
-            }
-        });
+        let open_bus_end =
+            Self::open_bus_window_end(self.cart, save.is_some(), disk_drive.is_some())
+                .or_else(|| {
+                    // A DMA requests halfwords, including the last halfword where a
+                    // complete PIO word would extend past the modeled PI aperture.
+                    if !(UPPER_PI_START..UPPER_PI_END).contains(&self.cart) {
+                        return None;
+                    }
+                    // An attached SummerCart64 decodes part of this space, where
+                    // open-bus transfers would diverge.
+                    match sc64
+                        .and_then(|board| board.decoded_window_start(self.cart, offset == 0x08))
+                    {
+                        Some(start) if self.cart >= start => None,
+                        Some(start) => Some(start),
+                        None => Some(UPPER_PI_END),
+                    }
+                })
+                .or_else(|| {
+                    // No device takes RDRAM data past the image either. A SummerCart64
+                    // could, so its guests' writes there stay unanswered.
+                    (offset == 0x0c || offset == 0x08 && sc64.is_none())
+                        .then(|| {
+                            Self::unpopulated_rom_window_end(
+                                PhysicalAddress(self.cart),
+                                cartridge,
+                                has_is_viewer,
+                            )
+                        })
+                        .flatten()
+                });
         if offset == 0x08
             && save.is_none()
             && open_bus_end.is_none()
@@ -860,17 +872,6 @@ impl Pi {
             0x00 => self.dram = word & 0x00ff_fffe,
             0x04 => self.cart = word & !1,
             0x08 | 0x0c => {
-                let open_bus_end = open_bus_end.or_else(|| {
-                    if offset == 0x0c {
-                        Self::unpopulated_rom_window_end(
-                            PhysicalAddress(self.cart),
-                            cartridge,
-                            has_is_viewer,
-                        )
-                    } else {
-                        None
-                    }
-                });
                 let length = (word & 0x00ff_ffff) + 1;
                 let kind = match (offset, save) {
                     (0x08, _) if drive_window => DmaKind::RdramToDiskDrive,
