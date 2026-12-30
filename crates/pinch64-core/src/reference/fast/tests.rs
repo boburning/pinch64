@@ -360,6 +360,8 @@ struct Bench {
     rsp_runs: bool,
     /// Whether stores through KSEG0 wait in the data cache.
     cached: bool,
+    #[cfg(feature = "compiled-cpu")]
+    compiled: Option<Box<(compiled::Compiled, pinch64_native::cpu::Code)>>,
 }
 
 /// The guest's caches, and what the RSP has not reached.
@@ -388,7 +390,45 @@ impl Bench {
             posts: 0,
             rsp_runs: false,
             cached: true,
+            #[cfg(feature = "compiled-cpu")]
+            compiled: None,
         }
+    }
+
+    /// Compile code at these addresses, and run it from the next burst on
+    /// wherever RDRAM holds it. Does nothing without the feature.
+    fn compile(&mut self, code: &[(u32, &[u32])]) {
+        #[cfg(feature = "compiled-cpu")]
+        {
+            let compiled = self.compiled.get_or_insert_with(|| {
+                compiled::Compiled::new(crate::CpuCompilation::Check, RAM).expect("it is on")
+            });
+            for &(start, words) in code {
+                compiled.0.compile(&mut compiled.1, start, words);
+            }
+        }
+        #[cfg(not(feature = "compiled-cpu"))]
+        let _ = code;
+    }
+
+    /// Take over the compiled code of another.
+    #[cfg_attr(not(feature = "compiled-cpu"), expect(unused_variables))]
+    fn take_compiled(&mut self, other: &mut Self) {
+        #[cfg(feature = "compiled-cpu")]
+        {
+            self.compiled = other.compiled.take();
+        }
+    }
+
+    /// Everything but a burst's own stores may have changed RDRAM. Returns how
+    /// many instructions compiled code has completed.
+    fn load(&mut self) -> u64 {
+        #[cfg(feature = "compiled-cpu")]
+        if let Some((compiled, code)) = self.compiled.as_deref_mut() {
+            compiled.begin(code, &mut [u64::MAX], true);
+            return compiled.stats.instructions;
+        }
+        0
     }
 
     fn caches(&self) -> Caches {
@@ -445,6 +485,12 @@ impl Bench {
             publish: None,
             turn: None,
             rounds: Rounds::new(left),
+            #[cfg(feature = "compiled-cpu")]
+            compiled: burst::Use::new(
+                self.compiled
+                    .as_deref_mut()
+                    .map(|(compiled, code)| (compiled, &*code)),
+            ),
         };
         let end = burst.run();
         let fills = (burst.fills + burst.data_fills).cast_signed();
@@ -492,6 +538,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
 /// and the time it takes with [`check_time`].
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bool {
+    bench.load();
     let mut fast = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
@@ -857,18 +904,30 @@ fn against_the_exact_step(floats: bool, programs: u32, runs: u32) {
         entries.push((at, words.clone()));
         at += 4 * words.len() as u32 + 0x40;
     }
-    let mut bench = Bench::new();
-    let mut finished = 0;
-    for _ in 0..runs {
-        for (at, words) in &entries {
-            let first = start(&mut rng, &ram, *at);
-            finished += u32::from(compare(&mut bench, &mut rng, &first, words));
+    let code: Vec<_> = entries
+        .iter()
+        .map(|(at, words)| (*at, words.as_slice()))
+        .collect();
+    let mut compiled = Bench::new();
+    compiled.compile(&code);
+    let mut ran = Vec::new();
+    for mut bench in [Bench::new(), compiled] {
+        let mut finished = 0;
+        for _ in 0..runs {
+            for &(at, words) in &code {
+                let first = start(&mut rng, &ram, at);
+                finished += u32::from(compare(&mut bench, &mut rng, &first, words));
+            }
         }
+        assert!(
+            finished > programs * runs / 4,
+            "most programs reach their end"
+        );
+        ran.push(bench.load());
     }
-    assert!(
-        finished > programs * runs / 4,
-        "most programs reach their end"
-    );
+    // The interpreter runs the rest, up to the next branch or jump.
+    let least = u64::from(4 * programs * runs);
+    assert!(ran[1] > least || !cfg!(feature = "compiled-cpu"), "{ran:?}");
 }
 
 #[test]
@@ -1661,8 +1720,18 @@ fn check_loop_from(
     let mut last = End::Time;
     let mut first = first.clone();
     write(&mut first.ram, CODE, words);
-    for time in times {
+    let mut kept = bench();
+    kept.compile(&[(CODE, words)]);
+    let times = times.into_iter().flat_map(|time| {
+        let ways = 1 + usize::from(cfg!(feature = "compiled-cpu"));
+        [(time, false), (time, true)].into_iter().take(ways)
+    });
+    for (time, compiles) in times {
         let (mut whole, mut steps) = (bench(), bench());
+        if compiles {
+            whole.take_compiled(&mut kept);
+            whole.load();
+        }
         let (mut fast, mut slow) = (first.clone(), first.clone());
         let (end, count, left) = whole.burst(&mut fast, time);
         last = end;
@@ -1689,6 +1758,9 @@ fn check_loop_from(
         assert!(whole.fetched == steps.fetched && whole.data == steps.data);
         assert!(whole.caches().posted == steps.caches().posted, "{names}");
         assert_eq!(whole.written, steps.written);
+        if compiles {
+            kept.take_compiled(&mut whole);
+        }
     }
     last
 }

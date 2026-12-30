@@ -34,6 +34,10 @@ pub(crate) const WRITTEN_PAGE_BYTES: usize = 4096;
 pub(crate) struct HiddenRdram {
     values: Box<[u8]>,
     written: Vec<u64>,
+    /// The pages written since compiled CPU code last asked, other than by
+    /// bursts, and with what RDP completions wrote.
+    #[cfg(feature = "compiled-cpu")]
+    moved: Vec<u64>,
     /// Every page counts as written: no host has collected the record since
     /// the contents were replaced.
     all_written: bool,
@@ -48,6 +52,8 @@ impl HiddenRdram {
         Self {
             values,
             written: vec![0; pages.div_ceil(64)],
+            #[cfg(feature = "compiled-cpu")]
+            moved: vec![u64::MAX; pages.div_ceil(64)],
             all_written: true,
             identity_view: false,
         }
@@ -77,6 +83,25 @@ impl HiddenRdram {
         for page in range.start / WRITTEN_PAGE_BYTES..=(range.end - 1) / WRITTEN_PAGE_BYTES {
             self.written[page / 64] |= 1 << (page % 64);
         }
+        self.drawn(range);
+    }
+
+    /// An RDP completion wrote RAM `range`, whose effects that host knows.
+    pub(crate) fn drawn(&mut self, range: Range<usize>) {
+        #[cfg(not(feature = "compiled-cpu"))]
+        let _ = range;
+        #[cfg(feature = "compiled-cpu")]
+        if !range.is_empty() {
+            for page in range.start / WRITTEN_PAGE_BYTES..=(range.end - 1) / WRITTEN_PAGE_BYTES {
+                self.moved[page / 64] |= 1 << (page % 64);
+            }
+        }
+    }
+
+    /// The pages written since the caller last cleared these bits.
+    #[cfg(feature = "compiled-cpu")]
+    pub(crate) fn moved(&mut self) -> &mut [u64] {
+        &mut self.moved
     }
 
     /// The RAM ranges written since the previous call, in page units and in

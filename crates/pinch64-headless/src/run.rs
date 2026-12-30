@@ -126,6 +126,8 @@ pub struct RunOptions<'a> {
     pub vi_gamma_dither: bool,
     /// Run the guest on the fast engine.
     pub fast: bool,
+    #[cfg(feature = "compiled-cpu")]
+    pub cpu_compilation: pinch64_core::CpuCompilation,
     /// Whether 3D scenes show more from side to side. No state file names it.
     pub wider_view: bool,
     pub rdp_draws: bool,
@@ -859,6 +861,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         session.set_native_rsp(false);
     }
     session.set_engine(requested_engine);
+    #[cfg(feature = "compiled-cpu")]
+    session.set_cpu_compilation(options.cpu_compilation);
     session.set_wider_view(options.wider_view);
     let mut timing = timing::Timing::new(requested_engine);
     // A movie's presses replace the options, which clap refuses with it.
@@ -1819,6 +1823,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             },
         })
     });
+    #[cfg(feature = "compiled-cpu")]
+    let cpu_compilation = session.machine().cpu_compilation_stats().map(|stats| {
+        serde_json::json!({
+            "functions": stats.functions,
+            "words": stats.words,
+            "code_bytes": stats.code_bytes,
+            "compilation_ns": stats.compilation_ns,
+            "instructions": stats.instructions,
+            "requests": stats.requests,
+            "declined": stats.declined,
+            "cleared": stats.cleared,
+            "failure": stats.failure,
+        })
+    });
     #[cfg(feature = "native-rsp")]
     let rsp_prepare = rsp_prepare.map(|result| match result {
         Err(reason) => serde_json::json!({"status": "rejected", "reason": reason}),
@@ -2122,6 +2140,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
+            }
+            #[cfg(feature = "compiled-cpu")]
+            if let Some(stats) = cpu_compilation {
+                println!("CPU compilation {stats}");
             }
             for change in &pak_changes {
                 println!(
@@ -2486,6 +2508,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 json["rsp_blocks"] = stats;
+            }
+            #[cfg(feature = "compiled-cpu")]
+            if let Some(stats) = cpu_compilation {
+                json["cpu_compilation"] = stats;
             }
             if let Some(card) = &sd_card_report {
                 json["sd_card"] = card.json();

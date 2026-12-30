@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Compiles whole CPU functions. The code works directly on the registers that
+//! a [`Host`] lends it, and calls the host for memory accesses, floating point
+//! and divisions. It leaves a word that needs more to the host's interpreter,
+//! before that word has any effect.
+
+mod emit;
+mod function;
+#[cfg(test)]
+mod tests;
+
+pub use function::{Function, most_float_clocks, reach};
+
+use crate::{Allocation, CompileError, definition_error, host_module};
+use cranelift_codegen::ir::UserFuncName;
+use cranelift_frontend::FunctionBuilderContext;
+use cranelift_module::{Linkage, Module};
+use std::ffi::c_void;
+
+/// Byte offsets of the parts of a [`State`] in its host.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Layout {
+    /// References.
+    pub gpr: usize,
+    pub hi: usize,
+    pub lo: usize,
+    pub fcsr: usize,
+    pub fetched: usize,
+    /// Values.
+    pub pc: usize,
+    pub left: usize,
+    pub stalls: usize,
+    pub code_page: usize,
+    pub cop1: usize,
+}
+
+/// The fields of a host that compiled code uses.
+pub struct State<'r, 'a> {
+    pub gpr: &'r mut &'a mut [u64; 32],
+    pub hi: &'r mut &'a mut u64,
+    pub lo: &'r mut &'a mut u64,
+    pub fcsr: &'r mut &'a mut u32,
+    /// For each line of the instruction cache, the physical line that it
+    /// holds, plus one.
+    pub fetched: &'r mut &'a mut [u32; 512],
+    /// Where to begin, and where the host goes on.
+    pub pc: &'r mut u64,
+    /// Time left. A function takes the time of a block before it runs it, and
+    /// leaves if there is less.
+    pub left: &'r mut i64,
+    /// Time taken beyond one clock for each instruction.
+    pub stalls: &'r mut u64,
+    /// The physical page of a mapped function.
+    pub code_page: &'r mut u32,
+    /// Whether COP1 is usable.
+    pub cop1: &'r mut bool,
+}
+
+/// What runs compiled code. The calls return `false`, before any effect, if
+/// the interpreter has to run the word. Time that a block took in advance is
+/// already gone from `left`, so an access that would take more must refuse.
+pub trait Host<'a>: Sized {
+    /// Where the fields that [`Self::state`] returns are. Code made for one
+    /// layout runs only on hosts that name the same static.
+    const LAYOUT: &'static Layout;
+
+    fn state(&mut self) -> State<'_, 'a>;
+
+    /// The load or store with a primary opcode, at a guest address. `value`:
+    /// what SB, SH, SW and SD store, the word for LWL, LWR, SWL and SWR, and
+    /// for others the number of the register.
+    fn access<const OPCODE: u32>(&mut self, address: u64, value: u64) -> bool;
+
+    /// The instruction at an address completed, and its cache line was absent.
+    /// Returns whether time is left after the fill.
+    fn line(&mut self, pc: u32) -> bool;
+
+    /// A COP1 word other than a branch or an access. Its waits were taken from
+    /// `left` at the most that [`most_float_clocks`] says, but not counted in
+    /// `stalls`.
+    fn float(&mut self, word: u32) -> bool;
+
+    /// DIV, DIVU, DDIV or DDIVU. Its waits are already taken and counted.
+    fn divide(&mut self, word: u32) -> bool;
+
+    /// MFC0 or MTC0 of Status at an address, in the same way.
+    fn status(&mut self, word: u32, pc: u32) -> bool;
+}
+
+/// Panics unless the state lies where the host's layout says. Compiled code
+/// relies on it after every call into the host. With plain fields, the
+/// compiler can tell that it holds, and leaves nothing of this.
+#[inline(always)]
+fn check<'a, H: Host<'a>>(host: &mut H) {
+    let start = std::ptr::from_ref(host).addr();
+    let state = host.state();
+    fn at<T>(field: &mut T, start: usize) -> usize {
+        std::ptr::from_ref(field).addr().wrapping_sub(start)
+    }
+    let found = Layout {
+        gpr: at(state.gpr, start),
+        hi: at(state.hi, start),
+        lo: at(state.lo, start),
+        fcsr: at(state.fcsr, start),
+        fetched: at(state.fetched, start),
+        pc: at(state.pc, start),
+        left: at(state.left, start),
+        stalls: at(state.stalls, start),
+        code_page: at(state.code_page, start),
+        cop1: at(state.cop1, start),
+    };
+    // Every field is then in the host, whose size bounds the offsets.
+    const { assert!(size_of::<H>() < i32::MAX as usize) };
+    assert!(found == *H::LAYOUT && H::LAYOUT.fits(size_of::<H>()));
+}
+
+impl Layout {
+    const fn fits(&self, size: usize) -> bool {
+        let pointer = size_of::<usize>();
+        self.gpr + pointer <= size
+            && self.hi + pointer <= size
+            && self.lo + pointer <= size
+            && self.fcsr + pointer <= size
+            && self.fetched + pointer <= size
+            && self.pc + 8 <= size
+            && self.left + 8 <= size
+            && self.stalls + 8 <= size
+            && self.code_page + 4 <= size
+            && self.cop1 < size
+    }
+}
+
+type Helper = unsafe extern "C" fn(*mut c_void, u64, u64) -> u32;
+
+/// What compiled code calls: accesses by the primary opcode from 0x20, and
+/// then the other calls of a [`Host`].
+type Helpers = [Helper; 36];
+
+/// Places in [`Helpers`].
+mod helper {
+    pub const LINE: usize = 32;
+    pub const FLOAT: usize = 33;
+    pub const DIVIDE: usize = 34;
+    pub const STATUS: usize = 35;
+
+    pub fn access(opcode: u32) -> usize {
+        opcode as usize - 0x20
+    }
+}
+
+/// The host behind the pointer that compiled code passes on.
+///
+/// # Safety
+///
+/// [`Code::run`] must have given this pointer to its host to the compiled code
+/// that makes the call.
+#[inline(always)]
+unsafe fn call<'a, H: Host<'a>>(host: *mut c_void, run: impl FnOnce(&mut H) -> bool) -> u32 {
+    // SAFETY: That code uses nothing of the host until this call returns.
+    let host = unsafe { &mut *host.cast::<H>() };
+    let done = run(host);
+    check(host);
+    done.into()
+}
+
+/// [`Helpers`] for one kind of host. A panic in any of them ends the process.
+struct Calls<H>(std::marker::PhantomData<H>);
+
+impl<'a, H: Host<'a>> Calls<H> {
+    const ALL: Helpers = {
+        let mut all = [Self::refuse as Helper; 36];
+        all[0x00] = Self::access::<0x20>;
+        all[0x01] = Self::access::<0x21>;
+        all[0x02] = Self::access::<0x22>;
+        all[0x03] = Self::access::<0x23>;
+        all[0x04] = Self::access::<0x24>;
+        all[0x05] = Self::access::<0x25>;
+        all[0x06] = Self::access::<0x26>;
+        all[0x07] = Self::access::<0x27>;
+        all[0x08] = Self::access::<0x28>;
+        all[0x09] = Self::access::<0x29>;
+        all[0x0a] = Self::access::<0x2a>;
+        all[0x0b] = Self::access::<0x2b>;
+        all[0x0e] = Self::access::<0x2e>;
+        all[0x11] = Self::access::<0x31>;
+        all[0x15] = Self::access::<0x35>;
+        all[0x17] = Self::access::<0x37>;
+        all[0x19] = Self::access::<0x39>;
+        all[0x1d] = Self::access::<0x3d>;
+        all[0x1f] = Self::access::<0x3f>;
+        all[helper::LINE] = Self::line;
+        all[helper::FLOAT] = Self::float;
+        all[helper::DIVIDE] = Self::divide;
+        all[helper::STATUS] = Self::status;
+        all
+    };
+
+    unsafe extern "C" fn refuse(_: *mut c_void, _: u64, _: u64) -> u32 {
+        0
+    }
+
+    unsafe extern "C" fn access<const OPCODE: u32>(
+        host: *mut c_void,
+        address: u64,
+        value: u64,
+    ) -> u32 {
+        // SAFETY: Only compiled code calls this, with the pointer of its run.
+        unsafe { call(host, |host: &mut H| host.access::<OPCODE>(address, value)) }
+    }
+
+    unsafe extern "C" fn line(host: *mut c_void, pc: u64, _: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.line(pc as u32)) }
+    }
+
+    unsafe extern "C" fn float(host: *mut c_void, word: u64, _: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.float(word as u32)) }
+    }
+
+    unsafe extern "C" fn divide(host: *mut c_void, word: u64, _: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.divide(word as u32)) }
+    }
+
+    unsafe extern "C" fn status(host: *mut c_void, word: u64, pc: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.status(word as u32, pc as u32)) }
+    }
+}
+
+/// `entry(host, helpers)`: run from the PC in the host's state. Returns 1 to go
+/// on at the PC then in it, or 0 if the interpreter has to run the word there,
+/// as it does at once if control may not enter this function at that PC.
+type Entry = unsafe extern "C" fn(*mut c_void, *const Helpers) -> u32;
+
+/// The code of one function.
+pub struct Compiled {
+    pub function: Function,
+    /// Indices of the words where control may enter.
+    pub entries: Vec<usize>,
+    entry: Entry,
+}
+
+/// Functions compiled together. Dropping them frees their machine code.
+pub struct Batch {
+    pub functions: Vec<Compiled>,
+    /// Bytes of machine code.
+    pub bytes: usize,
+    layout: &'static Layout,
+    _allocation: Allocation,
+}
+
+/// Compiled functions that can run.
+pub struct Code {
+    layout: &'static Layout,
+    entries: Vec<Entry>,
+    /// These own the entries.
+    allocations: Vec<Allocation>,
+    bytes: usize,
+}
+
+impl Code {
+    pub fn new(layout: &'static Layout) -> Self {
+        Self {
+            layout,
+            entries: Vec::new(),
+            allocations: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Add functions, which take the next numbers from 0. Returns what else is
+    /// known of them.
+    pub fn add(&mut self, batch: Batch) -> Vec<Compiled> {
+        assert!(std::ptr::eq(self.layout, batch.layout));
+        self.entries
+            .extend(batch.functions.iter().map(|function| function.entry));
+        self.allocations.push(batch._allocation);
+        self.bytes += batch.bytes;
+        batch.functions
+    }
+
+    /// Free all functions.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.allocations.clear();
+        self.bytes = 0;
+    }
+
+    /// Bytes of machine code.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Run a function from the PC of the host's state. Returns whether to go on
+    /// at the PC then in it. If not, the interpreter has to run the word there.
+    #[inline(always)]
+    pub fn run<'a, H: Host<'a>>(&self, function: usize, host: &mut H) -> bool {
+        let entry = self.entries[function];
+        assert!(std::ptr::eq(self.layout, H::LAYOUT));
+        check(host);
+        let helpers = const { &Calls::<H>::ALL };
+        // SAFETY: The code was made for this layout, and `check` has shown that
+        // the state's fields lie there, also after each call into the host. It
+        // reads the references among them again after such a call, and stays
+        // within what they refer to. `self` is borrowed, so the code stays.
+        unsafe { entry(std::ptr::from_mut(host).cast(), helpers) != 0 }
+    }
+}
+
+/// Where control may enter such a function, as indices of its words. Empty if
+/// compiled code can't run any of it.
+pub fn entries(function: &Function) -> Vec<usize> {
+    emit::entries(function)
+}
+
+/// Compile functions into executable memory of their own. No function may be
+/// longer than 2,048 words.
+pub fn compile(functions: Vec<Function>, layout: &'static Layout) -> Result<Batch, CompileError> {
+    let mut allocation = host_module()?;
+    let module = allocation.0.as_mut().expect("new module");
+    let mut context = module.make_context();
+    let mut builder = FunctionBuilderContext::new();
+    let (convention, target) = (module.isa().default_call_conv(), module.target_config());
+    let mut made = Vec::with_capacity(functions.len());
+    let mut bytes = 0;
+    for (index, function) in functions.into_iter().enumerate() {
+        if function.words.is_empty() || function.words.len() > emit::MOST_WORDS {
+            return Err("a function of this length".into());
+        }
+        context.func.name = UserFuncName::user(0, index as u32);
+        emit::build(
+            &function,
+            layout,
+            &mut context.func,
+            &mut builder,
+            convention,
+            target,
+        );
+        let id = module
+            .declare_function(
+                &format!("cpu_{index}"),
+                Linkage::Local,
+                &context.func.signature,
+            )
+            .map_err(definition_error)?;
+        module
+            .define_function(id, &mut context)
+            .map_err(definition_error)?;
+        bytes += context
+            .compiled_code()
+            .expect("defined function")
+            .code_buffer()
+            .len();
+        module.clear_context(&mut context);
+        made.push((function, id));
+    }
+    module
+        .finalize_definitions()
+        .map_err(|error| CompileError::Publication(error.to_string()))?;
+    let functions = made
+        .into_iter()
+        .map(|(function, id)| Compiled {
+            entries: entries(&function),
+            function,
+            // SAFETY: This finalized function has exactly the Entry signature
+            // in the host's ABI. Its allocation stays with it.
+            entry: unsafe {
+                std::mem::transmute::<*const u8, Entry>(module.get_finalized_function(id))
+            },
+        })
+        .collect();
+    Ok(Batch {
+        functions,
+        bytes,
+        layout,
+        _allocation: allocation,
+    })
+}

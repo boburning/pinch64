@@ -82,6 +82,8 @@ pub use machine::{
 pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
+#[cfg(feature = "compiled-cpu")]
+pub use reference::fast::compiled::{CpuCompilation, CpuCompilationStats};
 pub use reference::fast::{Engine, TimingProfile};
 pub use snapshot::{SnapshotBuild, schema as snapshot_schema};
 

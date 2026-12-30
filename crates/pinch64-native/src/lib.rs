@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles guest code for the host with Cranelift. RSP blocks run on a
-//! borrowed register file. No guest value supplies a host pointer.
+//! borrowed register file, and CPU functions on the state that their caller
+//! lays out. No guest value supplies a host pointer.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -9,6 +10,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Module, ModuleError, default_libcall_names};
 
+pub mod cpu;
 pub mod rsp;
 
 /// Only a failed publication rules out further compilation.

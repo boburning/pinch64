@@ -42,6 +42,7 @@ rustix = { workspace = true, features = ["fs"] }
 [features]
 archive-content = ["dep:zip", "dep:flate2", "dep:lzma-rust2"]
 native-rsp = ["pinch64-core/native-rsp"]
+compiled-cpu = ["pinch64-core/compiled-cpu"]
 rdp = ["dep:pinch64-rdp", "pinch64-core/rdp-output-window"]
 # Optional Android player. The renderer keeps its ordinary bank on other hosts.
 android-storage32 = ["rdp", "pinch64-rdp/android-storage32"]

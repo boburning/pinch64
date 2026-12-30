@@ -52,6 +52,9 @@ hybrid = ["dep:pinch64-hybrid", "dep:pinch64-hybrid-machine"]
 # builds need no Cranelift. With it, blocks run by default on x86-64;
 # PINCH64_NATIVE_RSP=0 or =1 overrides that at run time.
 native-rsp = ["pinch64-host/native-rsp"]
+# `cartridge run --compile-cpu`: compile busy CPU functions on the fast engine.
+# For development. No release has it.
+compiled-cpu = ["pinch64-host/compiled-cpu"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]
 # `cartridge room`: play a script with another process over the network.

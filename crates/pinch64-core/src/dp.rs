@@ -1721,6 +1721,9 @@ impl crate::Machine {
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (write, range) in writes.iter().zip(ranges) {
+            if let Some(hidden) = &mut self.hidden_rdram {
+                hidden.drawn(range.clone());
+            }
             self.ram[range].copy_from_slice(write.bytes);
         }
         if !hidden.is_empty() {
