@@ -47,6 +47,12 @@ thread owns the window. Surface replacement cannot invalidate a borrowed
 frame or force a second boot. Suspension clears input and host audio.
 Only resumed, focused play with a surface advances the machine.
 
+Open game and File shortcut require a resumed, focused activity. Losing
+either before Android dispatches the request cancels it, even if the
+activity returns before the queued callback runs. A launched picker can
+pause the activity and still deliver its result once. A shortcut never
+accepts a picker result.
+
 The normalized cartridge digest selects the app-private `.sav` file.
 This shares `SaveHistory` and the stable-write rule with the desktop
 player. The worker checks the mounted bytes against disk before replacing
