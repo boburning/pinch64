@@ -129,6 +129,18 @@ The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
 dispositions. Use normal reviewed updates; skill instructions are not trusted
 merely because they come from an official or popular collection.
 
+[Developer commands](DEVELOPMENT.md#developer-commands) use Cargo's lock
+and workspace versions. The dispatcher uses just the standard library.
+These members stay outside the default build. The [migration
+inventory](audits/2026-12-30-rust-first.md#scope-and-cutovers) records
+their callers and the measured setup alternatives.
+
+| Owner | Direct inputs and purpose |
+| --- | --- |
+| [Repository](../crates/pinch64-repo/Cargo.toml) | TOML and Serde read toolchain, lock and auxiliary pins. SHA-256 checks downloads and generated skill mirrors. Rustup, Cargo, curl and tar perform the installations. |
+| [CI](../crates/pinch64-ci/Cargo.toml) | Clap, Serde JSON and `time` handle command, event and timestamp formats. `glob` matches workflow paths, `dunce` normalizes Windows paths and `signal-hook` manages interruption. Git, GitHub CLI and Cargo remain the system interfaces. |
+| [Android checks](../crates/pinch64-android-tools/Cargo.toml) | `zip` and `roxmltree` read APKs and reports. On Linux, `rustix` supports device coordination, `png` decodes captures and `moxcms` handles color profiles. The Gradle wrapper, SDK and NDK still own compilation and platform inspection. |
+
 The [optional hook helper](../tools/hooks/README.md) is a non-default
 workspace member for Linux and macOS. It uses
 [shlex](https://github.com/comex/rust-shlex) for shell words and launcher

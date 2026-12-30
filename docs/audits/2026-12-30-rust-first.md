@@ -10,6 +10,115 @@ program understanding ahead of tooling work. No changes to default execution,
 release authority, runner capacity or device qualification follow from the
 language of a tool.
 
+## Scope and cutovers
+
+We followed the callers on the [reviewed main tree](https://github.com/boburning/pinch64/tree/3df1b85876044bde03a42cfb742a4f512d9bbd0c)
+after reconciling the earlier checkouts above. It contained 148 first-party
+Python files including tests. The Windows and Linux player and core builds
+share the same export and training recipe. Moving them together keeps the
+rebuild receipts, upload gates and local checks compatible. The first
+cutover leaves the native experiment and benchmark consumers in place
+until their producers and checks can switch together.
+
+Follow each command from [the dispatcher](../../crates/pinch64-xtask/src/main.rs).
+It forwards OS arguments, streams and status to a selected Cargo package.
+Ordinary commands reject invalid inputs or failed checks with a nonzero exit.
+Each tool owns its own subcommands. Cargo's default member list and both
+workspace boundaries are unchanged. The product and the reference
+diagnostic have no dependency on the dispatcher or the maintenance crates.
+
+| Reviewed inputs and actual callers | Owner, observable result and boundary |
+| --- | --- |
+| `tools/ci/select_checks` and the first job in [CI](../../.github/workflows/ci.yml) | Compile the [single source](../../tools/ci/select_checks.rs) from the verified base of the PR merge, in runner scratch with the existing compiler. A push uses the checked main SHA. No project Cargo build decides PR omissions. Missing source, compiler, parent evidence or malformed output runs the full applicable checks. Only an eligible main push can read the parent's exact `Required` job. |
+| `tools/ci/{pr_workflows,preview_ci,ci_metrics,wait_for_ci,verify_cleanup}`, Linux and Windows checks, local delivery | [pinch64-ci](../../crates/pinch64-ci/src) shares workflow association, GitHub reads and libtest evidence. `ci wait` is a read-only watch from an accepted checkout. `ci metrics` reports observed attempts. `ci cleanup` reads and verifies private receipts and never deletes anything. `ci verify` invokes Cargo with the required features, filters, actual test names, negative controls and renderer modes. Actions still owns scheduling, job results and authorization. |
+| `tools/hooks`, Git and local Codex, `tools/skills/maintain` | `hooks install` takes a reviewed binary into versioned per-clone storage. The [installed adapters](../../tools/hooks/README.md) do not compile in or import from the current checkout. Advice does not block Git. Explicit verification preserves the child status. Preserve prior installed snapshots only for migration and rollback. Linux tested, client qualification and macOS remain separate, Windows activation disabled. `skills` checks the canonical sources, provenance and mirrors. Only `--write` refreshes generated discovery files. |
+| `tools/ci/project_*`, [local workflow](../WORK_SELECTION.md) and [hosted Project status](../../.github/workflows/project-status.yml) | [pinch64-project](../../crates/pinch64-project/src) reads issue, dependency, comment, CI and Project state. Only explicit operations post, edit, label, close, repair or publish the one-file snapshot. A partial observation cannot authorize a write. Preserve the v1 comment hashes, event identities, uncertain-operation receipts and guarded retries. Compile before entering the credentialed step. |
+| `tools/ci/{advisories,local_patches}`, Required, scheduled monitoring and preview gates | [pinch64-package](../../crates/pinch64-package/src/advisories.rs) uses cargo-deny on both locks and checks the same local sources as the packaging inventory. A finding or failed read blocks qualification. Only the main monitor reconciles the alert issue. |
+| `tools/package`, [candidate builds](../../tools/package/README.md#candidate-and-release-scope), release and manual verification | `package` owns native Linux and MSVC archives, PGO, symbols, notices, source, driver kits, player and core probes and preview planning. Build from an exact export. Verify the offline vendor rebuild when requested. CMake independently extracts each generated player. The [publisher](../../.github/workflows/release.yml) rechecks selected source, complete inventory, tag and current attempt. The Rust planner and a plain [contract marker](../../tools/package/release-contract) replace inspection of a Python implementation. No release was requested by this migration. |
+| CPU/RSP benchmarks, research controls, PGO, [host archive fixtures](../../crates/pinch64-host/src/content/fixtures/README.md) | `roms` emits original public cartridges from [pinch64-fixtures](../../crates/pinch64-fixtures/src). `--seven-zip` stages the eight reader cases for independent 7-Zip. Use an empty directory to avoid modifying an old archive. Retire legacy `tools/bench/roms.py` with the final Python research consumer. |
+| `android/check_build`, `device_smoke` and [local Android checks](../../android/README.md#checks) | `android check SHA` builds fresh offline variants on x86-64 Linux, checks names, reports, launchers, APK and ELF layout and prints JSON. SDK/NDK tools inspect alignment, exports and ABIs. `android smoke SHA` keeps the Linux lease and authorized USB serial local, records pending cleanup before staging, verifies APK identity and inspects loader and image evidence. Exit 0 passes, 1 reports contradiction, 2 means unavailable. No device is needed for the public tests. |
+
+### Remaining first-party callers at the first cutover
+
+| Area | Contract and disposition |
+| --- | --- |
+| `tools/bench/{derived_image,code_origin,map_*,explore}`, `research/pinch64-hybrid/tools`, `pinch64-headless/tests/cartridge_run/retire.rs` | Migrate cartridge preparation, code origins, sharing, key validation, ELF/native build plans and fallback evidence together. Public controls exercise the same CLI as the local investigator. Preserve refusal on mismatched machines, origins, options and evidence, cross-checks against the reference, and private paths. |
+| `tools/bench/{bench,cold_return,paired_ratio,sweep,wsl_clock,survey,private_library,m64,sm64_m64,poll_replay,route_*}` and `cartridge_run/route.rs` | Migrate shared ingestion and analysis with the rotation, resume and comparison drivers. They consume ordered JSON, recordings, saves and bounded child output. Preserve clocks, workload identity, mismatch exits, exact replay and privacy. Linux/WSL and Windows need different host adapters. |
+| `tools/bench/player.py` and `windows-{lease,interval}.ps1`, [manual runs](../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host) | Move report comparison and Windows coordination together. Keep global cross-process ownership and abandoned-owner handling, process-bound UI Automation and distinct QPC wall and process CPU readings. |
+| `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | Consolidate edition joins, DAT, hardware and source checks, then move deterministic HTML and JSON generation. Preserve the full revision, release inventory, public fields, failure on invalid records, and independent search tests. |
+| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
+| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
+| `tools/graphics/validate_shader_bank` and `crates/pinch64-rdp/native` | Move generated-bank checks and separable capability decisions. Preserve an ABI adapter for actual Vulkan/Granite objects, native callbacks, memory lifetime, fences and independent C++ probes. |
+| Android `DocumentChoice.kt` and `FileShortcut.kt` | Review pending request and persistence state against the Rust session. Activity lifecycle, grants, URI I/O and framework callbacks need an Android owner. Reject stale completions and keep write/grant ordering verifiable on the JVM. |
+
+### Boundaries retained independently of the cutover
+
+- [Cargo scratch](../../tools/ci/cargo-scratch.sh) sets the calling shell's
+  environment **before** Cargo. The [Ubuntu adapter](../../.github/actions/native-setup/ubuntu.sh)
+  installs APT inputs before builds. [MSVC activation](../../tools/package/msvc.cmd)
+  calls Microsoft's batch environment in the caller. Keep these until their
+  upstream invocations can consume the settings directly. YAML also retains
+  runner setup, event filters, guarded GitHub CLI steps and file handoff.
+  Move any further reusable artifact or verification policy into the owners above.
+- [Alpine's runtime recipe](../../tools/package/appimage/build-runtime.sh)
+  runs Make, Meson and Ninja in a minimal root without Rust. The outer Rust tool
+  verifies pinned inputs, builds twice and compares the output. Meson requires
+  Python. `skia-bindings` 0.157.0 also locates Python in its source-build
+  path (`build_support/skia/config.rs`). The supported Android flow uses
+  `no-compile` and checked archives. Recheck build scripts, SDK and upstream
+  generators on upgrades. A Python-free host is not a supported inference.
+- Keep the Gradle wrapper, Kotlin build DSL, Android resources and Slint UI
+  in the frameworks that own them. `site/app.js` and `site/catalog.js` execute
+  in the browser. Node runs the actual search consumer. Moving that test to
+  another implementation would remove evidence. Revisit these boundaries if
+  behavior is duplicated across native and framework consumers.
+- Guest C and assembly under `conformance` and `crates/pinch64-headless/tests/fixtures`
+  encode hardware probes or independent libdragon workloads. Keep the
+  `research/pinch64-hybrid/csrc` interpreters, native ABI and generated C backend
+  independent from the Rust implementation being checked. Revisit only with
+  replacement reference evidence or a backend change under the native decisions.
+- The renderer export is a pinned submodule. Volk, the local `rfd` repair,
+  SDL and renderer patches, generated shader banks, libretro bindings,
+  checked binary inputs and generated skill mirrors have distinct upstream
+  sources or generators. Follow [provenance and refresh procedures](../DEPENDENCIES.md)
+  and keep manual patches separate. Prefer dropping patches on upstream fixes.
+
+### Checks and measurements
+
+- All 66 generated cartridge images matched the legacy writer byte for byte.
+  For the eight host archives, 7-Zip 25.01 found identical paths, methods,
+  block assignments and extracted contents. File times and password salts vary.
+  A Linux diagnostic APK comparison on the same debug and unsigned release files
+  matched both hashes, library hashes, launchers, 37 JVM passes, four JNI passes
+  and seven lint warnings. Device tests used synthetic ADB, UI and image inputs.
+- On the Linux host below, the new and previous checks agreed on all 155 named
+  hybrid expectations. The three executed suites passed 11, 184 and 17 cases
+  and rejected a deliberate SRL/SRA mismatch. The waiter agreed on completed
+  main push `b58645b6`. The metrics comparison used 13 reads per implementation
+  over December 25 02:30–02:35 UTC, matching apart from observation time.
+- A Linux core package rebuilt offline from its 168,812,674-byte source
+  archive with identical core and symbols ZIPs at the package milestone.
+  Mesa llvmpipe, SRAM and GDB probes passed. Two isolated Alpine builds
+  matched the published preview 23 runtime prefix. Two repacks of that
+  player matched each other. Xvfb needed explicit focus on the launched
+  window to pass the moved-save check. FUSE mounting was unavailable in this
+  cloud. These observations do not qualify a release.
+- Installed hook p95 in ms, nearest rank over 20 fresh launches, Linux
+  Git 2.56.1, earlier Python 3.12.14 at `b9ee4dff` and Rust debug builds
+  with symbols off. No compilation during event processing.
+
+  | Event | Previous | Rust |
+  | --- | ---: | ---: |
+  | SessionStart | 209.38 | 78.71 |
+  | PreToolUse on Git status | 34.34 | 15.66 |
+  | PreCompact | 94.56 | 69.96 |
+  | Stop after a patch | 171.22 | 95.05 |
+  | Git pre-commit | 447.48 | 193.04 |
+  | Git pre-push | 505.63 | 105.59 |
+
+  Installation excluding compilation took 95.85 and 950.05 ms respectively.
+  The measurements describe this shared Linux host. Timing was not a merge gate.
+
 ## Provisioning decision
 
 Keep rustup, Cargo, the Gradle wrapper and host packages. Put only the few
@@ -62,17 +171,14 @@ copy of `rust-toolchain.toml`. No second Rust version was declared.
   ShellCheck, local patch audit and bans/licenses/sources on the workspace
   twice. Direct runs took 4.84 and 4.80 s. One thin `mise exec` per run took
   4.54 and 4.67 s. All passed. These samples do not establish a speedup.
-- The first `cargo xtask setup ci` with an empty target directory, two
-  build jobs, no debug symbols and cached crates cost 47.51 s including
-  downloads. Reinstallation cost 2.78 s and an offline `doctor ci` took
-  1.66 s under load. That build directory was 88 MiB. In a second fresh
-  directory the initial CI, package, fixture, repository and dispatcher
-  tests (`cargo test --locked --profile dev`) took 89.75 s. With those
-  dependencies built, setup took 5.00 s and doctor 1.14 s. These are
-  pre-integration measurements of the tool set at `8f86b082` plus the
-  setup implementation. They exclude hosted queue time. Local users can
-  reuse the installed binaries directly. No installer runs per commit,
-  hook event or ordinary build.
+- At `767641e4`, `cargo xtask setup ci` with an empty target directory,
+  two build jobs, no debug symbols and cached crates took 75.56 s including
+  downloads. Reinstallation took 3.25 s and an offline `doctor ci` took
+  2.23 s under load. The build directory was 103 MiB. An earlier prototype
+  with the same limits took 47.51, 2.78 and 1.66 s respectively. The
+  downloads and installed files matched in both trials. These timings
+  exclude hosted queue time. Local users can reuse installed binaries
+  directly. No installer runs per commit, hook event or ordinary build.
 
 ### Alternatives and limits
 
