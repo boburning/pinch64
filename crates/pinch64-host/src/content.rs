@@ -30,11 +30,30 @@ const ARCHIVE_LIMIT: u64 = 2 * ROM_LIMIT + 8 * 1024 * 1024;
 const EXPANSION_LIMIT: u64 = 2 * ROM_LIMIT;
 const ENTRY_LIMIT: usize = 4096;
 const CHUNK: usize = 64 * 1024;
-// A time budget for preparing one archive, checked between chunks like
-// cancellation. #593 added it beside the size limits above and recorded no
-// reason for 15 seconds itself (#2552). That PR measured 0.9 s to open a
-// zero-padded 252 MiB ZIP. The player guide says a large 7z takes a few
-// seconds and that several large games in one archive can reach the limit.
+// A time budget for one preparation: a raw file or an archive, both looks of
+// `open_to_play` together, one `select`, one patch. It is checked between
+// chunks like cancellation, so it does not interrupt a read that the system
+// leaves unanswered.
+//
+// The limits above already bound the bytes read and decoded, so the work
+// ends on any storage that keeps answering. The budget stays for the opens
+// that nobody can stop. This is the reason found in the code on December 30,
+// 2026; none was recorded when the budget was added. The player reads the Game Boy cartridge of a Transfer Pak
+// with a flag that nothing sets and names this deadline as its bound. A
+// confirmed recovery opens the game again and its player cannot cancel. The
+// cartridge diagnostic passes a flag that nothing sets. In the library
+// check, which stops when its panel closes, a game starts or a new check
+// begins, the budget keeps one slow file from holding up the others. The opening screen has Cancel but shows
+// no progress, so without the budget a slow open looks like a hang.
+//
+// The cost is that a real game on slow storage is refused: 64 MiB in 15
+// seconds is about 4 MiB/s. Remove the budget, or make it report slow
+// progress, once every caller passes a flag that its player can set and the
+// opening screen shows progress (#2561).
+//
+// #593 chose 15 seconds and did not measure it (#2552). It measured 0.9 s to
+// open a zero-padded 252 MiB ZIP. The player guide says a large 7z takes a
+// few seconds and that several large games in one archive can reach the limit.
 const PREPARE_TIME: Duration = Duration::from_secs(15);
 
 pub enum Content {

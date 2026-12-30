@@ -25,6 +25,8 @@ pub(super) struct Watch<'a> {
     directory: &'a Path,
     expected: BTreeSet<String>,
     target: String,
+    /// The PR was a draft at the first read, before any waiting.
+    pub draft: bool,
     first: bool,
     last_pr: Duration,
     seen: History,
@@ -67,8 +69,10 @@ impl<'a> Watch<'a> {
         let mut budget = Duration::from_secs(2700);
         let mut expected = BTreeSet::new();
         let mut target = commits[0].clone();
+        let mut draft = false;
         if let Some(number) = number {
             let pr = check_pr(api, number, &target)?;
+            draft = pr["draft"] == true;
             let count = pr["changed_files"]
                 .as_u64()
                 .context("Missing PR file count")?;
@@ -97,6 +101,7 @@ impl<'a> Watch<'a> {
                 directory,
                 expected,
                 target,
+                draft,
                 first: true,
                 last_pr: Duration::ZERO,
                 seen: History::default(),

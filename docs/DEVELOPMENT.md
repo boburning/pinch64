@@ -1149,6 +1149,10 @@ gh api -X PUT "repos/boburning/pinch64/pulls/$number/merge" --input "$message"
 
 The optional file is a proposed request, not merge permission. It is written
 only after the wait succeeds, refuses overwrite and retains the body verbatim.
+A draft PR cannot give a merge message. With `--merge-message` the waiter
+checks this at the start and stops at once. Mark the PR ready for review, or
+wait without the option. The waiter checks again at the end, because a PR can
+return to draft during the wait.
 On failure or interruption, reconcile the candidate and any existing output.
 Recovery prints a JSON argument list that preserves the export option without
 assuming a shell's path quoting. Use a fresh path if an unconfirmed file exists.

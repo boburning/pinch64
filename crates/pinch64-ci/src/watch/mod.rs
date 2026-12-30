@@ -249,6 +249,12 @@ impl Wait {
         }
         let (mut watch, budget) =
             state::Watch::start(api, self.pr, &self.commits, Path::new(".github/workflows"))?;
+        // Cloud sessions open PRs as drafts. Say so now and not after the whole
+        // run. The export checks again, because a PR can return to draft.
+        ensure!(
+            self.merge_message.is_none() || !watch.draft,
+            "The PR is a draft, and a draft cannot give a merge message. Mark it ready for review, or wait without --merge-message."
+        );
         let end = match api.deadline {
             Some(end) => end,
             None => start

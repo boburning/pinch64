@@ -89,7 +89,9 @@ With or without `--write`, the command also checks that every local link
 and heading reference resolves in the root documents, `docs/*.md` and each
 `tools/*/README.md` and `crates/*/README.md`. It reads inline links outside
 fenced code, so put an example of a link in a fence. The error names the
-link that failed. It does not check external addresses, other Markdown
+link that failed. A link is read from the folder of its file, one segment
+at a time. It cannot start with `/` or climb above the checkout root, even
+to come back in. It does not check external addresses, other Markdown
 files or the dated records under `docs/audits`, which describe an earlier
 revision. Review covers those.
 
