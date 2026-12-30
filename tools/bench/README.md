@@ -2063,6 +2063,38 @@ plan with the original inputs, verify the identities and counts against
 the trusted run, and check the bytes and relocations. A fallback record
 cannot stand in for a whole-route retirement record or establish coverage.
 
+### Learn a cartridge with one command
+
+`learn` does the steps of the sections around this one: an interpreted
+start for the first map, a native session that records what fell back and
+its memory, a rebuild, and the session again with the new map. Build both
+binaries from one checkout first.
+
+```sh
+umask 077
+cargo build --locked --release -p pinch64-headless --features rdp --bin pinch64
+cargo build --locked --release -p pinch64-headless --features hybrid --bin pinch64-hybrid
+cargo xtask program learn --interpreter target/release/pinch64 \
+  --binary target/release/pinch64-hybrid --work "$private/learned" \
+  --fields 3600 --input "$private/play.txt" "$rom" > "$private/learned.json"
+```
+
+- Choose a session that reaches play. The start is its first third, or
+  `--seed-fields N`. Give `--save` and `--expansion-pak` once: they apply
+  to every run. Add `--no-render` for an interpreter without drawing and
+  a program that never draws.
+- `--rounds` repeats the recorded session and the rebuild up to three
+  times. Each round joins another memory file to the image.
+- Every native report must equal the interpreted run of the session. Exit
+  0 means that all did, 1 that one differed and learning stopped there,
+  and 2 that a step failed. `runs` has the [CPU share](#run-and-replay-a-cartridge-from-the-research-cli)
+  of each native run, and `compiled_percent` is that of the last. It is
+  coverage of this session, no measure of speed or of other scenes.
+- The work directory is private. `map.N`, `plan.N` and, from round 1,
+  `image.N` have the largest N in the result. `NAME.N.err` holds a run's
+  messages. After an interruption repeat the command with `--resume`:
+  finished runs are kept, and other inputs, options or binaries are refused.
+
 ### Rebuild a map from fallback
 
 Keep the original image, retire records, sweep options and the

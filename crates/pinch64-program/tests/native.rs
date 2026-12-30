@@ -12,6 +12,8 @@ mod build;
 mod cartridge;
 #[path = "native/fallback.rs"]
 mod fallback;
+#[path = "native/learn.rs"]
+mod learn;
 #[path = "support/plan.rs"]
 mod plan;
 #[path = "native/rebuild.rs"]
