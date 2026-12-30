@@ -235,3 +235,57 @@ fn expiration_keeps_cancellation_while_any_live_record_depends_on_it() {
     repo.manage(&["purge"]);
     assert!(!marker.exists());
 }
+
+#[test]
+fn resume_preexisting_linked_session_and_cancel_across_a_python_upgrade() {
+    let repo = Clone::installed();
+    let linked = repo.linked();
+    repo.put(&linked, "one", &json!({"next":"verify linked input"}));
+    repo.fire_at(&linked, "Interrupt", json!({}));
+    let sessions = repo.state().join("sessions");
+    let path = repo.record();
+    let marker = single(&sessions, ".cancel");
+    let expected = fs::read(&marker).unwrap();
+    // pathlib created this intermediate under the clone's private home
+    // with the process umask (typically 022), unlike the leaf.
+    permissions(&sessions, 0o755);
+    let reply = repo
+        .fire_at(&linked, "SessionStart", json!({"source":"resume"}))
+        .to_string();
+    assert!(reply.contains("verify linked input"), "{reply}");
+    assert_eq!(repo.show(&linked, "one")["cancelled"], "Interrupt");
+    assert_eq!(fs::read(marker).unwrap(), expected);
+    for dir in [&sessions, path.parent().unwrap()] {
+        assert_eq!(
+            fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert!(
+        !repo
+            .checkpoint()
+            .to_string()
+            .contains("verify linked input")
+    );
+}
+
+#[test]
+fn never_adjust_a_redirected_sessions_directory_or_unprotected_leaf() {
+    let repo = Clone::installed();
+    let outside = repo.home.join("foreign");
+    fs::create_dir(&outside).unwrap();
+    permissions(&outside, 0o755);
+    let sessions = repo.state().join("sessions");
+    symlink(&outside, &sessions).unwrap();
+    failed(repo.launcher().args(["checkpoint", "--show"]));
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    fs::remove_file(sessions).unwrap();
+    repo.put(&repo.root, "one", &json!({"next":"old note"}));
+    let path = repo.record();
+    permissions(path.parent().unwrap(), 0o755);
+    failed(repo.launcher().args(["checkpoint", "--show"]));
+}

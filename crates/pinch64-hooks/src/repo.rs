@@ -269,7 +269,25 @@ impl Repo {
 
     pub fn sessions(&self) -> Result<PathBuf> {
         let sessions = self.home.join("sessions");
-        private(&sessions)?;
+        // The old installer used pathlib.mkdir(parents=True, mode=0o700)
+        // on the leaf. The intermediate inherited the process umask. We
+        // already hold the lock in the checked, owner-only clone home.
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&sessions)?;
+        let parent = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32)
+            .open(&sessions)?;
+        let meta = parent.metadata()?;
+        ensure!(
+            meta.uid() == getuid().as_raw() && meta.mode() & 0o700 == 0o700,
+            "Unexpected sessions owner or permissions"
+        );
+        if meta.mode() & 0o077 != 0 {
+            parent.set_permissions(Permissions::from_mode(0o700))?;
+        }
         let checkout = sessions.join(digest(self.root.as_os_str().as_bytes()));
         private(&checkout)?;
         Ok(checkout)
