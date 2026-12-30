@@ -162,9 +162,9 @@ def membership(pc, word, active, sections, image):
             if result != "mapped_unbuilt":
                 result = "unresolved"
         elif share["agreement"](stored, word, kind) in (share["EXACT"], share["MASKED"]):
-            # The compiler skips the entire function if any of it is in KSEG1
-            # or if it crosses into or out of KSEG0.
-            if (end <= 0x8000_0000 or 0x8000_0000 <= first and end <= 0xA000_0000
+            # The compiler skips the entire function if any of it is in KSEG1,
+            # if it crosses into or out of KSEG0, or if it ends KUSEG.
+            if (end < 0x8000_0000 or 0x8000_0000 <= first and end <= 0xA000_0000
                     or 0xC000_0000 <= first):
                 return "mapped_built"
             result = "mapped_unbuilt"

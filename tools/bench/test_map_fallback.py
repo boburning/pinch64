@@ -184,7 +184,7 @@ class Read(unittest.TestCase):
         for pc, size, want in [(0x9FFF_FFFC, 4, "mapped_built"), (0x9FFF_FFFC, 8, "mapped_unbuilt"),
                                (0xA000_0000, 4, "mapped_unbuilt"), (0xBFFF_FFFC, 8, "mapped_unbuilt"),
                                (0xC000_0000, 4, "mapped_built"), (0x1000, 4, "mapped_built"),
-                               (0x7FFF_FFFC, 4, "mapped_built"), (0x7FFF_FFFC, 8, "mapped_unbuilt")]:
+                               (0x7FFF_FFF8, 4, "mapped_built"), (0x7FFF_FFFC, 4, "mapped_unbuilt")]:
             first["delta"] = -pc
             self.assertEqual(tool["membership"](pc, hi, [(pc, pc + size, 0, 0)], [first], image),
                              want)

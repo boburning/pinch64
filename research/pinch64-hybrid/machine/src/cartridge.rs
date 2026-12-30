@@ -44,7 +44,9 @@ fn inside_function(m: &Machine) -> bool {
     };
     let translate = |address: u32| {
         let address = VirtualAddress(address as i32 as u64);
-        match m.cop0.as_ref()?.tlb.translate(address, crate::Access::Load) {
+        // With ERL set, KUSEG does not go through the TLB.
+        let cop0 = m.cop0.as_ref().filter(|cop0| !cop0.error_level())?;
+        match cop0.tlb.translate(address, crate::Access::Load) {
             Translation::Mapped(mapping) => Some(mapping.physical.0),
             _ => None,
         }

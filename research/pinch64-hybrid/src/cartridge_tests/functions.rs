@@ -42,6 +42,51 @@ pub(super) fn share(c: &CartridgeCpu, paths: [u64; 4]) {
     assert_eq!(c.position().retired, paths.iter().sum::<u64>());
 }
 
+// The guest maps one virtual page to three physical pages in turn and calls
+// the function there each time. The second page adds five instead of three.
+#[test]
+fn a_mapped_function_follows_tlb_writes_and_counts_its_reference_step() {
+    // ADDIU s0, s0, add. LW t3, SP_STATUS. JR ra.
+    let function = |add: u32| [0x2610_0000 | add, 0x8f0b_0010, 0x03e0_0008, 0];
+    let mut words = vec![
+        0x4080_6000, // MTC0 zero, Status
+        0x3c18_a404, // t8 = SP registers
+        0x2410_0000, // s0 = 0
+        0x4080_0000, // MTC0 zero, Index
+        0x4080_2800, // MTC0 zero, PageMask
+        0x3c04_0020, // a0 = 0x00200000
+        0x3488_0001,
+        0x4088_5000, // MTC0 t0, EntryHi with ASID 1
+        0x4080_1800, // MTC0 zero, EntryLo1
+    ];
+    for frame in [0x11, 0x12, 0x13] {
+        words.extend([
+            0x2408_0012 | frame << 6, // uncached and valid
+            0x4088_1000,              // MTC0 t0, EntryLo0
+            0x4200_0002,              // TLBWI
+            0x0080_f809,              // JALR ra, a0
+            0,
+        ]);
+    }
+    words.push(STOP);
+    for (page, add) in [(1, 3), (2, 5), (3, 3)] {
+        words.resize(page * 0x400, 0);
+        words.extend(function(add));
+    }
+    let mut control = payload(&words);
+    assert_eq!(control.run(budget(100)), stopped(36));
+    assert_eq!(control.observe_cpu().register(16), Some(11));
+    // Eleven COP0 words and three status reads.
+    share(&control, [0, 22, 0, 14]);
+
+    let mut c = payload(&words);
+    c.set_cpu_functions(Some(prepare(0x0020_0000, &function(3))));
+    assert_eq!(c.run(budget(100)), stopped(36));
+    assert_eq!(c.state_digest(), control.state_digest());
+    assert_eq!(c.stats(), control.stats());
+    share(&c, [6, 16, 2, 12]);
+}
+
 // Draft B's calling guest (35781b48), with a final stop. The caller and
 // callee alternate at both their call and their return. A status read in
 // the middle of the callee must run on the reference machine every time.

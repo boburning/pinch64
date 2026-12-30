@@ -175,3 +175,42 @@ fn every_entry_follows_the_live_translation() {
         }
     });
 }
+
+#[test]
+fn the_ends_of_the_mapped_segments_keep_the_full_next_pc() {
+    // The words after both ends are ready to run by mistake. 0x80000000 is
+    // no valid PC in the low half of the address space, and the top wraps
+    // to an unmapped page.
+    for (start, words, end, compiled) in [
+        (0x7fff_fff8, [0x2402_0001, 0x2403_0002], 0x8000_0000, 0),
+        (START | 0x7fff_fff8, [0x2402_0001, 0x2403_0002], 0, 2),
+        (START | 0x7fff_fff8, [0x1040_0002, 0x2403_0002], 4, 2), // BEQ
+    ] {
+        let plan = format!("{:08x} {:08x},{:08x}", start as u32, words[0], words[1]);
+        // Only a plan with something to compile is accepted.
+        let mut cpu = prepared(&format!("80010000 00000000\n{plan}"));
+        let edge = |va: u32| match va >> 12 {
+            0x7ffff | 0xfffff => page(0x5000),
+            _ => direct(va),
+        };
+        let (mut one, mut two) = (edge, edge);
+        machine(&mut one, &|_, _| true, |base, reference| {
+            machine(&mut two, &|_, _| true, |_, b| {
+                fn initialize(guest: &mut Burst<'_>, words: &[u32], pc: u64) {
+                    install(guest, 0x5ff8, words);
+                    install(guest, 0, &[0x2404_0003, 13]);
+                    guest.pc = pc;
+                    guest.budget = 256;
+                }
+                initialize(reference, &words, start);
+                initialize(b, &words, start);
+                let mut mixed = cpu.run(b);
+                let native = std::mem::take(&mut mixed.native);
+                assert_eq!(mixed, base.run(reference));
+                assert_eq!((b.pc, b.slot, b.gpr[4]), (end, None, 0));
+                assert_eq!(b.gpr, reference.gpr);
+                assert_eq!((mixed.retired, native.retired), (2, compiled));
+            });
+        });
+    }
+}

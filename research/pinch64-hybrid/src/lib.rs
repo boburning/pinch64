@@ -16,6 +16,8 @@ mod region;
 pub mod rsp;
 pub mod timing;
 
+use region::PAGE;
+
 /// Host CPU time for the command-line trial. Never a guest clock or an
 /// input to execution. A missing reading leaves timing out of the result.
 pub fn thread_cpu_time() -> Option<std::time::Duration> {
@@ -26,7 +28,6 @@ pub fn thread_cpu_time() -> Option<std::time::Duration> {
         .ok()
 }
 
-const PAGE: usize = 4096;
 const NO_READ: u32 = 1;
 const NO_WRITE: u32 = 2;
 const REFUSE: u32 = NO_READ | NO_WRITE;

@@ -1114,7 +1114,8 @@ functions and the relocation fields above. It compiles functions wholly
 inside KSEG0 (`80000000` through `9fffffff`) and functions wholly at
 addresses that go through the TLB (below `80000000`, or from `c0000000`).
 The JSON `functions` and `words` totals count both, and `mapped_functions`
-the second kind. `left_out` counts the rest, which touch KSEG1. A mapped
+the second kind. `left_out` counts the rest: functions in KSEG1, across a
+boundary of KSEG0 or KSEG1, or up to the last word below `80000000`. A mapped
 function becomes one entry for each 4 KiB page, because neighboring pages
 can lie apart in RAM. Each entry checks the live translation and the bytes
 there. A malformed line or a plan with nothing to compile fails before

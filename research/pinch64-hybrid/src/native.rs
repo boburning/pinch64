@@ -14,9 +14,8 @@
 //! machine whenever it leaves, and a call or return leaves it. See
 //! `csrc/native.h` for its two forms of each word.
 
-use crate::PAGE;
 use crate::region::{
-    self, CACHE, Kind, LINE, MAX_BLOCK, accesses, branch_target, jump_target, kind, most,
+    self, CACHE, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind, most,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -100,10 +99,12 @@ impl Function {
     }
 
     /// Wholly within addresses that go through the TLB: KUSEG, or KSSEG
-    /// and KSEG3 above the direct segments.
+    /// and KSEG3 above the direct segments. A function that ends KUSEG is
+    /// left out: the next PC is no sign-extended address, so it must fault,
+    /// and generated code only keeps the low half of a sequential PC.
     pub(crate) fn mapped(&self) -> bool {
         let end = u64::from(self.start) + 4 * self.len() as u64;
-        end <= 0x8000_0000 || self.start >= 0xc000_0000
+        end < 0x8000_0000 || self.start >= 0xc000_0000
     }
 
     pub(crate) fn contains(&self, pc: u32) -> bool {
@@ -188,7 +189,7 @@ impl Function {
     }
 
     fn pc(&self, at: usize) -> u32 {
-        self.start + 4 * at as u32
+        self.start.wrapping_add(4 * at as u32)
     }
 
     /// The word at this index if its operation is known.
@@ -432,7 +433,7 @@ impl Function {
         .unwrap();
         // A 32-bit plan address is only a hint for an internal edge. The
         // shared transfer has already set the full 64-bit PC for every exit.
-        let after = (kind(word.bits) == Kind::Branch).then_some(pc + 8);
+        let after = (kind(word.bits) == Kind::Branch).then_some(pc.wrapping_add(8));
         for target in [self.target(at), after].into_iter().flatten() {
             if self.index(target).is_some() {
                 writeln!(

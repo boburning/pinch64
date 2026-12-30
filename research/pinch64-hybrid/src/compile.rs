@@ -60,7 +60,8 @@ pub struct Built {
     words: usize,
     /// Of these, at addresses that go through the TLB.
     mapped_functions: usize,
-    /// In or across the uncached direct segment, left to the interpreter.
+    /// In KSEG1, across a boundary of KSEG0 or KSEG1, or up to the end of
+    /// KUSEG. The interpreter runs them.
     left_out: usize,
     libraries: usize,
 }

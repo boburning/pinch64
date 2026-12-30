@@ -57,7 +57,8 @@ fn a_transfer_at_the_split_keeps_its_slot() {
 fn use_only_functions_wholly_in_kseg0_or_wholly_mapped() {
     for (line, kseg0, mapped) in [
         ("00000000 00000000", false, true),
-        ("7ffffffc 00000000", false, true),
+        ("7ffffff8 00000000", false, true),
+        ("7ffffffc 00000000", false, false),
         ("7ffffffc 00000000,00000000", false, false),
         ("80000000 00000000", true, false),
         ("9ffffffc 00000000", true, false),
