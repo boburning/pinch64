@@ -111,6 +111,13 @@ const EMPTY: Way = Way {
     patience: 0,
 };
 
+/// The place of an address in the ways. Code is often a multiple of their size
+/// apart.
+#[inline(always)]
+fn way(pc: u32) -> usize {
+    (pc >> 2 ^ pc >> 15) as usize % WAYS
+}
+
 /// Compiled functions of one machine, whose machine code is in a [`Code`].
 pub(crate) struct Compiled {
     mode: CpuCompilation,
@@ -127,10 +134,16 @@ pub(crate) struct Compiled {
     generation: u32,
     /// The generation since which the words of a page may differ.
     changed: Box<[u32]>,
-    /// Whether a page, and a line, holds code that was found valid. A line's
-    /// mark goes when its page changes.
-    pages: Box<[bool]>,
+    /// A bit for each page where a function was looked for, and for those
+    /// among them that deferred RDP output closed to reads.
+    pages: Box<[u64]>,
+    closed: Box<[u64]>,
+    /// A bit for each page where a function's words were not found.
+    absent: Box<[u64]>,
+    /// Whether a line holds code that was found valid since its page changed,
+    /// and what such lines hold.
     lines: Box<[bool]>,
+    held: Box<[u8]>,
     /// A bit for each word that was called, by its address without the top.
     called: Box<[u64]>,
     /// Hashes of what was asked for, by its start.
@@ -155,8 +168,11 @@ impl Compiled {
             ways: vec![EMPTY; WAYS].into(),
             generation: 1,
             changed: vec![1; ram_bytes / PAGE].into(),
-            pages: vec![false; ram_bytes / PAGE].into(),
+            pages: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
+            closed: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
+            absent: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
             lines: vec![false; ram_bytes / LINE].into(),
+            held: vec![0; ram_bytes].into(),
             called: vec![0; ram_bytes / 256].into(),
             asked: HashMap::new(),
             hasher: RandomState::new(),
@@ -182,18 +198,28 @@ impl Compiled {
     }
 
     /// Before a burst. `moved`: a bit for each page of RDRAM that anything but
-    /// a burst wrote since the last call. `remapped`: the page map changed.
-    pub fn begin(&mut self, code: &mut Code, moved: &mut [u64], remapped: bool) {
-        let mut stale = remapped;
-        if self.worker.ready() || self.mode == CpuCompilation::Check {
+    /// a burst wrote since the last call. `guarded`: the same bits for the
+    /// pages that must not be read now, and for those that must not be written.
+    pub fn begin(
+        &mut self,
+        code: &mut Code,
+        ram: &[u8],
+        moved: &mut [u64],
+        guarded: &[(u64, u64)],
+    ) {
+        let mut stale = self.mode == CpuCompilation::Check;
+        if stale || self.worker.ready() {
             stale |= self.take(code, self.mode == CpuCompilation::Check);
         }
-        for (index, word) in moved.iter_mut().enumerate() {
-            let mut bits = std::mem::take(word);
+        for index in 0..self.pages.len() {
+            let pages = self.pages[index];
+            let closed = guarded[index].0 & pages;
+            stale |= std::mem::replace(&mut self.closed[index], closed) != closed;
+            let mut bits = std::mem::take(&mut moved[index]) & pages;
             while bits != 0 {
                 let page = index * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                if self.pages.get(page).is_some_and(|&code| code) {
+                if self.absent[index] & 1 << (page % 64) != 0 || !self.unchanged(page, ram) {
                     self.change(page);
                     stale = true;
                 }
@@ -202,6 +228,16 @@ impl Compiled {
         if stale {
             self.advance();
         }
+    }
+
+    /// Whether a page still holds the code that was found there.
+    fn unchanged(&self, page: usize, ram: &[u8]) -> bool {
+        let lines = page * (PAGE / LINE)..(page + 1) * (PAGE / LINE);
+        let mut code = lines.filter(|&line| self.lines[line]);
+        code.all(|line| {
+            let bytes = line * LINE..(line + 1) * LINE;
+            ram[bytes.clone()] == self.held[bytes]
+        })
     }
 
     /// Take up what the compiler has finished, or with `wait` all that was
@@ -228,7 +264,8 @@ impl Compiled {
         self.chain.clear();
         self.mapped.clear();
         self.entries.fill(0);
-        self.pages.fill(false);
+        self.pages.fill(0);
+        self.absent.fill(0);
         self.lines.fill(false);
         self.asked.clear();
         self.ways.fill(EMPTY);
@@ -312,6 +349,7 @@ impl Compiled {
     #[cold]
     fn change(&mut self, page: usize) {
         self.changed[page] = self.generation + 1;
+        self.absent[page / 64] &= !(1 << (page % 64));
         self.lines[page * (PAGE / LINE)..][..PAGE / LINE].fill(false);
     }
 
@@ -327,14 +365,18 @@ impl Compiled {
     /// Whether the line at a physical address holds code in use.
     #[inline(always)]
     pub fn holds(&self, at: u32) -> bool {
-        self.pages[at as usize / PAGE] && self.lines[at as usize / LINE]
+        self.lines[at as usize / LINE]
     }
 
     /// The function to enter at a PC now, and the physical page of the PC.
     #[inline(always)]
     pub fn at(&mut self, pc: u64, ram: &[u8], map: &[u32; PAGES]) -> Option<(u32, u32)> {
-        let way = self.ways[pc as usize / 4 % WAYS];
-        if (way.pc, way.generation) == (pc as u32, self.generation) && pc as i32 as u64 == pc {
+        let way = self.ways[way(pc as u32)];
+        let entry = map[pc as u32 as usize / PAGE];
+        if (way.pc, way.generation) == (pc as u32, self.generation)
+            && pc as i32 as u64 == pc
+            && (pc as u32 >> 30 == 2 || entry & (!0xfff | NO_READ) == way.page)
+        {
             return way.function.map(|function| (function, way.page));
         }
         self.find(pc, ram, map)
@@ -365,7 +407,7 @@ impl Compiled {
             }
             place = next;
         }
-        let way = &mut self.ways[low as usize / 4 % WAYS];
+        let way = &mut self.ways[way(low)];
         *way = Way {
             pc: low,
             generation: self.generation,
@@ -388,6 +430,9 @@ impl Compiled {
         };
         let bytes = first as usize..first as usize + part.words.len();
         let pages = bytes.start / PAGE..bytes.end.div_ceil(PAGE);
+        for page in pages.clone() {
+            self.pages[page / 64] |= 1 << (page % 64);
+        }
         // Deferred RDP output may change what is there.
         if !mapped && pages.clone().any(|page| map[0x80000 + page] & NO_READ != 0) {
             return false;
@@ -404,11 +449,18 @@ impl Compiled {
         assert!(same || !known, "code changed unseen at {:08x}", part.start);
         if !same {
             part.seen = 0;
+            for page in pages {
+                self.absent[page / 64] |= 1 << (page % 64);
+            }
             return false;
         }
         (part.seen, part.first) = (self.generation, first);
-        self.pages[pages].fill(true);
-        self.lines[bytes.start / LINE..bytes.end.div_ceil(LINE)].fill(true);
+        if !known {
+            let lines = bytes.start / LINE..bytes.end.div_ceil(LINE);
+            let bytes = lines.start * LINE..lines.end * LINE;
+            self.held[bytes.clone()].copy_from_slice(&ram[bytes]);
+            self.lines[lines].fill(true);
+        }
         true
     }
 
@@ -419,7 +471,7 @@ impl Compiled {
         if self.at(pc, ram, map).is_some() {
             return true;
         }
-        let way = &mut self.ways[pc as usize / 4 % WAYS];
+        let way = &mut self.ways[way(pc as u32)];
         way.heat = way.heat.saturating_add(1);
         let heat = way.heat;
         let busy = match self.mode {
@@ -450,7 +502,7 @@ impl Compiled {
         let low = pc as u32;
         let asked = low as i32 as u64 == pc && low >> 29 != 5 && self.choose(low, ram, map);
         self.stats.declined += u64::from(!asked);
-        let way = &mut self.ways[low as usize / 4 % WAYS];
+        let way = &mut self.ways[way(low)];
         way.heat = 0;
         way.patience = if asked {
             0
@@ -494,7 +546,12 @@ impl Compiled {
             let hash = self.hasher.hash_one(&function);
             let versions = self.asked.entry(span.start).or_default();
             if versions.contains(&hash) {
+                // It waits, or was compiled and its words may be back.
                 if self.worker.ask_again(hash) {
+                    return true;
+                }
+                self.advance();
+                if self.at(pc as i32 as u64, ram, map).is_some() {
                     return true;
                 }
                 continue;

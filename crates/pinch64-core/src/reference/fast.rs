@@ -422,21 +422,19 @@ impl PageMap {
     }
 
     /// Bring the entries up to date before a burst.
-    /// Returns whether any may have changed.
-    fn update(&mut self, dp: Option<&crate::dp::Dpc>) -> bool {
-        let changed = std::mem::take(&mut self.tlb_changed);
-        if changed {
+    fn update(&mut self, dp: Option<&crate::dp::Dpc>) {
+        if std::mem::take(&mut self.tlb_changed) {
             self.forget_mapped();
         }
-        self.guard(dp) || changed
+        self.guard(dp);
     }
 
     /// Follow the RDRAM pages that deferred RDP output guards. An access
     /// there tests its exact address with [`Burst::clear`].
-    fn guard(&mut self, dp: Option<&crate::dp::Dpc>) -> bool {
+    fn guard(&mut self, dp: Option<&crate::dp::Dpc>) {
         let deferred = dp.is_some_and(crate::dp::Dpc::output_deferred);
         if !deferred && !self.any_guarded {
-            return false;
+            return;
         }
         self.any_guarded = deferred;
         let mut changed = false;
@@ -457,7 +455,6 @@ impl PageMap {
         if changed {
             self.forget_mapped();
         }
-        changed
     }
 
     fn forget_mapped(&mut self) {
@@ -1095,15 +1092,12 @@ impl Machine {
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
-        let _remapped = map.update(self.dp.as_ref());
+        map.update(self.dp.as_ref());
         #[cfg(feature = "compiled-cpu")]
         if let Some((compiled, code)) = self.compiled_cpu.as_deref_mut() {
             let hidden = self.hidden_rdram.as_mut();
-            compiled.begin(
-                code,
-                hidden.expect("the fast engine needs it").moved(),
-                _remapped,
-            );
+            let moved = hidden.expect("the fast engine needs it").moved();
+            compiled.begin(code, &self.ram, moved, &map.guarded);
         }
         let PageMap {
             entries,

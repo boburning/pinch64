@@ -422,10 +422,11 @@ impl Bench {
 
     /// Everything but a burst's own stores may have changed RDRAM. Returns how
     /// many instructions compiled code has completed.
-    fn load(&mut self) -> u64 {
+    #[cfg_attr(not(feature = "compiled-cpu"), expect(unused_variables))]
+    fn load(&mut self, ram: &[u8]) -> u64 {
         #[cfg(feature = "compiled-cpu")]
         if let Some((compiled, code)) = self.compiled.as_deref_mut() {
-            compiled.begin(code, &mut [u64::MAX], true);
+            compiled.begin(code, ram, &mut [u64::MAX], &[(0, 0)]);
             return compiled.stats.instructions;
         }
         0
@@ -538,7 +539,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
 /// and the time it takes with [`check_time`].
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bool {
-    bench.load();
+    bench.load(&first.ram);
     let mut fast = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
@@ -923,7 +924,7 @@ fn against_the_exact_step(floats: bool, programs: u32, runs: u32) {
             finished > programs * runs / 4,
             "most programs reach their end"
         );
-        ran.push(bench.load());
+        ran.push(bench.load(&ram));
     }
     // The interpreter runs the rest, up to the next branch or jump.
     let least = u64::from(4 * programs * runs);
@@ -1730,7 +1731,7 @@ fn check_loop_from(
         let (mut whole, mut steps) = (bench(), bench());
         if compiles {
             whole.take_compiled(&mut kept);
-            whole.load();
+            whole.load(&first.ram);
         }
         let (mut fast, mut slow) = (first.clone(), first.clone());
         let (end, count, left) = whole.burst(&mut fast, time);

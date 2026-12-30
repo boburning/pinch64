@@ -4,8 +4,8 @@
 //! point and divisions are the interpreter's.
 
 use super::{
-    Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, Word, page_of,
-    require, sign,
+    Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED, Word,
+    page_of, require, sign,
 };
 use pinch64_native::cpu::{Code, Host, Layout, State, most_float_clocks};
 use std::mem::offset_of;
@@ -53,6 +53,7 @@ impl Burst<'_> {
     /// Whether compiled code starts at PC.
     #[inline(always)]
     pub(super) fn has_compiled(&mut self, pc: u64) -> bool {
+        self.fill_for_code(pc);
         match &mut self.compiled.compiled {
             Some((code, _)) => code.at(pc, self.ram, self.map).is_some(),
             None => false,
@@ -63,10 +64,37 @@ impl Burst<'_> {
     /// without compiled code counts it.
     #[inline(always)]
     pub(super) fn reaches_compiled(&mut self, pc: u64, called: bool) -> bool {
+        self.fill_for_code(pc);
         match &mut self.compiled.compiled {
             Some((code, _)) => code.reached(pc, called, self.ram, self.map),
             None => false,
         }
+    }
+
+    /// Look up the page of a mapped PC.
+    #[inline(always)]
+    fn fill_for_code(&mut self, pc: u64) {
+        if pc as u32 >> 30 != 2 {
+            self.map_entry(pc);
+        }
+    }
+
+    #[inline(always)]
+    fn map_entry(&mut self, address: u64) -> u32 {
+        let entry = self.map[page_of(address)];
+        if entry & UNFILLED != 0 {
+            self.fill_entry(address)
+        } else {
+            entry
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fill_entry(&mut self, address: u64) -> u32 {
+        let entry = (self.fill)(address as u32);
+        self.map[page_of(address)] = entry;
+        entry
     }
 
     /// The interpreter is about to store at a physical address.
@@ -116,6 +144,7 @@ impl Burst<'_> {
     fn run_functions(&mut self) -> bool {
         let before = self.completed();
         let lost = loop {
+            self.fill_for_code(self.pc);
             let Some((index, code)) = &mut self.compiled.compiled else {
                 break false;
             };
@@ -148,9 +177,9 @@ impl Burst<'_> {
     /// Where an access of compiled code goes, if it can complete in the time
     /// left without anything unusual.
     #[inline(always)]
-    fn reachable(&self, address: u64, bytes: u64, refuse: u32) -> Result<u32, Refused> {
+    fn reachable(&mut self, address: u64, bytes: u64, refuse: u32) -> Result<u32, Refused> {
         require(address & (bytes - 1) == 0 && sign(address as u32) == address)?;
-        let entry = self.map[page_of(address)];
+        let entry = self.map_entry(address);
         require(entry & refuse == 0)?;
         let at = entry & !0xfff | address as u32 & 0xfff;
         let held = self.data[(address >> 4) as usize % DATA_LINES] & LINE;
@@ -173,7 +202,7 @@ impl Burst<'_> {
     }
 
     #[inline(always)]
-    fn storable(&self, address: u64, bytes: u64) -> Result<u32, Refused> {
+    fn storable(&mut self, address: u64, bytes: u64) -> Result<u32, Refused> {
         let at = self.reachable(address, bytes, NO_WRITE)?;
         // The running function may be what it changes.
         let code = self.compiled.compiled.as_ref();
