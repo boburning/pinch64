@@ -2227,6 +2227,12 @@ justify it, provided shared lockfiles and integration verification stay
 coordinated. Applicable security fixes take immediate priority and are exempt
 from the ordinary limits.
 
+The numbers in this section come from [#1567](https://github.com/boburning/pinch64/pull/1567),
+which the owner approved on December 18, 2026. It raised the queue from three
+open PRs and one an hour while two held PRs occupied two of its three slots. Its evidence was a
+one-week snapshot of three merged updates, not a measured arrival rate. Treat
+the numbers as starting values that a reviewed change can adjust.
+
 At existing natural work-boundary triage, distinguish open, rate-limited,
 pending-status, awaiting-schedule and closed/ignored dashboard entries.
 Use upstream release eligibility (after the age gate and intentional schedule),

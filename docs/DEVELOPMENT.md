@@ -438,18 +438,28 @@ for checkpoints, status requests and closure.
   Check the live Project independently. Never substitute a null reopening ID,
   infer a receipt or replay a label. Status and finish check history again
   before acting. Agreement cannot rule out missing pairs of events.
-- By default, more than 20 distinct same-issue comment pointers stop the read
-  before history. For a first look, `context 11 --recent-comments` keeps the
-  issue body and latest ten comments without following comment pointers.
-  `unread_comment_pointers` counts distinct body pointers outside that window.
-  Earlier claims, decisions and PR links can be missing. Follow relevant sources
-  before acting. Repeat `--comment ID` instead to add selected evidence to the
-  recent window, replacing automatic comment discovery.
+- By default the read follows the newest 20 same-issue comment pointers outside
+  the latest ten comments. With more pointers it still returns the context and
+  marks it incomplete. `comment_discovery` then starts with `Incomplete.`,
+  `unread_comment_pointers` counts the pointers it did not read,
+  `unread_comment_pointer_ids` lists them and `unknown` names `comment_pointers`.
+  Earlier claims, decisions and PR links can be missing. An incomplete context
+  never shows that an issue is unclaimed. Read the listed comments before acting.
+  Repeat `--comment ID` to add selected evidence to the recent window. It
+  replaces automatic comment discovery and reads every selection.
+- For a first look, `context 11 --recent-comments` keeps the issue body and
+  latest ten comments without following comment pointers. It reports the same
+  count and list for the distinct body pointers outside that window.
 - Automatic PR discovery checks links in the issue and included comments, and
   looks for `#NUMBER` or a canonical Pinch64 issue URL in open PR bodies.
-  A citation alone establishes no ownership. The 20-PR limit still applies.
-  Repeat `--pr NUMBER` to replace PR discovery. Check claims and open PRs
-  separately when narrowing the selection.
+  A citation alone establishes no ownership. Discovery reads 20 PRs at most,
+  open PRs that cite the issue first and then the newest links. It lists the
+  others in `pull_requests_not_read`, starts `pr_discovery` with `Incomplete.`
+  and names `pull_requests` in `unknown`. Repeat `--pr NUMBER` to replace PR
+  discovery and read every selection. Check claims and open PRs separately
+  when narrowing the selection.
+- The two bounds limit what one automatic read spends: one request for each
+  pointer and two for each PR. No measurement set the value 20.
 - `older_comments_before_expansion` counts comments outside the recent window.
   `older_comments_omitted` counts those still absent after pointer reads against
   the observed total. A zero does not prove stable history or ownership.
@@ -826,7 +836,9 @@ boundary. It searches all open issues plus closed issues updated within the last
 seven days, reads their current records, and inspects each issue's newest twenty
 comments. The combined issue limit, time budget, search indexing and omitted
 history bound its coverage; access failures and incomplete reads remain unknown.
-A partial read cannot establish consistency.
+A partial read cannot establish consistency. The time budget defaults to 180
+seconds, which fits the hosted job's five minutes. A local run can raise it
+with `--timeout SECONDS`. The report lists the issues that its combined limit or its time budget left unread.
 
 The scheduled report identifies mechanical contradictions and missing evidence
 for inspection: an open issue at Done, a closed issue at an active Status,
@@ -1455,7 +1467,8 @@ native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 [Windows session](../.github/workflows/windows-session.yml) and
 [Windows service](../.github/workflows/windows-service.yml) run separately
-for the 30-minute limit. Keep their PR paths identical, including both
+so that each stays inside its 30-minute timeout. The same
+[timeout rule](#ci-failures-and-concurrency) applies to them. Keep their PR paths identical, including both
 workflow files. Both must pass when selected, alongside matching package
 workflows. Neither supplies `Required`. For separate diagnosis dispatch
 the relevant workflow on `main`. Verify SHA, toolchain, named passes and
@@ -1494,9 +1507,14 @@ Changed source, dependencies, workflows, or generated inputs require affected
 checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
-Keep long jobs well below their 20-minute timeout. Rebalance or split
-instead of raising limits. Measure before splitting. At about 16 concurrent jobs
-some [queue for minutes](https://github.com/boburning/pinch64/issues/2506).
+A job timeout ends a job that hangs and bounds how long a PR waits for
+feedback. The [waiter's budget](#what-the-waiter-verifies) is the longest
+selected job timeout plus ten minutes. CI's long jobs have 20 minutes. Keep
+them well below their timeout. When a job comes near it, measure first.
+Rebalance or split the job if its parts can run without queueing. At about
+16 concurrent jobs some [queue for minutes](https://github.com/boburning/pinch64/issues/2506).
+Otherwise raise the timeout. Show the measured need in the PR and write what
+was measured beside the number.
 Use the [shared native setup](../.github/actions/native-setup/action.yml)
 for Linux x86-64 and separate native dependency caches.
 
@@ -1807,11 +1825,23 @@ can extend notification time. Prefer authenticated reads. Without the CLI,
 or with `--public`, the command uses curl for unauthenticated REST reads.
 The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
 
-On HTTP 503 the waiter can repeat the same GET once after one second,
-within the original read and watch budgets. It counts attempted reads. A
-`Retry-After` header, exhausted quota or another failure stops the wait
-without confirming a result. This recovery leaves workflow attempts,
-subscriptions and release requests alone.
+The waiter repeats a failed GET up to four times, after pauses of 1, 2, 4
+and 8 seconds. It does so when GitHub answers with a server error (HTTP 5xx),
+sends no HTTP response, or gives no answer within the 20-second read limit.
+Each attempt has that limit to itself, and none starts past the watch budget.
+The waiter counts every attempted read. A `Retry-After` header, exhausted
+quota, missing authentication, a refusal or another client error stops the
+wait at once without confirming a result. So does a failure that outlasts the
+four repeats, which reports a longer outage in about two minutes. This
+recovery leaves workflow attempts, subscriptions and release requests alone.
+
+If an expected workflow has no run listed 60 seconds into the wait, the waiter
+rechecks the PR and stops with `Missing CI for this PR and head`. GitHub can
+take a moment to list the runs of a fresh push. After that a missing run will
+normally not appear by waiting, for example when a path filter missed the change. The
+early stop keeps the rest of the budget. The 60 seconds are a grace value
+from the first waiter and were not measured. Check Actions, then resume the
+printed command if the run is now listed.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player
@@ -2034,7 +2064,7 @@ minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCom
 cargo xtask package preview "$minimum" --json
 # Request, adopt or reuse. Repeat with the same private path to resume.
 state="$HOME/pinch64-$minimum.json"
-cargo xtask package preview "$minimum" --state "$state" --timeout 5400 --json
+cargo xtask package preview "$minimum" --state "$state" --json
 # Only for a deliberate additional build, with its own fresh state file
 cargo xtask package preview "$minimum" --state "$state.rebuild" --rebuild
 ```
@@ -2066,8 +2096,12 @@ an active main Release conservatively, even if it might select older source.
 With no suitable preview or active run the owner needs Actions write to
 dispatch on main. Hand the same minimum to an authorized owner if unavailable.
 Rebuild defers while another run is active. A pending run can be superseded.
-Never cancel an active publisher. The waiter checks the exact attempt at
-one-minute intervals and reads job outcomes once at completion. GitHub can
+Never cancel an active publisher. The waiter checks the exact attempt every
+40 seconds and reads job outcomes once at completion. It waits 9,900 seconds
+by default. That is the longest chain of job limits in the release workflow:
+plan, reserve, a player and publish. A [test](../crates/pinch64-package/src/release/workflow.rs)
+keeps the default equal to the workflows. Queue time and a Release that is
+already running come on top, so pass `--timeout` in seconds for more. GitHub can
 show a queued dispatch as `Release` before assigning its `Preview <request_id>`
 title. The waiter keeps checking that attempt within the same timeout and
 requires the requested title before accepting its result.
@@ -2087,8 +2121,10 @@ requires the requested title before accepting its result.
 
 **Nightly and manual planning.** The daily 06:30 UTC schedule is best effort.
 GitHub can delay it or disable it after 60 days of repository inactivity.
-Both it and manual dispatch select the newest of the last 50 main commits
-with passing main-push Required. Without a minimum, ordinary runs reuse
+Both it and manual dispatch select the newest main commit with passing
+main-push Required. The planner walks main from its tip until it finds one
+or history ends. An unreadable result stops the plan and never selects an
+older commit. Without a minimum, ordinary runs reuse
 a complete preview of that candidate or a descendant. With a minimum, any
 complete published descendant suffices, even as main advances. The
 serialized planner checks again after other runs finish. If no suitable

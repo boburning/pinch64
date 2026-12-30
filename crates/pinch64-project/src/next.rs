@@ -17,7 +17,10 @@ use std::sync::LazyLock;
 
 const NAMES: [&str; 3] = ["now", "next", "later"];
 const MAX_DEPTH: usize = 32;
-const MAX_PAGES: usize = 20;
+// No page ceiling. The paginator refuses a repeated, empty or foreign page,
+// and the `--timeout` deadline ends a read that keeps growing. An earlier
+// 20-page ceiling had no recorded reason (#2552).
+const ALL_PAGES: usize = usize::MAX;
 const RECONCILE: &str =
     "Reconcile unknown selection inputs and rerun next before choosing or starting work.";
 
@@ -29,6 +32,9 @@ pub struct Options {
     /// Bypass an unavailable candidate for this selection only.
     #[arg(long = "skip", value_name = "ISSUE:REASON")]
     pub skips: Vec<String>,
+    /// Read budget in seconds. Past it the ranking is reported incomplete.
+    #[arg(long, default_value_t = 180, value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: u64,
 }
 
 fn exclusions(options: &Options) -> Result<BTreeMap<u64, String>> {
@@ -190,7 +196,7 @@ impl Graph {
     fn read(api: &mut dyn Api) -> Result<Self> {
         let path = format!("{API}/issues?state=open&sort=created&direction=asc&per_page=100");
         let mut graph = Self::default();
-        for item in api.paginate(&path, MAX_PAGES)? {
+        for item in api.paginate(&path, ALL_PAGES)? {
             if item.get("pull_request").is_some() {
                 continue;
             }
@@ -318,7 +324,7 @@ impl Graph {
             return Ok(());
         }
         let path = format!("{}/dependencies/blocked_by", issue_path(n));
-        let rows = api.paginate(&path, MAX_PAGES)?;
+        let rows = api.paginate(&path, ALL_PAGES)?;
         ensure!(
             rows.len() as u64 == meta.total_blocked_by,
             "Blocker list differs from its summary. Refresh task selection."

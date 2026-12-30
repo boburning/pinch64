@@ -12,6 +12,13 @@ use pinch64_ci::{
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
+/// GitHub can take a moment to list the runs of a fresh push. Past this grace
+/// an expected workflow that is still unlisted will normally not appear by waiting,
+/// for example when a path filter missed the change or the PR closed. Stop
+/// then and keep the rest of the job budget. The grace runs from the start of
+/// the wait. The value comes from #1330 and was not measured.
+const LISTING_GRACE: Duration = Duration::from_secs(60);
+
 pub(super) struct Watch<'a> {
     number: Option<u64>,
     commits: &'a [String],
@@ -149,9 +156,13 @@ impl<'a> Watch<'a> {
         self.progress.pending(&missing)?;
         if !missing.is_empty() {
             api.reset();
-            if elapsed >= Duration::from_secs(60) {
+            if elapsed >= LISTING_GRACE {
                 check_pr(api, number, sha)?;
-                bail!("Missing CI for this PR and head: {}", missing.join(", "));
+                bail!(
+                    "Missing CI for this PR and head after {}s: {}",
+                    LISTING_GRACE.as_secs(),
+                    missing.join(", ")
+                );
             }
         } else if complete {
             return Ok(self.progress.runs.iter().find(|r| r["path"] == CI).cloned());

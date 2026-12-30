@@ -37,6 +37,13 @@ pub struct Options {
     pub recent_comments: bool,
 }
 
+/// Automatic discovery spends one read for each comment pointer and two for
+/// each PR. These bounds keep one call's cost small. History records no basis
+/// for 20 itself (#2552). Past a bound the read goes on and reports what it
+/// left out. An explicit `--comment` or `--pr` selection is read in full.
+const POINTER_READS: usize = 20;
+const PR_READS: usize = 20;
+
 /// Only request the final page or two. Verify the live count and every
 /// identity before discarding older comments from the observation.
 pub fn recent(api: &mut dyn Api, issue: &Value, limit: usize) -> Result<(Vec<Value>, u64)> {
@@ -156,11 +163,6 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
     } else {
         args.comments.iter().copied().collect()
     };
-    ensure!(
-        args.recent_comments || pointers.len() <= 20,
-        "{} distinct comment pointers (limit 20) for {WEB}/issues/{number}. Use --recent-comments for triage or repeat --comment ID for selected evidence. History and ownership unchecked.",
-        pointers.len()
-    );
     ensure!(!pointers.contains(&0), "Expected positive comment IDs");
     let mut output = json!({
         "issue":fields(&issue,&["number","html_url","title","body","state","state_reason","updated_at"]),
@@ -207,31 +209,61 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
         .iter()
         .map(|c| id(&c["id"]))
         .collect::<Result<_>>()?;
+    let outside: Vec<u64> = pointers.difference(&ids).copied().collect();
+    let budget = if args.recent_comments {
+        0
+    } else if args.comments.is_empty() {
+        POINTER_READS
+    } else {
+        outside.len()
+    };
+    // Comment IDs grow with time, so the tail holds the newest pointers.
+    let (unread, selected) = outside.split_at(outside.len().saturating_sub(budget));
+    for &identifier in selected {
+        let comment = api.get(&format!("{API}/issues/comments/{identifier}"))?;
+        ensure!(
+            comment_id(&comment, number)? == identifier,
+            "Comment pointer does not match the requested comment"
+        );
+        comments.push(comment);
+    }
+    if args.comments.is_empty() {
+        output["unread_comment_pointers"] = json!(unread.len());
+    }
+    if !unread.is_empty() {
+        output["unread_comment_pointer_ids"] = json!(unread);
+    }
     if args.recent_comments {
         output["comment_discovery"] = json!(
             "Recent comments only. Inspect omitted claims and decisions with --comment ID before relying on them."
         );
-        let unread = pointers.difference(&ids).count();
-        output["unread_comment_pointers"] = json!(unread);
-        if unread > 0 {
+        if !unread.is_empty() {
             unknown(
                 &mut output,
                 "comment_pointers",
                 "Unexpanded body links may contain relevant evidence or PRs.",
             );
         }
-    } else {
-        for &identifier in pointers.difference(&ids) {
-            let comment = api.get(&format!("{API}/issues/comments/{identifier}"))?;
-            ensure!(
-                comment_id(&comment, number)? == identifier,
-                "Comment pointer does not match the requested comment"
-            );
-            comments.push(comment);
-        }
-        if !args.comments.is_empty() {
-            output["comment_discovery"] = json!("Recent comments and explicit selections only.");
-        }
+    } else if !unread.is_empty() {
+        // Claims and decisions can sit behind an unread pointer. Say so in
+        // every place a reader looks, never as a complete context.
+        let notice = format!(
+            "Incomplete. Recent comments and the newest {POINTER_READS} of {} body pointers outside them. Read the rest with --comment ID before relying on claims, decisions or PR links.",
+            outside.len()
+        );
+        // Standard error survives a pipe that keeps only one field.
+        eprintln!("{notice}");
+        output["comment_discovery"] = json!(notice);
+        unknown(
+            &mut output,
+            "comment_pointers",
+            &format!(
+                "{} body pointers were not read. Earlier claims, decisions and PR links can be missing.",
+                unread.len()
+            ),
+        );
+    } else if !args.comments.is_empty() {
+        output["comment_discovery"] = json!("Recent comments and explicit selections only.");
     }
     let remaining = issue["comments"]
         .as_u64()
@@ -249,6 +281,7 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
         );
     }
     let mut candidates: BTreeSet<_> = args.prs.iter().copied().collect();
+    let mut skipped = Vec::new();
     if candidates.is_empty() {
         let link = Regex::new(&format!(r"{}/pull/([0-9]+)\b", regex::escape(WEB)))?;
         for row in std::iter::once(&issue).chain(&comments) {
@@ -258,20 +291,45 @@ pub fn inspect(api: &mut dyn Api, args: &Options) -> Result<Value> {
             r"(?:^|[^\w/])(?:#{number}(?:\D|$)|{}/issues/{number}\b)",
             regex::escape(WEB)
         ))?;
+        let mut open = BTreeSet::new();
         for pr in api.pages(&format!("{API}/pulls?state=open"))? {
             if reference.is_match(pr["body"].as_str().unwrap_or_default()) {
-                candidates.insert(id(&pr["number"])?);
+                open.insert(id(&pr["number"])?);
             }
         }
         output["pr_discovery"] = json!(
             "Open PR references plus selected comment/body links. Other history may be missing."
         );
+        // An open PR that cites the issue bears on ownership, so it is read
+        // before a plain link. Within each group the newest number wins.
+        let mut ordered: Vec<u64> = candidates.difference(&open).copied().collect();
+        ordered.extend(&open);
+        if ordered.len() > PR_READS {
+            skipped = ordered.drain(..ordered.len() - PR_READS).collect();
+            skipped.sort_unstable();
+            let notice = format!(
+                "Incomplete. Read {PR_READS} of {} discovered PRs: open PRs that cite this issue first, then the newest links. Read the rest with --pr NUMBER before relying on ownership.",
+                PR_READS + skipped.len()
+            );
+            eprintln!("{notice}");
+            output["pr_discovery"] = json!(notice);
+            unknown(
+                &mut output,
+                "pull_requests",
+                &format!(
+                    "{} discovered PRs were not read. Claims and open work can be missing.",
+                    skipped.len()
+                ),
+            );
+            output["pull_requests_not_read"] = json!(skipped);
+        }
+        candidates = ordered.into_iter().collect();
     } else {
         output["pr_discovery"] = json!("Explicitly selected PRs only.");
     }
     ensure!(
-        candidates.len() <= 20 && !candidates.contains(&0),
-        "Expected at most 20 PR links and positive numbers. Use --pr NUMBER for selected evidence."
+        !candidates.contains(&0) && !skipped.contains(&0),
+        "Expected positive PR numbers"
     );
     output["pull_requests"] = Value::Array(
         candidates

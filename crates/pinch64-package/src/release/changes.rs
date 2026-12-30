@@ -199,7 +199,7 @@ impl Changes {
                     {
                         words.extend(next.split_whitespace());
                     }
-                    if !words.is_empty() {
+                    if !words.is_empty() && !nothing_for_players(&words) {
                         highlights.push(entry(&words.join(" ")));
                     }
                 }
@@ -256,6 +256,17 @@ impl Changes {
             checksums = get(8),
         ))
     }
+}
+
+/// A change with nothing for players should leave the line out. Merged
+/// commits that say "none" or "n/a" instead cannot be rewritten (#2550), so
+/// that one word is no highlight and must not hide the commit subjects.
+fn nothing_for_players(words: &[&str]) -> bool {
+    let [word] = words else {
+        return false;
+    };
+    let word = word.strip_suffix('.').unwrap_or(word);
+    word.eq_ignore_ascii_case("none") || word.eq_ignore_ascii_case("n/a")
 }
 
 // Commit text is never trusted Markdown or HTML.
@@ -351,6 +362,54 @@ mod tests {
             changes.previous_commit = Some(A.into());
             changes.commits.clear();
         }
+    }
+
+    fn noted(notes: &[&str]) -> Changes {
+        let rows: Vec<_> = notes
+            .iter()
+            .enumerate()
+            .map(|(n, note)| {
+                let sha = if n + 1 == notes.len() {
+                    A.to_owned()
+                } else {
+                    format!("{:040x}", n + 1)
+                };
+                let message = format!("Subject {n}\n\nDetails\n\nRelease-note: {note}\n\nRefs #1");
+                json!({"sha":sha,"commit":{"message":message}})
+            })
+            .collect();
+        interval(&[json!({"status":"ahead","base_commit":{"sha":B},
+            "total_commits":rows.len(),"commits":rows})])
+        .unwrap()
+    }
+
+    #[test]
+    fn a_note_that_only_says_none_is_no_highlight_and_keeps_the_subject_list() {
+        let nothing = ["none", "None.", "NONE", "n/a", "N/A.", " none  "];
+        let (summary, _) = noted(&nothing).sections();
+        for n in 0..nothing.len() {
+            assert!(summary.contains(&format!("- Subject {n} (")), "{summary}");
+        }
+        let lower = summary.to_lowercase();
+        assert!(
+            !lower.contains("- none") && !lower.contains("- n/a"),
+            "{summary}"
+        );
+        assert!(!summary.contains("Details") && !summary.contains("Refs"));
+    }
+
+    #[test]
+    fn a_real_highlight_beside_notes_that_say_none_is_the_only_highlight() {
+        let (summary, expanded) =
+            noted(&["none", "Old states cannot load.", "N/A", "none."]).sections();
+        let bullets: Vec<_> = summary.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(bullets.len(), 1, "{summary}");
+        assert!(bullets[0].starts_with("- Old states cannot load. ("));
+        assert!(!summary.contains("Subject"));
+        assert_eq!(expanded.matches("- Subject ").count(), 4);
+        // More than the one word is a reviewed sentence and stays.
+        let (summary, _) = noted(&["none", "None of the old states load."]).sections();
+        assert!(summary.contains("- None of the old states load. ("));
     }
 
     #[test]
