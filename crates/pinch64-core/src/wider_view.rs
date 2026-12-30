@@ -8,8 +8,11 @@
 //! column to 3/4. A picture of the same size then shows 4/3 as much of the
 //! scene from side to side, for a host that shows it 4/3 as wide.
 //!
-//! Only DMEM changes. RDRAM keeps the game's own matrix, so the CPU sees no
-//! difference. Pictures and flat drawings keep their size and look too wide.
+//! The load changes only DMEM, and RDRAM keeps the game's own matrix. A
+//! microcode that stores such a matrix and loads it again, as on a matrix
+//! stack, has it narrowed again: nothing marks a matrix as done. Usually only
+//! matrices without perspective go there. Pictures and flat drawings keep
+//! their size and look too wide.
 
 /// The size of a matrix in the microcodes' format: sixteen big-endian
 /// integer halves, then the sixteen fractions.
@@ -31,14 +34,21 @@ fn set_element(block: &mut [u8; BYTES], row: usize, column: usize, value: i32) {
 /// Whether the block is a matrix that shows a scene in perspective. The
 /// distance must depend on the place, and the screen's horizontal axis must
 /// be at a right angle to the vertical axis and to the line of sight, which
-/// other data hardly ever meets by chance. The vertical axis may be tilted
-/// against the line of sight.
+/// other data seldom meets by chance. The vertical axis may be tilted against
+/// the line of sight.
+///
+/// Four vertices in the usual microcodes' format are 64 bytes too, and an
+/// untextured rectangle often meets all of that. Their unused halves, which
+/// are zero, then stand for the first and third part of the line of sight. So
+/// a camera that looks exactly along the second axis is left alone.
 fn has_perspective(block: &[u8; BYTES]) -> bool {
     let axis = |column| [0, 1, 2].map(|row| f64::from(element(block, row, column)) / 65536.0);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (across, up, sight) = (axis(0), axis(1), axis(3));
     let [a, u, s] = [across, up, sight].map(|axis| dot(axis, axis).sqrt());
-    (1e-3..=256.0).contains(&a)
+    let vertices = sight[0] == 0.0 && sight[2] == 0.0;
+    !vertices
+        && (1e-3..=256.0).contains(&a)
         && (1e-3..=256.0).contains(&u)
         && (1e-3..4.0).contains(&s)
         && (0.2..8.0).contains(&(u / a))
@@ -165,6 +175,9 @@ pub(crate) mod tests {
         let model = camera(1.1, 0.3, [100.0, 20.0, -50.0]);
         let mut sheared = projection();
         sheared[1][0] = 0.5;
+        // Its horizontal axis points partly along the line of sight.
+        let mut slanted = projection();
+        slanted[2][0] = 0.5;
         let mut bytes = [0; BYTES];
         for (at, byte) in bytes.iter_mut().enumerate() {
             *byte = (at * 73 + 19) as u8;
@@ -173,6 +186,7 @@ pub(crate) mod tests {
             encode(&flat),
             encode(&model),
             encode(&sheared),
+            encode(&slanted),
             bytes,
             [0; BYTES],
             [0xff; BYTES],
@@ -202,6 +216,45 @@ pub(crate) mod tests {
         assert!(!machine.wider_view());
     }
 
+    /// Four vertices: a place, an unused half, a place in the texture, a color.
+    fn vertices(places: [[i16; 3]; 4], colors: [u32; 4]) -> [u8; BYTES] {
+        let mut block = [0; BYTES];
+        for (vertex, (place, color)) in block.chunks_mut(16).zip(places.into_iter().zip(colors)) {
+            for (half, value) in vertex.chunks_mut(2).zip(place) {
+                half.copy_from_slice(&value.to_be_bytes());
+            }
+            vertex[12..].copy_from_slice(&color.to_be_bytes());
+        }
+        block
+    }
+
+    #[test]
+    fn rectangles_that_fade_between_two_colors_are_no_camera() {
+        let ends = [
+            [0, 0xffff_ffff],
+            [0xffff_ffff, 0x0000_00ff],
+            [0x0000_ffff, 0xff80_00ff],
+            [0x0000_0000, 0x0000_00ff],
+            [0x0000_01ff, 0x0000_0000],
+        ];
+        for [w, h] in [[50, 50], [160, 20], [3, 7]] {
+            for z in [0, 30] {
+                let corners = [[-w, h, z], [w, h, z], [w, -h, z], [-w, -h, z]];
+                let crossed = [corners[0], corners[1], corners[3], corners[2]];
+                for places in [corners, crossed] {
+                    for [a, b] in ends {
+                        for colors in [[a, a, b, b], [a, b, b, a], [b, b, a, a]] {
+                            let block = vertices(places, colors);
+                            let mut after = block;
+                            widen(&mut after);
+                            assert_eq!(after, block);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A panel in pixels from the top left corner, seen from in front.
     #[test]
     fn a_panel_placed_from_a_corner_stays_with_its_other_pieces() {
@@ -221,7 +274,13 @@ pub(crate) mod tests {
         let mut after = block;
         widen(&mut after);
         assert_eq!(after, block);
-        // The same camera elsewhere shows a scene.
+        // A camera that is turned shows a scene, wherever it stands.
+        let mut turned = times(&camera(0.0, 0.4, [0.0; 3]), &projection());
+        [turned[3][0], turned[3][1]] = [300.0, -300.0];
+        let mut after = encode(&turned);
+        widen(&mut after);
+        assert_ne!(after, encode(&turned));
+        // So does the first one elsewhere.
         for block in [panel(0.0, 0.0), panel(-distance, 0.5 * distance)] {
             let mut after = block;
             widen(&mut after);

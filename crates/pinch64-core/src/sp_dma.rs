@@ -420,7 +420,8 @@ impl SpDma {
     }
 
     /// The last beat has landed. If its row is one matrix in DMEM, widen the
-    /// view. Some microcodes load eight bytes more than the matrix.
+    /// view. Some microcodes load eight bytes more than the matrix. Earlier
+    /// rows and a row that ends with DMEM are not looked at.
     #[cold]
     fn widen_view(&self, memory: &mut SpLocalMemory) {
         let active = self.active.expect("the last beat's transfer");
@@ -575,6 +576,8 @@ mod tests {
             (true, 0x0100, 56, true, matrix),
             (true, 0x0100, 80, true, matrix),
             (true, 0x1100, 64, true, matrix),
+            (true, 0x0fc0, 64, true, matrix),
+            (true, 0x0fb8, 72, true, matrix),
             (true, 0x0100, 64, false, matrix),
         ] {
             for at_once in [false, true] {
