@@ -383,10 +383,12 @@ Link any owning issue. Use `Refs #…` while acceptance remains open, including
 required device, gameplay, or restore evidence. Keep candidate, review,
 verification, and merge details in the PR record. Update acceptance in the owning
 issue and link the record if a PR cross-reference does not already point to it.
-[Update affected guidance](README.md#keeping-guidance-current), including
-any [skill](SKILLS.md#authoring-and-maintenance) the change invalidates.
-Record runtime evidence in the owning PR or issue with its host, workload
-and limits. Keep private material out of public records.
+[Update affected guidance](README.md#keeping-guidance-current) in place.
+When a change invalidates a repository
+[skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
+alongside its source. Check affected links and examples during
+review, and record runtime evidence in the owning PR or issue with its host,
+workload and limits. Keep historical evidence tied to its original inputs.
 
 Each Status describes the owning issue's scope. One PR can satisfy part of an
 issue or criteria in several issues. Request Review when a candidate is ready
@@ -1355,7 +1357,8 @@ first merges so its integrated configuration is validated.
 ### Preserving executable coverage
 
 Use [Testing](TESTING.md#what-each-ci-result-establishes) for what each
-result proves. Use `cargo xtask ci verify --help` and the checks themselves
+result proves. Use `cargo xtask ci verify --help` and the
+[suite definitions](../crates/pinch64-ci/src/verify/mod.rs)
 for exact invocations and expected passes. When checks move, update the
 executable expectations with equivalent evidence. Preserve workflow step
 names consumed by other tools. A change to the evidence required needs
@@ -1371,26 +1374,30 @@ an existing suite needs no parallel entry here.
   [machine](../crates/pinch64-ci/src/verify/fast-words.txt) cases.
   The [verifier](../crates/pinch64-ci/src/verify/native.rs) also requires
   the wrong-shift negative control and [native trials](../crates/pinch64-program/tests/native.rs)
-  in the test profile. Keep actual retirement and attribution separate
-  from agreement, idle skips and fallback. Preserve fresh compilation and
-  refusal controls, instruction and burst comparisons, device exits,
-  interruption, remapping, invalidation, restore, drawing retries, recording
-  identity, first divergence and replay through EOF. The trial verdict
-  and command controls in `verify tools` run even on prose changes.
+  in the test profile. Require both retirement in the compiled region
+  and agreement with the interpreter. Separate region counts from idle
+  skips and fallback. Preserve fresh compilation and refusal controls,
+  instruction and burst comparisons, device exits, interruption, remapping,
+  invalidation, restore, drawing retries, recording identity, first
+  divergence and replay through EOF. The trial verdict and command
+  controls in `verify tools` run even on prose changes.
 - Require whole-function retirement comparison on Linux x86-64 and Arm64.
   The Arm64 runner compiles just the CPU emitter and its tests for that
   comparison because the research RSP needs x86. Keep both long sweeps
   and their reach counts. A cloud CPU does not qualify an Android device.
-- [Workspace selection](../crates/pinch64-ci/src/verify/workspace.rs)
-  checks the service without Slint. `verify player` groups the player,
-  host, room and libretro without changing standalone player features.
-  `verify workspace` excludes them, preserving the host feature the
-  core tests need. Keep the feature comparisons against both the whole
-  workspace and standalone player. Use `room-full-disk` only with a
-  dedicated empty 1 MiB tmpfs at `PINCH64_SMALL_TMPFS`.
 
-The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
-loopback tests. They run one at a time in a child of the same test binary
+[Workspace selection](../crates/pinch64-ci/src/verify/workspace.rs)
+checks the service without Slint. `verify player` groups the player,
+host, room and libretro without changing standalone player features.
+`verify workspace` excludes them, preserving the host feature the
+core tests need. Use `room-full-disk` only with a dedicated empty
+1 MiB tmpfs at `PINCH64_SMALL_TMPFS`. The
+`pinch64-ci` tests compare both selections with the whole workspace and the
+standalone player, and fail when a feature list needs an update. The ignored
+full-disk room test always runs separately on a small tmpfs.
+
+The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for the long
+loopback tests that call `ran_in_child`. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
 while releasing and rebinding its socket. For diagnosis run
@@ -1428,10 +1435,13 @@ Check the reported SDL configuration and lint the host-only renderer
 feature combination separately to avoid Cargo feature unification.
 Use default and forced mirroring across Vulkan paths. Confirm actual RDRAM
 mode before claiming an import. `rdp-selection` takes one lavapipe manifest
-via `VK_DRIVER_FILES` or uses the system install. Optimized CI tests keep
-Rust debug assertions, overflow checks and limited debug info. Use local
-defaults to inspect variables. CI also optimizes SDL and paraLLEl-RDP,
-with SDL C assertions off.
+via `VK_DRIVER_FILES` or uses the system install.
+
+The optimized test profile in `Required` retains Rust debug assertions and
+overflow checks. It uses `CARGO_PROFILE_TEST_DEBUG=limited` to reduce build
+time while keeping source locations and function names in Rust backtraces.
+Use the local default for inspecting variables in a debugger. CI optimizes the
+native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 [Windows session](../.github/workflows/windows-session.yml) and
 [Windows service](../.github/workflows/windows-service.yml) run separately

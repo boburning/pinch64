@@ -3854,12 +3854,13 @@ in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
 Build headless as below and walk the ROM. That covers the exact engine.
-The fast engine, the x86-64 default for solo play in the player and libretro, has
+The fast engine, which the packaged player and libretro use by default on x86-64, has
 [its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
 [wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
-the beta.
-Both use compiled RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
-require them:
+the beta. See [D34](DECISIONS.md#d34-delivery-boundaries) for the scope
+of the solo default and the separate rules for rooms and input recordings.
+Both engines use compiled RSP blocks. The walk doesn't record those blocks,
+so also run its ROM once and require them:
 
 ```sh
 cargo build --locked --release -p pinch64-headless --features rdp,native-rsp
