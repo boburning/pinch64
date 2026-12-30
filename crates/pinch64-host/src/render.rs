@@ -225,6 +225,13 @@ impl Renderer {
         let _ = self.rdp.prepare_pipelines();
     }
 
+    /// Leak this renderer, whose frontend may already have destroyed the
+    /// device. Only its compiler thread ends.
+    pub fn abandon(mut self) {
+        self.rdp.stop_compiler();
+        std::mem::forget(self);
+    }
+
     /// Start a fresh submitted-draw count for this renderer. Rebuilding
     /// the renderer discards diagnostics along with the old instance.
     pub fn enable_draw_counts(&mut self) {

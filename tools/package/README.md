@@ -226,9 +226,6 @@ player's crate features. It does **not** prove that:
 - the instrumented build and training work and give a reproducible profile
 - the profile-guided player builds and passes the tests
 
-The Windows core's workflow still rebuilds and compares the core on a pull
-request, but without `--pgo`. The features are checked there too.
-
 A manual run, a `player-candidate-*` tag and every
 [preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
 failure there stops the preview, and the run says what PRs skip. Before
@@ -240,6 +237,10 @@ preview fails.
 ```sh
 gh workflow run windows-player.yml --ref BRANCH
 ```
+
+The Windows core's workflow still rebuilds and compares the core on a pull
+request, and checks its features, but builds it without `--pgo`. For a change
+to the profile steps, dispatch `windows-libretro.yml` too.
 
 The 31 successful profile-guided jobs of December 28 and 29, 2026 took 50 to 90
 minutes of their 90. In a sample of 11, two instrumented builds and two training

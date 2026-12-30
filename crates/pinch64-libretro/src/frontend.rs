@@ -1172,6 +1172,10 @@ impl Cartridge {
             debug_log: None,
             sd_card: None,
         };
+        // Applies to each renderer this session gets. On an Adreno 640, closing
+        // would wait for the prepared rasterizer, so Android builds go without.
+        #[cfg(all(feature = "rdp", not(target_os = "android")))]
+        cartridge.session.prepare_pipelines();
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
@@ -3021,12 +3025,11 @@ impl Cartridge {
     /// Do not release even a retained image, which can own the last device.
     pub(crate) fn abandon_context(&mut self) {
         std::mem::forget(self.presentation.take());
-        if self
+        if let Some(renderer) = self
             .initial_renderer
-            .as_ref()
-            .is_some_and(|r| r.device().is_frontend())
+            .take_if(|renderer| renderer.device().is_frontend())
         {
-            std::mem::forget(self.initial_renderer.take());
+            renderer.abandon();
         }
         self.session.abandon_frontend_renderer();
     }

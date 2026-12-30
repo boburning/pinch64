@@ -10,13 +10,15 @@
  };
  using CommandProcessorFlags = uint32_t;
  
-@@ -126,6 +127,10 @@
+@@ -126,6 +127,12 @@
  	void set_validation_interface(ValidationInterface *iface);
  
  	bool device_is_supported() const;
-+	bool has_workers() const
++	// The compiler worker is not one of these. It uses only the device, never
++	// the queue, and ends with the renderer.
++	bool has_queue_workers() const
 +	{
-+		return ring.has_worker() || timeline_worker.has_worker() || renderer.pipeline_worker != nullptr;
++		return ring.has_worker() || timeline_worker.has_worker();
 +	}
  
  	// Synchronization.
@@ -92,17 +94,7 @@
  	{
 --- a/rdp_renderer.cpp
 +++ b/rdp_renderer.cpp
-@@ -75,7 +75,8 @@
- 	pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>(
- 			Granite::Global::create_thread_context(), { device }));
- #else
--	pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>({ device }));
-+	if (!(processor.flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT))
-+		pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>({ device }));
- #endif
- 
- #ifdef PARALLEL_RDP_SHADER_DIR
-@@ -1861,7 +1862,7 @@
+@@ -1861,7 +1861,7 @@
  		                                   (state.texture_fmt << 16u));
  		cmd.set_specialization_constant_mask(0xff);
  

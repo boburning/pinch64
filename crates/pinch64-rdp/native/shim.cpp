@@ -324,7 +324,8 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
 	                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
 	// A frontend can revoke its device between calls and unload the core.
-	// No command, fence or compiler worker may outlive such a call.
+	// No command or fence worker may outlive such a call. The compiler worker
+	// uses only the device. It ends with the processor or p64_rdp_stop_compiler.
 	if (!rdp->owned_context)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_FRONTEND_BIT;
 	if (profile.import_check.stage)
@@ -333,7 +334,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_REQUIRE_HOST_IMPORT_BIT;
 
 	const auto defaults = radeon_defaults(*info);
-	if (rdp->owned_context && (defaults.async_fallback || adreno_fallback(android_arm64_storage32, *info)))
+	if (defaults.async_fallback || adreno_fallback(android_arm64_storage32, *info))
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
 	// Upstream still renders every pass at native scale for RDRAM, so
 	// guest-visible memory does not depend on the scale.
@@ -357,7 +358,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	if (import_failure)
 		Profile::failed_import(profile, import_failure);
 	if (profile.failure.stage || refuse || !processor->device_is_supported() ||
-	    (!rdp->owned_context && processor->has_workers()))
+	    (!rdp->owned_context && processor->has_queue_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
 	rdp->processor = std::move(processor);
 	// Each pass allocates descriptor sets in the current frame context, which
@@ -381,7 +382,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	profile.small_arithmetic = rdp->processor->small_arithmetic();
 	profile.subgroup_binning = rdp->processor->subgroup_binning();
 	profile.ubershader = rdp->processor->ubershader();
-	profile.synchronous = rdp->processor->force_sync_shader() || !rdp->owned_context;
+	profile.synchronous = rdp->processor->force_sync_shader();
 	profile.async_fallback = rdp->processor->async_fallback();
 	profile.host_block = rdp->processor->host_block_probe_capable();
 	profile.host_tile = rdp->processor->host_tile_probe_capable();
@@ -1250,6 +1251,12 @@ extern "C" int p64_rdp_prepare_pipelines(p64_rdp *rdp)
 	{
 		return P64_RDP_INTERNAL_ERROR;
 	}
+}
+
+extern "C" void p64_rdp_stop_compiler(p64_rdp *rdp)
+{
+	if (rdp && rdp->processor)
+		rdp->processor->stop_pipeline_worker();
 }
 
 static int rotate_without_readback(p64_rdp *rdp, bool repeat)
