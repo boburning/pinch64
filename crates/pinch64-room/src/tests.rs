@@ -16,7 +16,7 @@ thread_local! {
 }
 
 const SOON: Duration = Duration::from_secs(10);
-const GUEST: [bool; 4] = [false, true, false, false];
+pub const GUEST: [bool; 4] = [false, true, false, false];
 
 fn contract(program: &str, ports: &str, timeline: &str) -> Contract {
     let digest = "ab".repeat(32);
@@ -364,7 +364,7 @@ async fn hear(stream: &mut (quinn::SendStream, quinn::RecvStream)) -> Option<Vec
 
 /// Connect to a host as a computer does that wants the code to come out its
 /// way: it stops after the setup message it likes.
-async fn meddle(at: SocketAddr) -> (quinn::Connection, (quinn::SendStream, quinn::RecvStream)) {
+pub async fn meddle(at: SocketAddr) -> (quinn::Connection, (quinn::SendStream, quinn::RecvStream)) {
     let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
     let (config, _) = tls::client(None).unwrap();
     let connecting = endpoint.connect_with(config, at, "pinch64-room");
@@ -547,6 +547,53 @@ fn a_contract_with_control_characters_is_not_shown() {
         host.wait(SOON).unwrap(),
         Arrival::Refused(Error::Gone(Reason::Broken))
     ));
+}
+
+/// A guest names its saves as the host does. The name can be one that leaves
+/// it with a contract that nobody can read.
+#[test]
+fn a_host_that_names_no_save_leaves_the_guest_a_difference() {
+    let terms = |start: &str| {
+        let text = agreed(2).to_text().replace("start boot", start);
+        Contract::parse(&text).unwrap()
+    };
+    let hostile = terms("start boot save  x");
+    let (_host, invite) = host(hostile);
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let named = guest.offer().contract().save().map(String::from);
+    let digest = [0xab; 32];
+    let start = pinch64_host::script::Start::Boot {
+        expansion_pak: false,
+        eeprom_mode: pinch64_core::EepromMode::Timed,
+        save: named,
+        clock: None,
+        pak: None,
+        ports: Default::default(),
+    };
+    let ours = Contract::new(&pinch64_host::session::ContractParts {
+        core: &digest,
+        host: &digest,
+        render: pinch64_host::movie::Render::Off,
+        renderer: None,
+        timing: &pinch64_core::Engine::Exact.timing_profile(),
+        native_rsp: false,
+        cartridge: pinch64_host::movie::Cartridge {
+            save: None,
+            pal: false,
+            clock: false,
+        },
+        program: &"cd".repeat(32),
+        patches: &[],
+        cheats: &[],
+        start: &start,
+        connected: [true, true, false, false],
+        timeline: Timeline::Delay(2),
+    });
+    assert!(Contract::parse(&ours.to_text()).is_err());
+    let Error::Differs(differences) = refusal(guest.accept(&ours)) else {
+        panic!("another reason");
+    };
+    assert_eq!(differences.len(), 1, "{differences:?}");
 }
 
 #[test]
@@ -758,14 +805,14 @@ const SAVE: &[u8] = &[7; 0x2_0000];
 static PAK: [u8; 0x8000] = [9; 0x8000];
 
 /// Both, either or none, in bits 0 and 1.
-fn saves(which: usize) -> Saves {
+pub fn saves(which: usize) -> Saves {
     Saves {
         cartridge: (which & 1 != 0).then(|| SAVE.into()),
         pak: (which & 2 != 0).then(|| Box::new(PAK)),
     }
 }
 
-fn naming(saves: &Saves) -> Contract {
+pub fn naming(saves: &Saves) -> Contract {
     let mut start = String::from("start boot");
     if let Some(save) = &saves.cartridge {
         start += &format!(" save {}", pinch64_host::sha256_hex(save));

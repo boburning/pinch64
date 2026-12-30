@@ -672,6 +672,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::Noise;
 
     const ALL: [bool; 4] = [true; 4];
     const SECOND_AND_FOURTH: [bool; 4] = [false, true, false, true];
@@ -1476,5 +1477,117 @@ mod tests {
             }
             assert!(seen[0].iter().filter(|seen| seen.1).count() > 2, "{what}");
         }
+    }
+
+    /// One player's datagrams get changed at random. The others never owe or
+    /// keep more than a window, never refuse each other, run alike, and play on
+    /// once that one is gone.
+    #[test]
+    fn noise_from_one_player_leaves_the_others_a_game() {
+        let (mut accepted, mut refused) = (0, 0);
+        for seed in 0..400u64 {
+            let mut noise = Noise::new(seed);
+            let guests = noise.within(1..4);
+            let delay = [0, 1, 3, MAX_DELAY][noise.within(0..4)];
+            let noisy = noise.within(0..guests + 1);
+            let what = format!("seed {seed}: player {noisy} of {guests} guests, delay {delay}");
+            let mut players = star(guests, delay);
+            let mut seen: Vec<Vec<_>> = vec![Vec::new(); guests + 1];
+            // Who each player's peers are.
+            let ends = |me: usize| if me == 0 { 1..guests + 1 } else { 0..1 };
+            let mut play = |player: &mut Ledger, me: usize, noise: &mut Noise| {
+                if player.submitted == player.taken {
+                    player.pause = noise.one_in(20);
+                    player.restart = noise.one_in(20);
+                    player.submit(pads(me as u16, player.submitted), player.submitted);
+                }
+                if let Some(ports) = player.take() {
+                    let paused = player.paused.is_some_and(|(at, _)| at + 1 == player.taken);
+                    seen[me].push((ports, paused, player.restarted().is_some()));
+                }
+            };
+            // Some of that one's datagrams, to come again later.
+            let mut kept: Vec<Vec<u8>> = Vec::new();
+            for _ in 0..600 {
+                let me = noise.within(0..guests + 1);
+                for _ in 0..noise.within(0..4) {
+                    play(&mut players[me], me, &mut noise);
+                }
+                for (peer, to) in ends(me).enumerate() {
+                    let mut datagram = players[me].datagram(peer);
+                    let back = if me == 0 { 0 } else { me - 1 };
+                    if me == noisy {
+                        kept.push(datagram.clone());
+                        if noise.one_in(4) {
+                            datagram.clone_from(&kept[noise.within(0..kept.len())]);
+                        }
+                        if noise.one_in(2) {
+                            noise.change(&mut datagram);
+                        }
+                    }
+                    let receiver = &mut players[to];
+                    let state = |it: &Ledger| {
+                        let peer = &it.peers[back];
+                        let queues = (peer.unacked.len(), peer.remote.len(), peer.arrivals.len());
+                        let says = (peer.load, peer.margin, peer.begun, peer.ack_owed);
+                        (queues, says, peer.given, peer.others_away, peer.others_gone)
+                    };
+                    let before = state(receiver);
+                    match receiver.receive(back, &datagram, Instant::now()) {
+                        Ok(()) => {
+                            // The head, then up to a window of whole entries.
+                            let ports = receiver.peers[back].ports;
+                            let entry = 5 + 4 * ports.iter().filter(|&&on| on).count();
+                            let entries = datagram.len().checked_sub(16).expect(&what);
+                            assert!(entries.is_multiple_of(entry), "{what}");
+                            assert!(entries / entry <= WINDOW as usize, "{what}");
+                            accepted += u32::from(me == noisy);
+                        }
+                        Err(why) => {
+                            // That one can also hear of what it never gave.
+                            assert!(me == noisy || to == noisy, "{why}: {what}");
+                            assert_eq!(state(receiver), before, "{why}: {what}");
+                            refused += u32::from(me == noisy);
+                        }
+                    }
+                    for peer in &receiver.peers {
+                        let most = peer.unacked.len().max(peer.remote.len());
+                        assert!(most <= WINDOW as usize, "{most} entries: {what}");
+                    }
+                }
+            }
+            for (me, player) in players.iter_mut().enumerate() {
+                for (peer, to) in ends(me).enumerate() {
+                    if to == noisy {
+                        player.part(peer, Reason::Broken);
+                    }
+                }
+            }
+            let stays = |me: &usize| *me != noisy;
+            let goal = players.iter().map(|it| it.taken).max().unwrap() + 60;
+            for _ in 0..200 {
+                for me in (0..=guests).filter(stays) {
+                    play(&mut players[me], me, &mut noise);
+                    for (peer, to) in ends(me).enumerate().filter(|(_, to)| stays(to)) {
+                        let datagram = players[me].datagram(peer);
+                        let back = if me == 0 { 0 } else { me - 1 };
+                        let received = players[to].receive(back, &datagram, Instant::now());
+                        received.unwrap_or_else(|why| panic!("{why}: {what}"));
+                    }
+                }
+            }
+            for me in (0..=guests).filter(stays) {
+                assert!(players[me].taken >= goal, "player {me} is stuck: {what}");
+                if noisy != 0 {
+                    for (request, (ours, host)) in seen[me].iter().zip(&seen[0]).enumerate() {
+                        assert_eq!(ours, host, "player {me}, request {request}: {what}");
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted > 10_000 && refused > 10_000,
+            "{accepted} {refused}"
+        );
     }
 }
