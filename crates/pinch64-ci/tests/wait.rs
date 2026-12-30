@@ -70,7 +70,7 @@ case "$MODE" in
 esac
 case "$*" in
   *'/pulls/7/files?'*) body='[{"status":"added","filename":"x"}]' ;;
-  *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
+  *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":'"${DRAFT:-false}"',"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
   *'/ci.yml/runs?event=push&branch=main&per_page=20')
     test "$MODE" != stop || kill -TERM "$PPID"
     test "$MAIN" || exit 1
@@ -132,6 +132,42 @@ fn events_reconcile_against_the_api_and_retire_only_new_subscriptions() {
             serde_json::from_slice(&fs::read(dir.path().join("merge.json")).unwrap()).unwrap();
         assert_eq!(body["commit_title"], "Work (#7)");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_draft_stops_a_merge_message_at_the_start_and_is_waited_for_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("DRAFT", "true")
+        .args(["--merge-message", "message"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.code(), Some(1), "{log}");
+    assert!(
+        log.contains("is a draft") && log.contains("Mark it ready for review, or wait without"),
+        "{log}"
+    );
+    assert!(!dir.path().join("message").exists());
+    // The PR and its files were read. No run was read or waited for.
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(
+        calls.contains("/pulls/7") && !calls.contains("actions/"),
+        "{calls}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("DRAFT", "true")
+        .env("CODE", "200")
+        .output()
+        .unwrap();
+    let out = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        result.status.success() && out.contains("Required passed on"),
+        "{out}"
+    );
 }
 
 #[test]
