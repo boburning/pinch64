@@ -31,23 +31,35 @@ fn set_element(block: &mut [u8; BYTES], row: usize, column: usize, value: i32) {
     [block[at + 32], block[at + 33]] = [c, d];
 }
 
+/// Four vertices in the usual microcodes' format are 64 bytes too, and an
+/// untextured rectangle often looks like a camera. Their unused halves, which
+/// are zero, are where a camera along the second axis has zeros. Beside them
+/// are two colors, where such a camera has 1 or -1 and a depth slightly
+/// larger than that. For vertices, this takes a green just off its end
+/// beside a red, a blue and an alpha that are not.
+fn may_be_vertices(block: &[u8; BYTES]) -> bool {
+    let (depth, sight) = (element(block, 1, 2), element(block, 1, 3));
+    let (deep, unit) = (depth.unsigned_abs(), sight.unsigned_abs());
+    let camera = (depth < 0) == (sight < 0)
+        && (0xfffe..=0x1_0002).contains(&unit)
+        && deep > unit
+        && deep < unit + unit / 2;
+    element(block, 0, 3) == 0 && element(block, 2, 3) == 0 && !camera
+}
+
 /// Whether the block is a matrix that shows a scene in perspective. The
 /// distance must depend on the place, and the screen's horizontal axis must
 /// be at a right angle to the vertical axis and to the line of sight, which
 /// other data seldom meets by chance. The vertical axis may be tilted against
 /// the line of sight.
 ///
-/// Four vertices in the usual microcodes' format are 64 bytes too, and an
-/// untextured rectangle often meets all of that. Their unused halves, which
-/// are zero, then stand for the first and third part of the line of sight. So
-/// a camera that looks exactly along the second axis is left alone.
+/// It is not so for vertices: see [`may_be_vertices`].
 fn has_perspective(block: &[u8; BYTES]) -> bool {
     let axis = |column| [0, 1, 2].map(|row| f64::from(element(block, row, column)) / 65536.0);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (across, up, sight) = (axis(0), axis(1), axis(3));
     let [a, u, s] = [across, up, sight].map(|axis| dot(axis, axis).sqrt());
-    let vertices = sight[0] == 0.0 && sight[2] == 0.0;
-    !vertices
+    !may_be_vertices(block)
         && (1e-3..=256.0).contains(&a)
         && (1e-3..=256.0).contains(&u)
         && (1e-3..4.0).contains(&s)
@@ -89,6 +101,7 @@ pub(crate) fn widen(block: &mut [u8; BYTES]) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::f64::consts::FRAC_PI_2;
 
     type Matrix = [[f64; 4]; 4];
 
@@ -145,7 +158,9 @@ pub(crate) mod tests {
     #[test]
     fn a_scene_moves_to_three_quarters_across_and_keeps_its_height() {
         let turned = times(&camera(0.7, -0.4, [20.0, -35.0, -400.0]), &projection());
-        for matrix in [projection(), turned] {
+        // The scene's second axis points away from the eye.
+        let along = times(&camera(0.0, -FRAC_PI_2, [0.0, 0.0, -50.0]), &projection());
+        for matrix in [projection(), turned, along] {
             let before = encode(&matrix);
             let mut after = before;
             widen(&mut after);
@@ -236,6 +251,7 @@ pub(crate) mod tests {
             [0x0000_ffff, 0xff80_00ff],
             [0x0000_0000, 0x0000_00ff],
             [0x0000_01ff, 0x0000_0000],
+            [0xffff_ffff, 0xffff_0000],
         ];
         for [w, h] in [[50, 50], [160, 20], [3, 7]] {
             for z in [0, 30] {
