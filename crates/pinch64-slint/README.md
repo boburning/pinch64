@@ -765,17 +765,17 @@ behind the menu.
   detail. In a game with another player, both always play at the original
   resolution.
 
-They are saved in the profile at once and apply to every game. To keep other
-choices for one game, set **Picture settings** to **This game** first. The
-first time, it starts from what you see. The rows below it then change only
-that game. A changed or patched copy counts as another game. **Every game**
+These choices, from **Picture size** to **Game resolution**, are saved in the
+profile at once and apply to every game. To change them for one game, set
+**Picture settings** to **This game** first. The first time, it starts from what
+you see. A changed or patched copy counts as another game. **Every game**
 returns to the shared choices and keeps the game's own for later. A line below
 the row says so, and **This game** brings them back. To start them over, or keep
 none, choose **Delete this game's own picture settings…**, the next row. It asks
 first, and the game returns to the shared choices. If this game's own settings
 are damaged, or a newer version of Pinch64 saved them, the game has the shared
-ones and the row says **Repair this game's…**. The rows below then change
-nothing, so a change you meant for this game can't reach every other one.
+ones and the row says **Repair this game's…**. You can't edit the shared
+choices here, so a change you meant for this game can't reach every other one.
 Choosing the row asks first. The game then uses the shared settings, and you
 can give it its own again. The old file stays in the profile under a name that
 ends in `unusable`, with a number if there is an earlier one. A newer version
@@ -787,9 +787,10 @@ again.
 
 ### Wider 3D view
 
-**Picture…** in a paused game that you play alone also has **Wider 3D view**, for
-that game only, whatever **Picture settings** says. It is **Off** by default. When
-it is on, the game draws a third more at the sides of its 3D scenes, and the
+**Picture…** in a paused game that you play alone also has **Wider 3D view for
+this game**. It is **Off** by default. Changing **Picture settings** or
+repairing or deleting this game's picture settings leaves it as you chose it.
+When it is on, the game draws a third more at the sides of its 3D scenes, and the
 player shows the picture at 16:9 instead of 4:3. It takes effect when play goes on,
 and stays on when you open the game again. The first few pictures after a change
 can have the wrong shape, because the game drew them before. So can those that you
@@ -816,9 +817,9 @@ earlier build, tried on 40 other games, left five unchanged.
 Unlike the other picture settings, it changes what the game draws and can change
 its timing a little. Saves and states work with it on or off, but a state keeps
 the picture it was saved with until the game draws the next one. **Play with
-another player** never uses it. Several players on this computer can. Deleting
-this game's own picture settings leaves it as it is. If its setting is damaged or
-from a newer version, the row resets it and the old file is kept.
+another player** never uses it. Several players on this computer can. If the
+wider view setting is damaged or from a newer version, the row resets it and
+the old file is kept.
 
 The other picture settings don't change what the game does or its own
 filtering. Screenshots have the resolution that the game is drawn at and the
