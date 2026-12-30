@@ -285,6 +285,10 @@ fn observed_function_rebuilt_and_executed() {
     };
     assert_eq!(step["partial"], false);
     assert!(n(&step["paths"]["mapped_built"]["stepped_inside"]) > 0);
+    assert_eq!(
+        step["mapped_unbuilt_by_reason"]["kseg1_outside_rdram"],
+        step["paths"]["mapped_unbuilt"]
+    );
     assert!(n(&step["paths"]["mapped_unbuilt"]["stepped_outside"]) > 0);
     let [original] = array(&fallback["original"]) else {
         panic!()
@@ -372,4 +376,46 @@ fn observed_function_rebuilt_and_executed() {
     println!(
         "rebuilt {gain} fallback retirements, {fixed_gain} exact on the fixed route, no loss, {gain} generated in isolation live and in replay, zero stale"
     );
+}
+
+#[test]
+#[ignore = "requires Linux research binary and clang"]
+fn a_mapped_callee_runs_through_its_uncached_address() {
+    let w = Work::new();
+    let mut code = route(false);
+    // Change only the JALR destination. The same bytes are also reachable
+    // at TARGET, but a plan for that alias must not catch this call.
+    let load = code
+        .windows(2)
+        .position(|pair| pair == [0x3c0a_8001, 0x354a_0400])
+        .unwrap();
+    code[load] = 0x3c0a_a001;
+    let (rom, offset) = production(&code, ENTRY);
+    w.put(CART, rom);
+    let run = |extra: &[&str]| w.invoke(&[&["run", CART, "--fields", "2"][..], extra].concat());
+    let control = run(&[]);
+    w.put(PLAN, format!("{TARGET:08x} {}\n", words(&CALLEE)));
+    let alias = run(&["--plan", PLAN]);
+    assert_eq!(alias["report"], control["report"]);
+    assert_eq!(alias["share"]["compiled"], 0);
+    let rom = offset + (TARGET - ENTRY);
+    let size = 4 * CALLEE.len();
+    w.put(MAP, format!("[[section]]\nname = \"loop\"\nrom = {rom}\nvram = 0xa0010400\nsize = {size}\nfunctions = [{{ name = \"sum\", vram = 0xa0010400, size = {size} }}]\n"));
+    w.tool(&["native-plan", MAP, CART, "uncached"]);
+    w.put("both", w.text(PLAN) + &w.text("uncached"));
+    let full = run(&["--plan", "both"]);
+    assert_eq!(full["report"], control["report"]);
+    let gpr = &control["report"]["cpu"]["gpr"];
+    let returns = n(&gpr[18]);
+    assert!(returns > 10_000);
+    assert_eq!(n(&gpr[17]), 45 * returns);
+    assert_eq!(
+        alias["share"]["stepped_outside"],
+        full["share"]["stepped_outside"]
+    );
+    println!(
+        "KSEG1 callee: {returns} returns, {} compiled retirements",
+        full["share"]["compiled"]
+    );
+    assert_eq!(n(&full["share"]["compiled"]), returns * CALLEE.len() as u64);
 }

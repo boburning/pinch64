@@ -139,6 +139,7 @@ pub fn hybrid() -> Result<()> {
             "learn::a_different_report_fails",
             "learn::a_run_of_a_replaced_file_is_not_kept",
             "learn::a_run_that_outlives_the_command_keeps_the_directory",
+            "rebuild::a_mapped_callee_runs_through_its_uncached_address",
             "rebuild::observed_function_rebuilt_and_executed",
             "rebuild::unpacked_function_rebuilt_from_the_memory_of_the_run",
             "trial::all_nine_on_production_ipl3",

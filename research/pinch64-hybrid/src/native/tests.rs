@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{Function, LONGEST};
+use super::{Fetch, Function, LONGEST};
 
 #[test]
 fn only_the_planners_relocation_fields_are_accepted() {
@@ -54,8 +54,8 @@ fn a_transfer_at_the_split_keeps_its_slot() {
 }
 
 #[test]
-fn use_only_functions_wholly_in_kseg0_or_wholly_mapped() {
-    for (line, kseg0, mapped) in [
+fn use_only_functions_wholly_direct_or_wholly_mapped() {
+    for (line, direct, mapped) in [
         ("00000000 00000000", false, true),
         ("7ffffff8 00000000", false, true),
         ("7ffffffc 00000000", false, false),
@@ -63,15 +63,18 @@ fn use_only_functions_wholly_in_kseg0_or_wholly_mapped() {
         ("80000000 00000000", true, false),
         ("9ffffffc 00000000", true, false),
         ("9ffffffc 00000000,00000000", false, false),
-        ("a0000000 00000000", false, false),
+        ("a0000000 00000000", true, false),
+        ("a07ffffc 00000000", true, false),
+        ("a07ffffc 00000000,00000000", false, false),
+        ("a4000040 00000000", false, false),
         ("bffffffc 00000000,00000000", false, false),
         ("c0000000 00000000", false, true),
         ("fffffffc 00000000", false, true),
     ] {
         let function = Function::from_line(line).unwrap();
         assert_eq!(
-            (function.in_kseg0(), function.mapped()),
-            (kseg0, mapped),
+            (function.fetch() == Ok(Fetch::Direct), function.mapped()),
+            (direct, mapped),
             "{line}"
         );
     }
@@ -147,7 +150,7 @@ fn whole_functions_match_the_interpreter_at_retirement() {
         ("count", "80000400 40024800,24040007"),       // MFC0 v0,Count
     ] {
         let f = Function::from_line(line).unwrap();
-        assert!(f.in_kseg0());
+        assert_eq!(f.fetch(), Ok(Fetch::Direct));
         f.write_c(&format!("run_{name}"), &mut code);
         writeln!(
             code,

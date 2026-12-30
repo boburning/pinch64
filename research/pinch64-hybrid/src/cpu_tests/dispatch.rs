@@ -197,6 +197,49 @@ fn relocations_keep_fixed_bits_and_unknown_words_take_live_steps() {
 }
 
 #[test]
+fn uncached_code_checks_its_own_grant_and_stops_on_an_alias_store() {
+    let mut cpu = prepared("a0000000 ac220004,8c230000,0000000d");
+    let ready = Cell::new(false);
+    let mut fill = |va| {
+        let mut page = direct(va)?;
+        if va >> 29 == 5 && !ready.get() {
+            page.read = Access::Deferred;
+        }
+        Some(page)
+    };
+    machine(&mut fill, &|_, _| false, |_, b| {
+        install(b, 0, &[0xac22_0004, 0x8c23_0000, 13]);
+        b.pc = START + 0x2000_0000;
+        b.gpr[1] = START;
+        b.gpr[2] = 0x2403_0007;
+        let held = cpu.run(b);
+        assert_eq!(
+            held.exit,
+            Exit::Publish {
+                physical: 0,
+                store: false
+            }
+        );
+        assert_eq!((held.retired, held.native.calls), (0, 0));
+
+        ready.set(true);
+        cpu.invalidate();
+        // Fast 4 pays one instruction fill even through KSEG1, one data
+        // fill, two retirements and the interlock against the original LW.
+        b.budget = 91;
+        let result = cpu.run(b);
+        assert_eq!(
+            (result.exit, result.left, result.retired),
+            (Exit::Quantum, 0, 2)
+        );
+        assert_eq!(
+            (result.native.retired, b.gpr[3], b.pc),
+            (1, 7, START + 0x2000_0008)
+        );
+    });
+}
+
+#[test]
 fn a_physical_code_store_leaves_the_block_or_slot_before_the_next_word() {
     let mut cpu = prepared(
         "80000000 ac220004,8c230000,0000000d\n80000040 08000018,ac220060,00000000,00000000,00000000,00000000,00000000,00000000,24030009,0000000d",

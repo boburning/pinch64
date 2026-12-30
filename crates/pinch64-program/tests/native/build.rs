@@ -128,11 +128,11 @@ fn compile_whole_cached_or_mapped_functions() {
     let w = Work::new();
     w.put(
         PLAN,
-        "00002ffc 24020001,03e00008,00000000\n9ffffffc 00000000,00000000\n80010000 24020001,1440fffe,24420001\n",
+        "00002ffc 24020001,03e00008,00000000\n9ffffffc 00000000,00000000\na0001000 24020001\na4000040 00000000\n7ffffffc 00000000\n80010000 24020001,1440fffe,24420001\n",
     );
     assert_eq!(
         w.invoke(&BUILD),
-        json!({"functions":2,"words":6,"mapped_functions":1,"left_out":1,"libraries":1})
+        json!({"functions":3,"words":7,"mapped_functions":1,"left_out":3,"left_out_by_reason":{"segment_crossing":1,"kseg1_outside_rdram":1,"kuseg_end":1},"libraries":1})
     );
     let manifests: Vec<_> = files(&w.path(OUT))
         .into_iter()
@@ -147,6 +147,7 @@ fn compile_whole_cached_or_mapped_functions() {
         [
             "00002ffc 24020001",
             "00003000 03e00008,00000000",
+            "a0001000 24020001",
             "80010000 24020001,1440fffe,24420001"
         ]
     );
@@ -158,7 +159,7 @@ fn refuse_bad_input_before_building() {
     let w = Work::new();
     for text in [
         "",
-        "a0000000 00000000",
+        "b0001040 00000000",
         "80000002 00000000",
         "8000000 00000000",
         "80000000 +0000000",
