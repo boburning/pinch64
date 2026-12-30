@@ -1314,12 +1314,20 @@ export component AppWindow inherits Window {
                     selected(row, key) => { root.library-selected(row, key); }
                     search(text) => { root.library-search(text); }
                 }
-                if root.reporting : ReportPanel {
+                if root.reporting : Rectangle {
                     width: min(stage.width - 16px, 720px);
                     height: min(stage.height - 8px, 620px);
-                    report: root.report;
-                    modal: root.screen.modal;
-                    request(action, preview) => { root.report-action(action, preview); }
+                    // Keep the outgoing panel disabled until it disappears.
+                    // If its Close button takes focus before the reader gets the
+                    // new properties it can sound disabled or repeat the notice.
+                    if root.report.step == ReportStep.preparing : ReportPanel {
+                        report: { step: ReportStep.preparing };
+                    }
+                    if root.report.step != ReportStep.preparing : ReportPanel {
+                        report: root.report;
+                        modal: root.screen.modal;
+                        request(action, preview) => { root.report-action(action, preview); }
+                    }
                 }
                 if root.settings.showing : SettingsPanel {
                     width: min(stage.width - 32px, 540px);

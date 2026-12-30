@@ -1268,6 +1268,54 @@ fn home_notice_reading_does_not_steal_folder_navigation() {
 }
 
 #[test]
+fn close_report_is_presented_with_the_result_when_it_becomes_available() {
+    let ui = compact();
+    ui.show().unwrap();
+    for (step, content, message) in [
+        (
+            ReportStep::Preview,
+            "{}",
+            "No game names, paths or saves. Review before sharing.",
+        ),
+        (
+            ReportStep::Failed,
+            "",
+            "Couldn’t prepare the report. Reopen Diagnostics to try again.",
+        ),
+    ] {
+        ui.set_report(ReportView {
+            step: ReportStep::Preparing,
+            ..Default::default()
+        });
+        draw(&ui);
+        let pending = button(&ui, "Close report");
+        assert_eq!(pending.accessible_enabled(), Some(false));
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, "Preparing report…")
+                .next()
+                .is_some()
+        );
+
+        ui.set_report(ReportView {
+            step,
+            content: content.into(),
+            ..Default::default()
+        });
+        // The outgoing button must never become a focus target, even
+        // before Slint removes it on the next frame.
+        assert_ne!(pending.accessible_enabled(), Some(true));
+        draw(&ui);
+        assert!(!pending.is_valid());
+        let close = button(&ui, "Close report");
+        assert_eq!(close.accessible_enabled(), Some(true));
+        assert_eq!(close.accessible_description().unwrap(), message);
+
+        ui.set_report(ReportView::default());
+        draw(&ui);
+    }
+}
+
+#[test]
 fn outgoing_save_description_clears_when_the_report_closes() {
     let ui = compact();
     ui.show().unwrap();
