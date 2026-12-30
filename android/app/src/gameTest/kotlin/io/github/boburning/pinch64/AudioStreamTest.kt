@@ -109,6 +109,7 @@ class AudioStreamTest {
     fun failureToOpenOrStartAReplacementLeavesNoTrackOrFocus() {
         for (play in listOf(false, true)) with(Player()) {
             assertTrue(stream.start(Any()))
+            assertEquals(4, write(7, 4))
             failPlay = play
             if (!play) opening = { error("service unavailable") }
             val dead = AudioTrack.ERROR_DEAD_OBJECT
@@ -118,6 +119,7 @@ class AudioStreamTest {
             stream.stop()
             assertEquals(1, calls.count { it == "release 1" })
             assertEquals(if (play) 1 else 0, calls.count { it == "release 2" })
+            if (play) assertTrue("frames 2 0 0" in calls)
             assertEquals(1, calls.count { it == "abandon" })
         }
     }
@@ -126,6 +128,7 @@ class AudioStreamTest {
     fun pauseDuringConstructionDiscardsTheNewTrackBeforePlay() = with(Player()) {
         val request = Any()
         assertTrue(stream.start(request))
+        assertEquals(4, write(7, 4))
         opening = { foreground = false }
         val dead = AudioTrack.ERROR_DEAD_OBJECT
         assertEquals(dead, write(1, dead))
@@ -133,6 +136,7 @@ class AudioStreamTest {
         stream.changeFocus(request, AudioManager.AUDIOFOCUS_GAIN)
         assertTrue("open 2" in calls && "release 2" in calls)
         assertFalse("play 2" in calls)
+        assertTrue("frames 2 0 0" in calls)
         assertFalse(stream.start(Any()))
         assertEquals(1, calls.count { it == "grant" })
     }

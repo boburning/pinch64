@@ -37,6 +37,11 @@ internal class AudioStream<T : Any>(
     private fun eligible(request: T) = resumed() && focus.current === request
 
     private fun startTrack(request: T): Boolean {
+        // Even a failed play or a concurrent pause can report this track
+        // during cleanup. Never attribute its predecessor's frames to it.
+        queued = 0
+        dropped = 0
+        reportAt = 0
         try {
             val output = if (eligible(request)) open() else null
             track = output
@@ -95,9 +100,7 @@ internal class AudioStream<T : Any>(
                 return written
             }
             if (!startTrack(request)) return written
-            queued = 0
             dropped = (samples.size / 2).toLong()
-            reportAt = 0
             return 0
         }
         if (written < 0) return written
@@ -122,9 +125,6 @@ internal class AudioStream<T : Any>(
         } catch (_: RuntimeException) {
             // A lost output still needs releasing.
         }
-        queued = 0
-        dropped = 0
-        reportAt = 0
         try {
             try {
                 previous?.release()
