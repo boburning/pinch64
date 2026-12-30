@@ -5065,9 +5065,10 @@ fn repeated_setting_changes_stay_on_their_row() {
         ui.set_screen(paused.clone());
         show(Page::None, Intent::Picture);
         show(Page::Picture, Intent::PictureWider);
-        // The first press only scrolls to a row that is out of view.
+        // The page opens with the row in view: a press on a hidden row would
+        // only scroll to it.
         keystroke(&ui, Key::Space);
-        assert_eq!(requests.take(), []);
+        assert_eq!(requests.take(), [Intent::PictureWider]);
         ui.set_screen(Screen {
             wider_view,
             wider_view_editable: editable,

@@ -804,9 +804,9 @@ between bars.
 Unlike the other picture settings, it changes what the game draws and can change
 its timing a little. Saves and states work with it on or off, but a state keeps
 the picture it was saved with until the game draws the next one. **Play with
-another player** never uses it, but games with several players on this computer
-alone do. Deleting this game's own picture settings leaves it as it is. If its setting is damaged or from a newer version,
-the row resets it and the old file is kept.
+another player** never uses it. Several players on this computer can. Deleting
+this game's own picture settings leaves it as it is. If its setting is damaged or
+from a newer version, the row resets it and the old file is kept.
 
 The other picture settings don't change what the game does or its own
 filtering. Screenshots have the resolution that the game is drawn at and the

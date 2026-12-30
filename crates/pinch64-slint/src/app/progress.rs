@@ -912,6 +912,26 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_page_opens_on_the_wider_view_when_nothing_else_can_change() {
+        for (saved, problem, first) in [
+            (Some(false), None, Intent::PictureWider),
+            (Some(true), None, Intent::PictureWider),
+            (None, Some(Unusable::Damaged), Intent::PictureWider),
+            (None, Some(Unusable::Newer), Intent::PictureWider),
+            (None, Some(Unusable::Unread), Intent::Back),
+        ] {
+            let mut view = paused();
+            view.own_display = None;
+            view.display_problem = Some(Unusable::Unread);
+            view.wider_view = saved.map(pinch64_player::WiderView);
+            view.wider_view_problem = problem;
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, true, true, Intent::Picture));
+            assert_eq!((progress.page, progress.focus), (Page::Picture, first));
+        }
+    }
+
+    #[test]
     fn the_page_about_starting_opens_on_the_first_usable_row() {
         for (speed, launch, own, first) in [
             (true, true, true, Intent::Background),

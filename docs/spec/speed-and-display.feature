@@ -114,7 +114,7 @@ Feature: Change speed, picture and capture without changing the game
 
       Examples:
         | size           | picture                                                                |
-        | Fit            | the largest 4:3 picture that fits, or 16:9 with "Wider 3D view"         |
+        | Fit            | the largest 4:3 picture that fits, or 16:9 with "Wider 3D view"        |
         | Whole multiple | the largest one whose height is a multiple of the game's lines         |
         | Stretch        | a picture that fills the window with changed proportions               |
 
