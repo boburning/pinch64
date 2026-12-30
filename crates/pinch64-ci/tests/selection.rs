@@ -595,8 +595,9 @@ exit 124
                 skippable.push(current);
             }
         }
-        assert!(skippable.contains(&"headless"));
-        assert!(skippable.contains(&"windows"));
+        for job in ["headless", "tests", "player", "frontends", "windows"] {
+            assert!(skippable.contains(&job), "{job}");
+        }
         let check = script("Require every check");
         let passes = |needs: &Value, native: &str| {
             Command::new("bash")

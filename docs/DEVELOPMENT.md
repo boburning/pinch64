@@ -1326,9 +1326,10 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes and
 manual dispatch. Parallel jobs on standard hosted runners cover check
-selection, repository checks, lint (including the core and libretro),
-headless checks, workspace tests, rendered checks, Arm64 native checks and
-Windows Slint checks.
+selection, repository checks, lint (including the interpreter-only core),
+headless checks, workspace tests, player and host checks
+(including libretro), rendered frontend checks, other rendered checks, Arm64
+native checks and Windows Slint checks.
 
 Run `cargo xtask ci verify --help` to list steps that require more than
 a process exit status. For example, `cargo xtask ci verify hybrid` runs
@@ -1353,7 +1354,7 @@ repositories and includes Clang. These checks exercise AArch64 generated
 code on a cloud server CPU. Arm64 and Android qualification remain separate. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
-with the Windows fonts alone. Each other native job keeps its own dependency
+with the Windows fonts alone. Each native job keeps its own dependency
 cache, which only `main` saves. The `Required` job
 passes only when every job passed, or when the selection skipped the native
 jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
@@ -1423,9 +1424,14 @@ invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature.
 
 The `Headless checks` job runs the two-process network room, builds the
-ordinary CLI and checks the interpreters and generated code. To keep both
-jobs within 20 minutes, it runs in parallel with `Tests`. The latter runs
-the workspace, standalone player and full-disk room checks together.
+ordinary CLI and checks the interpreters and generated code. `Tests` runs the
+rest of the workspace. `Player and host checks` runs the player
+service, host, rooms, libretro and the full-disk room check. `Rendered frontend
+checks` runs libretro and desktop sessions with the renderer. The slowest job decides how
+long `Required` takes, so move work to the shortest suitable job when one grows.
+Do not split further without measuring: once about 16 jobs run across the
+repository, some [queue for
+minutes](https://github.com/boburning/pinch64/issues/2506).
 
 The Linux lint and headless jobs select the [opt-in whole-function
 compiler](../tools/bench/README.md#compile-a-native-function-plan),
@@ -1504,15 +1510,17 @@ An idle skip cannot stand in for retirement.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and
-tests it without Slint. Keep `pinch64-player` in the workspace command so
-its features still reach the other crates. After the unfiltered workspace
-tests pass, CI asks Cargo for the player library test executable in both
-that graph and `cargo test --locked -p pinch64-player --lib`. When both
-selections reuse the same executable, that run covers both. A rebuild or
-different path runs the standalone suite too. The ignored full-disk room
-test always runs separately on a small tmpfs.
+tests it without Slint. `cargo xtask ci verify player` tests it with
+`pinch64-host`, `pinch64-room` and `pinch64-libretro`, which change no feature
+of a standalone player. `cargo xtask ci verify workspace` excludes all four. The
+player suite therefore no longer runs with the extra dependency features that
+the rest of the workspace selects. The workspace command names the host feature
+that only the four select, because the core has tests that need it. The
+`pinch64-ci` tests compare both selections with the whole workspace and the
+standalone player, and fail when a feature list needs an update. The ignored
+full-disk room test always runs separately on a small tmpfs.
 
-The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
+The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
 loopback tests. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children

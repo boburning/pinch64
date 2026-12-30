@@ -9,6 +9,8 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     let profile = std::env::temp_dir().join(format!("pinch64-pad-order-{}", std::process::id()));
     assert!(!profile.exists());
     let joysticks = io.sdl.joystick().unwrap();
+    const SOUTH: u32 = 0;
+    const DOWN: u32 = 1;
     // Another name makes it another kind.
     let attach = |name| {
         joysticks
@@ -16,7 +18,7 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
                 VirtualJoystickDescription::new()
                     .name(name)
                     .joystick_type(JoystickType::Gamepad)
-                    .with_buttons([Button::South]),
+                    .with_buttons([Button::South, Button::DPadDown]),
             )
             .unwrap()
     };
@@ -67,6 +69,67 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     player.observe(true);
     assert_eq!(names(&player), [is("Handheld"), None, None]);
 
+    // A launch failure still accepts the bottom button on any gamepad,
+    // even on the poll where the preferred pad returns.
+    let pad = joysticks.open(first.id()).unwrap();
+    pad.set_virtual_button(SOUTH, true).unwrap();
+    let second = attach("Connected");
+    let io = player.sdl.as_mut().unwrap();
+    assert_eq!(
+        io.pump(Some(ControllerMenu::Home), true, None, false).1,
+        [MenuCommand::Activate]
+    );
+    pad.set_virtual_button(SOUTH, false).unwrap();
+    assert_eq!(names(&player), [is("Connected"), is("Handheld"), None]);
+
+    // A game keeps the missing controller, even while paused. On Home
+    // the gamepad that's left can run the menu.
+    let game = Some(ControllerMenu::Game);
+    let menu = Some(ControllerMenu::Pause);
+    drop(second);
+    let io = player.sdl.as_mut().unwrap();
+    let (ports, ..) = io.pump(game, false, None, true);
+    assert_eq!(ports[0], Some(ControllerState::default()));
+    io.pump(menu, true, None, true);
+    assert_eq!(io.missing, 1);
+    let paused = io.gamepad_revision;
+    assert_eq!(names(&player), [None, is("Handheld"), None]);
+    player.observe(true);
+    assert_eq!(names(&player), [is("Handheld"), None, None]);
+    assert!(!player.swap_gamepads(0, 1, paused, false));
+    pad.set_virtual_button(DOWN, true).unwrap();
+    let io = player.sdl.as_mut().unwrap();
+    assert_eq!(
+        io.pump(menu, true, None, false).1,
+        [MenuCommand::ScrollDown]
+    );
+
+    // On an ordinary menu a press by the outgoing controller 1
+    // doesn't activate anything for the incoming one.
+    pad.set_virtual_button(DOWN, false).unwrap();
+    pad.set_virtual_button(SOUTH, true).unwrap();
+    let second = attach("Connected");
+    assert!(io.pump(menu, true, None, false).1.is_empty());
+    pad.set_virtual_button(SOUTH, false).unwrap();
+    drop(pad);
+    assert_eq!(names(&player), [is("Connected"), is("Handheld"), None]);
+
+    // Opening the next game can release the seat before the next poll.
+    drop(second);
+    let io = player.sdl.as_mut().unwrap();
+    io.pump(game, false, None, true);
+    io.end_controller_session();
+    io.pump(None, false, None, false);
+    assert_eq!(names(&player), [is("Handheld"), None, None]);
+
+    // Leaving controller 1 to the keyboard isn't a disconnect.
+    let home = player.observe(true).gamepad_revision;
+    assert!(player.swap_gamepads(0, 1, home, false));
+    player.sdl.as_mut().unwrap().pump(game, false, None, true);
+    let home = player.observe(true).gamepad_revision;
+    assert_eq!(names(&player), [None, is("Handheld"), None]);
+    assert!(player.swap_gamepads(1, 0, home, false));
+
     // Two of a kind stay where they are, although the kind has a place.
     let twin = attach("Handheld");
     player.observe(true);
@@ -78,11 +141,31 @@ pub(super) fn check_pad_order(io: DesktopIo) -> DesktopIo {
     drop(twin);
     player.observe(true);
 
-    // A game keeps its gamepads where they are.
+    // A pad that joins during a game waits for Home to take its place.
     let io = player.sdl.as_mut().unwrap();
     let second = attach("Connected");
-    io.pump(Some(ControllerMenu::Game), true, None, true);
+    io.pump(game, true, None, true);
     assert_eq!(names(&player), [is("Handheld"), is("Connected"), None]);
+
+    // Holding Down on both pads doesn't pass a repeat from Pause to
+    // Home or a menu press to the next game.
+    let io = player.sdl.as_mut().unwrap();
+    let pads = [first.id(), second.id()].map(|id| joysticks.open(id).unwrap());
+    for pad in &pads {
+        pad.set_virtual_button(DOWN, true).unwrap();
+    }
+    assert_eq!(io.pump(menu, true, None, true).1, [MenuCommand::ScrollDown]);
+    io.menu_repeat.as_mut().unwrap().due = Instant::now();
+    assert!(io.pump(menu, true, None, false).1.is_empty());
+    assert!(io.menu_repeat.is_none());
+    assert_eq!(
+        io.pump(game, false, None, true).0[..2],
+        [Some(ControllerState::default()); 2]
+    );
+    for pad in pads {
+        pad.set_virtual_button(DOWN, false).unwrap();
+    }
+    assert_eq!(names(&player), [is("Connected"), is("Handheld"), None]);
     drop(player.sdl.take());
     player.finish().unwrap();
 
