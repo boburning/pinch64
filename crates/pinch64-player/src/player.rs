@@ -2454,10 +2454,12 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        let moved = io.move_pad(first, second, replace);
-        // The next events are measured against what the player chose.
-        io.pad_kinds = Some(io.pad_kinds());
-        moved
+        if !io.move_pad(first, second, replace) {
+            return false;
+        }
+        // Keep a deliberate move, including leaving controller 1 to the keyboard.
+        io.remember_pad_order();
+        true
     }
 
     pub fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
@@ -3462,9 +3464,11 @@ struct DesktopIo {
     gamepad_revision: u32,
     /// Which gamepads come first, also while that isn't saved.
     pad_order: Order,
-    /// The kinds of gamepads after the last events. SDL forgets them with
-    /// the gamepad. None before its first events, about the connected ones.
-    pad_kinds: Option<[Option<Guid>; gamepad::PORTS]>,
+    /// The assignments last put in order or chosen by the player.
+    /// None before SDL reports the gamepads connected at startup.
+    ordered_revision: Option<u32>,
+    /// SDL forgets the kind on disconnect. A reserved seat still needs it.
+    primary_kind: Option<Guid>,
     missing: u32,
     unassigned: Vec<UnassignedPad>,
     reconnect_port: Option<usize>,
@@ -3676,7 +3680,8 @@ impl DesktopIo {
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
             pad_order: Order::default(),
-            pad_kinds: None,
+            ordered_revision: None,
+            primary_kind: None,
             missing: 0,
             unassigned: Vec::new(),
             reconnect_port: None,
@@ -3766,7 +3771,6 @@ impl DesktopIo {
     }
 
     fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
-        let revision = self.gamepad_revision;
         if !in_session {
             self.end_controller_session();
         }
@@ -4021,6 +4025,17 @@ impl DesktopIo {
         if let Some(setup) = &mut self.setup {
             setup.settle();
         }
+        if self.missing == 0 && !self.unassigned.is_empty() {
+            self.assign_unclaimed();
+        }
+        if self.update_pad_order(in_session) {
+            // Don't carry a direction or a press across a change of owner.
+            // Any gamepad can still dismiss a launch failure.
+            self.menu_repeat = None;
+            if menu != Some(ControllerMenu::Home) {
+                commands.clear();
+            }
+        }
         // The queue is drained, so the live state matches the last event.
         // This also follows a pad that was attached or swapped.
         let pads = self.gamepads.as_ref();
@@ -4050,15 +4065,6 @@ impl DesktopIo {
                 self.menu_repeat = None;
             }
         }
-        if self.missing == 0 && !self.unassigned.is_empty() {
-            self.assign_unclaimed();
-        }
-        // An open game keeps its gamepads where they are, unless it is the
-        // first to see them.
-        if (!in_session || self.pad_kinds.is_none()) && self.gamepad_revision != revision {
-            self.arrange_pads();
-        }
-        self.pad_kinds = Some(self.pad_kinds());
         if let Some(audio) = &mut self.audio {
             audio.poll(&self.sdl, Instant::now());
         }
