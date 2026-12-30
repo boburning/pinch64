@@ -447,6 +447,10 @@ impl Dpc {
 
     /// Forgets intakes that no longer change CURRENT at `now`.
     pub(super) fn retire_intakes(&mut self, now: u64) {
+        // A short fetch can still hold buffer space after CURRENT catches up.
+        if self.intakes.len() == 0 && self.intake_used == 0 {
+            return;
+        }
         if self.intake_free <= self.work_now(now) {
             self.intake_used = 0;
         }
@@ -776,6 +780,8 @@ mod tests {
         // CURRENT has caught up, the trailing NoOps still await PipeSync.
         let saved = dp.snapshot(GuestTime::from_ticks(80));
         assert!(saved.valid_completion(80));
+        assert_eq!(saved.intakes.len(), 0);
+        assert_eq!(saved.intake_used, 10);
         let mut other = saved.clone();
         other.intake_used = 0;
         assert_ne!(digest(&saved, 80), digest(&other, 80));
