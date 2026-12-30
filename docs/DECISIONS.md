@@ -803,6 +803,14 @@ narrowly, defer or stop. The recommendation says whether further investment in t
 worthwhile, under which tested conditions. Using up the budget ends the authorized spending, not the
 question. Any further work then needs the owner's decision.
 
+**December 30 amendment.** The [first result](https://github.com/boburning/pinch64/issues/2394#issuecomment-8209218596)
+recommended deferring. The owner [chose to continue
+narrowly](https://github.com/boburning/pinch64/issues/2394#issuecomment-8221378430) instead: move the
+experiment to current `main` and test it in the finished player, within what is left of the same 24
+hours. The isolation boundary changes in one point. The experiment may also run in a test build of
+the player that is kept apart from the product and never published. Every other boundary above still
+binds, and adoption still needs its own decision.
+
 ## D34 delivery boundaries
 
 Exploration that meets [D35](#d35-delivery-boundaries)'s conditions, and landing under its rule,
