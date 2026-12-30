@@ -4,6 +4,8 @@
 //! kernel does, while a timer interrupt keeps coming. The Fast engine of the
 //! ordinary core is the control for when each interrupt comes in.
 
+mod programs;
+
 use super::{CODE, LOAD, STOP, budget, bus, control, payload, prepare, stopped};
 use pinch64_core as exact;
 use pinch64_hybrid_machine::BusEvent;
@@ -194,6 +196,10 @@ fn a_status_move_entered_by_a_jump_fills_no_line() {
 struct Numbers(u64);
 
 impl Numbers {
+    fn seeded(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
     fn below(&mut self, bound: u32) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -220,7 +226,11 @@ fn plain(q: &mut Numbers) -> u32 {
 /// A guest that copies a random loop to `to` and runs it there. Returns its
 /// words and where the loop starts.
 fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
-    let mut q = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    random_guest_after(seed, to, Vec::new(), 200)
+}
+
+fn random_guest_after(seed: u64, to: u32, mut words: Vec<u32>, laps: u16) -> (Vec<u32>, usize) {
+    let mut q = Numbers::seeded(seed);
     let mut lap = vec![
         0x3c02_3400,
         0x3442_8001, // v0: the timer and IE
@@ -250,8 +260,8 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
     let back = -(lap.len() as i32) - 1;
     lap.extend([0x1640_0000 | back as u32 & 0xffff, plain(&mut q), 0, STOP]);
 
-    let (mut words, start) = guest();
-    words.truncate(start);
+    let (setup, start) = guest();
+    words.extend_from_slice(&setup[..start]);
     words.extend([
         0x3c1b_a002, // k1 = data in KSEG1
         0x3c02_3400,
@@ -264,7 +274,7 @@ fn random_guest(seed: u64, to: u32) -> (Vec<u32>, usize) {
         0x34a5_8001, // a1: another FR
         0xad02_0040,
         0xad03_0044,
-        0x2412_00c8, // s2 = 200 laps
+        0x2412_0000 | u32::from(laps), // s2
     ]);
     // A direct jump keeps the high nibble of the caller's PC.
     let jump = if to >> 29 == 5 {
