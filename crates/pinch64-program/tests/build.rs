@@ -513,6 +513,21 @@ fn jump_table_recovers_unretired_cases_but_needs_three_addresses_of_code() {
 }
 
 #[test]
+fn a_table_of_far_addresses_belongs_to_other_code() {
+    // The code before the cases ends at 12. The first may lie 0x2000 bytes on.
+    for (case, end) in [(0x80c, 0x811), (0x80d, 12)] {
+        let mut code: Vec<_> = (10..20).map(add).chain([0x0100_0008, 0]).collect();
+        code.resize(case, 0);
+        code.extend([add(1), add(2), add(3), RET, 0]);
+        let table = [case, case + 1, case + 2].map(at);
+        let data = image(&[(ROM, &code), (ROM + 0x3000, &table)]);
+        let input = record(&data, ran(&code, BASE, 0..12), ran(&code, BASE, [0]));
+        let (map, _) = discover(&data, &[input], Sweep::Off);
+        assert_eq!(spans(&map.sections()[0]), [(0, end, CALL)], "{case:#x}");
+    }
+}
+
+#[test]
 fn nonreturning_call_and_retired_reserved_encodings_or_padding() {
     let code = [
         OPEN,
