@@ -2592,9 +2592,10 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
     until(&mut guest, away);
     assert!(host.request(Action::GoOnAlone));
     let gone = |view: &Observation| view.room.as_ref().unwrap().departed;
-    let view = until(&mut host, |view| gone(view).is_some());
+    // A look at the room as the other one goes can still show it as away.
+    let view = until(&mut host, |view| gone(view).is_some() && !away(view));
     assert_eq!(gone(&view), Some(Reason::Lost));
-    assert!(!away(&view) && paused(&view));
+    assert!(paused(&view));
     assert!(host.request(Action::Resume));
     assert!(guest.request(Action::Resume));
     until(&mut guest, playing);
