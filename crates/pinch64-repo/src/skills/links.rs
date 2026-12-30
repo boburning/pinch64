@@ -68,8 +68,9 @@ fn ids(source: &str) -> Headings {
 }
 
 /// The text outside fenced code, where a link is a reference and not an
-/// example. The fence rule is the one `ids` applies to headings.
-fn outside_fences(source: &str) -> String {
+/// example. The fence rule is the one `ids` applies to headings. A fence
+/// left open would hide every link below it, so that is an error.
+fn outside_fences(source: &str) -> Result<String> {
     let mut kept = String::with_capacity(source.len());
     let mut fence = None;
     for line in source.lines() {
@@ -91,7 +92,11 @@ fn outside_fences(source: &str) -> String {
         kept.push_str(line);
         kept.push('\n');
     }
-    kept
+    ensure!(
+        fence.is_none(),
+        "Code fence left open at the end of the file"
+    );
+    Ok(kept)
 }
 
 /// Skills may link only to files. Guides may also name a folder.
@@ -102,7 +107,7 @@ pub(super) fn check(
     headings: &mut BTreeMap<PathBuf, Headings>,
     folders: bool,
 ) -> Result<()> {
-    let prose = outside_fences(body);
+    let prose = outside_fences(body)?;
     for rest in prose.split("](").skip(1) {
         let Some((link, _)) = rest.split_once(')') else {
             continue;

@@ -27,9 +27,9 @@ autonomous agents. This follows the assessments of
 4. **Speed research is limited by evidence, not by permission.** D35 worked on its first night: one
    line of inquiry went from a question to hardware-counter results in under four hours with no
    owner decision. What limits it now is that timing on a cloud host does not speak for the Steam
-   Deck. On the day of this assessment the Deck showed a gain of 6 to 13% for compiled code that a
-   cloud screen had stopped the day before. So every question about a small effect goes to one
-   device. A count of host work is exactly repeatable on a cloud host and is not used.
+   Deck. On the day of this assessment the Deck showed 6 to 13% less thread time for compiled code
+   that a cloud screen had stopped the day before, in a research runtime with nothing drawn. So
+   every question about a small effect goes to one device. A count of host work is exactly repeatable on a cloud host and is not used.
 5. **Effort follows what can be executed.** Since December 21, 53% of commits changed mostly
    product and host code, where the open work is ranked `next` or lower. About 13% changed mostly
    research, native and bench code, where the two issues ranked `now` live. The split is by changed
@@ -131,10 +131,12 @@ routes and a screen that has now given a wrong negative.
 
 **What is not known.** A count of instructions is not time. In #2384's Deck run, instructions
 inside bursts fell to 0.50 to 0.64, cycles to 0.66 to 0.80 and thread time to 0.87 to 0.94. The
-count had the direction right and overstated the size. The counter runs of #2475 showed one reason:
+count had the direction right and overstated the size. Those counts came from the Deck's own
+counters, so this supports the direction on the device and says nothing yet about a count taken
+on a cloud host. The counter runs of #2475 showed one reason:
 14 to 21% of cycles inside bursts were wrong branch predictions. Cachegrind simulates those too, and
 in its simple model 98% of the fast engine's indirect branches were predicted wrongly. Whether a
-weighted count ranks candidates as the Deck does is a hypothesis with one supporting case.
+weighted count from a cloud host ranks candidates as the Deck does is an untested hypothesis.
 [#2534](https://github.com/boburning/pinch64/issues/2534) tests it against results the project
 already holds.
 
@@ -242,7 +244,7 @@ the first: a required check, fix-forward, and two code failures on `main` in abo
 
 | # | Opportunity | Benefit | Confidence | Cost | Risk | State |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | A deterministic screen for speed candidates on any cloud host | Small effects become visible without the device; several sessions can explore at once | Medium: repeatable beyond doubt; one case where the count had the direction right | One line of inquiry to validate | A proxy trusted too far; the device still decides | [#2534](https://github.com/boburning/pinch64/issues/2534) |
+| 1 | A deterministic screen for speed candidates on any cloud host | Small effects become visible without the device; several sessions can explore at once | Medium: repeatable beyond doubt; on the device, one case where a count had the direction right | One line of inquiry to validate | A proxy trusted too far; the device still decides | [#2534](https://github.com/boburning/pinch64/issues/2534) |
 | 2 | Same-build control and smallest visible difference required by the tool, not remembered | Fewer runs that cannot decide | High: #2475 missed both and said so | Small change to the paired reader | None found | Proposed, with #2534 |
 | 3 | The test profile of `Required` as the workspace default | Local answers in a minute, not a quarter of an hour | High: measured | One manifest line | `cargo test` and `cargo build` no longer share dependency builds | Delivered |
 | 4 | Each required check in one place | A CI change edits code only; the guide shrinks by about 200 lines | High for the cost, medium for the saving | One reviewed documentation PR | Losing an intent that only the prose held | [#2535](https://github.com/boburning/pinch64/issues/2535) |
@@ -324,7 +326,8 @@ Counts of PRs, closed issues and agent activity say nothing about any of this.
 Two side effects. A local `cargo test` and `cargo build` no longer share the builds of their
 dependencies, because the two profiles now differ. Workflows outside `Required` that run
 `cargo test` without setting the level now compile tests at level 1: the Windows libretro package
-and the site, whose test step took 21 seconds of a five-minute limit. The Linux player workflow
+and the site. The reviewer measured about 30 seconds more on the site's job of about a minute,
+within its five-minute limit, because the site tool is no longer built by the test step. The Linux player workflow
 builds the player from the test build's output, so it now sets level 0 as the Windows Slint job
 does, and runs as before.
 

@@ -215,6 +215,8 @@ fn guides_need_every_local_file_folder_heading_and_anchor() -> Result<()> {
         ("docs/GUIDE.md#kept", "docs/MOVED.md#kept"),
         // Outside the fence the example is a reference like any other.
         ("```md\n", "\n"),
+        // An open fence would hide whatever follows it.
+        ("\n```\n", "\n"),
     ] {
         fs::write(root.join("AGENTS.md"), entry.replace(good, bad))?;
         assert!(guides(root).is_err(), "{bad}");
