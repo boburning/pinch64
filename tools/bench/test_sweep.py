@@ -214,6 +214,19 @@ class Sweep(unittest.TestCase):
         self.assertEqual(path.read_text(), "damaged")
         self.assertEqual(self.calls, [])
 
+    def test_short_input_can_be_repaired_without_a_stale_match(self):
+        original = self.first.read_bytes()
+        self.first.write_bytes(original[:-1])
+        _, error = self.run_sweep(self.first, status=1)
+        self.assertIn("length", error)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.cache.iterdir()), [])
+        self.first.write_bytes(original)
+        self.run_sweep(self.first)
+        self.assertEqual(len(self.calls), 2)
+        self.run_sweep(self.first)
+        self.assertEqual(self.calls, [])
+
     def test_swapped_content_is_bound_to_canonical_identity(self):
         raw = self.first.read_bytes()
         expected = hashlib.sha256(raw).hexdigest()

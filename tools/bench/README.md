@@ -3723,6 +3723,11 @@ python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --tim
   "$comparison/idle.z64" "$comparison/tone.z64"
 ```
 
+Before hashing an image, the sweep checks the loader's 4 KiB to 252 MiB
+size range and requires complete swap units. The raw dump identifies the
+checkpoint. The canonical big-endian digest identifies the cartridge in
+each report.
+
 Each fresh case compares both v2 reports through `bench.py`, including
 input digests, port observations, audio, state and save evidence. Use
 `--input SCRIPT` for a shared route. For compiled RSP blocks, supply
