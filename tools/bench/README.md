@@ -2366,10 +2366,12 @@ from retire records alone, before the bus log of that issue exists.
   - For a function that jumps through a register, three or more words in
     a row, near the section in the image, that are addresses of
     instructions after its start and before the next start that is no
-    sweep's are its jump table. An address whose word is
-    `addiu sp, sp, -N` or a reserved word is in no table. A start that a
-    sweep gave at or before the last such target is dropped and not
-    swept again.
+    sweep's are its jump table. The lowest must lie at most 0x2000 bytes
+    past the end of the code reached so far: the cases of a switch follow its
+    jump, and words that point farther on belong to other code or are
+    data. An address whose word is `addiu sp, sp, -N` or a reserved word
+    is in no table. A start that a sweep gave at or before the last such
+    target is dropped and not swept again.
   - Retired code after such a function, before the next start, joins it.
 - **Sweep.** Unmapped code between two functions of a section is cut into
   functions: each starts at the first word that is not zero and must reach
