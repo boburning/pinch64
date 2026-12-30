@@ -2315,9 +2315,11 @@ from retire records alone, before the bus log of that issue exists.
   a game copied from the cartridge to RAM is found this way, and two
   overlays that ran at one address become two sections. All code placed
   at one offset is one section.
-  - A word that the image holds at most 8 times is an anchor. A run goes
-    on over gaps of up to 0x10000 bytes with nothing retired, and ends
-    after 8 retired words in a row that the image lacks.
+  - A word that the image holds at most 8 times is an anchor. Up to 64
+    times is enough where the others lie in aligned 256-byte blocks that
+    repeat an earlier block. A run goes on over gaps of up to 0x10000
+    bytes with nothing retired, and ends after 8 retired words in a row
+    that the image lacks.
   - A placement needs three different anchors among at least eight words
     that the image holds, and the image must hold nine in ten of the
     retired words between the first and the last anchor.
