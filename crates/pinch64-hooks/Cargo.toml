@@ -1,0 +1,20 @@
+[package]
+name = "pinch64-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Optional per-clone Codex and Git advice"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+anyhow.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+regex.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+shlex = "2.0.1"
+tempfile.workspace = true

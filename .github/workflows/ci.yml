@@ -55,19 +55,29 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          selector=tools/ci/select_checks.py
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # A PR cannot authorize omissions with its own selector.
-            selector="$RUNNER_TEMP/select_checks.py"
-            if [[ "$GITHUB_BASE_REF" != main ||
-                  "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
-               ! git cat-file blob "$PR_BASE:tools/ci/select_checks.py" > "$selector"; then
-              echo "Cannot confirm the merge and base selector. Running all checks."
-              printf '%s\n' native=true advisories=true >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          # Bootstrap before toolchain setup. Never run Cargo or resolve a
+          # toolchain from a PR checkout to decide which checks it may omit.
+          expected=$'^native=(true|false)\nadvisories=(true|false)$'
+          ref=
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main &&
+                "$(git rev-list -1 --parents HEAD)" == "$GITHUB_SHA $PR_BASE $PR_HEAD" ]]; then
+            ref="$PR_BASE"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                  "$GITHUB_REPOSITORY" == boburning/pinch64 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then
+            ref="$GITHUB_SHA"
           fi
-          python3 -I "$selector"
+          if [[ "$ref" =~ ^[0-9a-f]{40}$ ]] &&
+             git cat-file blob "$ref:tools/ci/select_checks.rs" > "$RUNNER_TEMP/select_checks.rs" &&
+             (cd "$RUNNER_TEMP" && RUSTUP_AUTO_INSTALL=0 rustc --edition=2021 select_checks.rs -o select_checks) &&
+             selection=$("$RUNNER_TEMP/select_checks") &&
+             [[ "$selection" =~ $expected ]]; then
+            printf '%s\n' "$selection" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "Cannot verify the selector. Running all applicable checks."
+            advisories=true
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then advisories=false; fi
+            printf '%s\n' native=true "advisories=$advisories" >> "$GITHUB_OUTPUT"
+          fi
 
   checks:
     name: Repository checks
@@ -90,12 +100,12 @@ jobs:
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Check contributor setup and public cartridges
-        run: cargo test --locked --profile dev -p pinch64-repo -p pinch64-xtask -p pinch64-fixtures -p pinch64-ci
+        run: cargo test --locked --profile dev -p pinch64-repo -p pinch64-xtask -p pinch64-fixtures
       - name: Check the conformance result parser
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
-      - name: Check offline development hooks
-        run: python3 -I -B -m unittest discover -s tools/hooks
-      - name: Check native check selection
+      - name: Check offline hooks, trusted selection and Required
+        run: cargo test --locked --profile dev -p pinch64-hooks -p pinch64-ci
+      - name: Check CI tools
         run: python3 -I -B -m unittest discover -s tools/ci
       - name: Check repository skills and generated discovery files
         run: |

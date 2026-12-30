@@ -6,6 +6,7 @@ members = [
     "crates/pinch64-desktop",
     "crates/pinch64-fixtures",
     "crates/pinch64-headless",
+    "crates/pinch64-hooks",
     "crates/pinch64-host",
     "crates/pinch64-libretro",
     "crates/pinch64-native",
@@ -43,6 +44,8 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 getrandom = "0.4.4"
 hex = "0.4.3"
 regex = "1.13.2"
+rustix = "1.1.6"
+signal-hook = { version = "0.4.6", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 # The host uses the upstream unstable ZipIterable API.

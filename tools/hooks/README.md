@@ -8,32 +8,46 @@ and outgoing files yourself before publishing.
 
 ## Setup
 
-Use Python 3.9+, Git 2.31+ and a trusted, conventional non-bare checkout.
-The hooks are ready for everyday advisory use on Linux. Native macOS
-verification remains open in [#1388](https://github.com/boburning/pinch64/issues/1388).
-Windows activation is disabled. This guide covers local Codex and Git only.
+Use a trusted conventional non-bare checkout, Git 2.31+ and the
+[project Rust toolchain](../../docs/DEVELOPMENT.md#bootstrap-and-build-inputs).
+The [Rust helper](../../crates/pinch64-hooks/src/main.rs) is optional. Its
+installed commands and Git wrappers run without Cargo or Python. Keep Git
+and rustfmt on a trusted absolute `PATH` outside the checkout.
 
-Review the sources and [Codex hook behavior](https://learn.chatgpt.com/docs/hooks)
-before installing. Run from the repository root. Select either or both integrations.
+Linux has synthetic Rust regression coverage. Client qualification of the
+previous Python version does not cover a replacement executable. Recheck the
+events you use in your local client. Native macOS verification remains open in
+[#1388](https://github.com/boburning/pinch64/issues/1388), and Windows
+activation remains disabled.
+
+Review the helper, [selector](../ci/select_checks.rs),
+[template](codex-hooks.template.json) and
+[Codex hook behavior](https://learn.chatgpt.com/docs/hooks) before installing.
+From the root of the reviewed checkout, select one or both integrations.
 
 ```sh
-python3 -I tools/hooks/manage.py doctor
-python3 -I tools/hooks/manage.py install --codex
-python3 -I tools/hooks/manage.py install --git
-python3 -I tools/hooks/manage.py status
+cargo xtask hooks doctor
+cargo xtask hooks install --codex --git
+cargo xtask hooks status
 ```
 
-Installation affects the clone and its linked worktrees. It writes a private
-content-addressed Python archive, generates an ignored `.codex/hooks.json`
-in the main checkout and installs the selected Git wrappers in the common
-hooks directory. Codex installation also creates an executable
-`pinch64-hooks` in the common Git directory for explicit local commands. Existing hook files or a custom Git hooks path need manual
-reconciliation. No global configuration is changed. Keep the interpreter,
-state location and checkout stable. Use the same trusted absolute
-`XDG_STATE_HOME` across sessions, outside any checkout. Defaults are
-`~/.local/state` on Linux and `~/Library/Application Support` on macOS.
-The account owning that directory can change the installed code. Protect it
-like any local executable.
+The management command runs `cargo run --locked --quiet -p pinch64-hooks --`
+with your arguments. Only that helper and the task dispatcher build. It copies
+the running executable into owner-only state as
+`pinch64-hooks/<clone-key>/<sha256>.bin`. Keep the state root and clone
+location stable. Use the same trusted absolute `XDG_STATE_HOME` across
+sessions, outside any checkout. The defaults are `~/.local/state` on Linux
+and `~/Library/Application Support` on macOS. Protect the account owning
+that directory like any local executable.
+
+- Codex gets an ignored `.codex/hooks.json` in the main checkout. Explicit
+  commands use `pinch64-hooks` in the common Git directory.
+- Git gets `pre-commit` and `pre-push` wrappers in the common hooks directory.
+  They report unavailable checks without blocking Git.
+- All entrypoints refer to the private copy by absolute path. Changes to
+  worktree sources or Cargo builds do not update installed events. No global
+  configuration changes. Reconcile existing hook files or a custom Git hooks
+  path before installing.
 
 Restart Codex in a trusted project. Review the exact commands with `/hooks`.
 Confirm the intended sources are present once and trusted, including when
@@ -42,32 +56,38 @@ Codex can discover the main checkout's hooks without copying the generated
 configuration. For older revisions or sparse checkouts missing that directory,
 run `mkdir -p .codex` at the worktree root before starting Codex.
 
-Status and doctor verify installed files, executable permissions and Git’s effective hook paths. The
-client owns trust and can skip changed definitions. No approval applies to
-future code automatically.
+Status and doctor verify installed files, executable permissions and Git’s
+effective hook paths. The client owns trust and can skip changed definitions.
+Review source changes before updating. Repeat trust review after any change.
 
 ```sh
-python3 -I tools/hooks/manage.py update
-python3 -I tools/hooks/manage.py rollback
-python3 -I tools/hooks/manage.py uninstall
-python3 -I tools/hooks/manage.py purge
+cargo xtask hooks update
+cargo xtask hooks rollback
+cargo xtask hooks uninstall
+cargo xtask hooks purge
 ```
 
-Review source changes before updating. Repeat trust review after any change.
-Updates replace individual files atomically and restore previous files on a
-handled failure. Rollback selects the preceding distinct installation.
-Uninstall removes the owned entrypoints. Locally edited files are preserved
-and must be reconciled first. Purge separately deletes this clone's session
-records and cancellation markers, including linked worktrees. Stop active
-sessions and runners first. Versioned
-archives remain in the private state directory after removal.
+An update keeps the selected integrations. It replaces individual files
+atomically and restores previous files on a handled failure. Rollback selects
+the preceding distinct installation. For an existing Python installation,
+finish active processes first, then use `cargo xtask hooks update`. The
+installer recognizes the preceding snapshot without running it. Rolling
+back to that version still requires its original archive and interpreter.
+Uninstall older unrecognized layouts with the corresponding reviewed manager
+before installing.
+
+Uninstall removes owned entrypoints. Locally edited files are preserved
+and must be reconciled first. Versioned binaries and any older Python
+archives remain in the private state directory after removal. Purge separately
+deletes this clone's session records and cancellation markers, including
+linked worktrees. Stop active sessions and runners before purging.
 
 ## Handoffs and checks
 
 Startup reports checkout type, local branch and change counts. Upstream
 counts can be stale. Verify current ownership, issue and PR state separately.
 Use the installed launcher from **any checkout**, especially a linked
-checkout at an older revision. It uses the same reviewed archive as the
+checkout at an older revision. It uses the same reviewed binary as the
 hooks. It accepts `CODEX_THREAD_ID` or an explicit `--session ID`.
 Save a single line of JSON on stdin to **replace** the optional notes.
 
@@ -79,13 +99,10 @@ printf '%s\n' '{"objective":"Reproduce mismatch","next":"Compare first differing
 "$hooks" checkpoint --clear
 ```
 
-The checkout’s `tools/hooks/run.py` and `manage.py checkpoint` are also
-usable when they match the installation. No update rewrites old working
-trees. Old scripts may still display obsolete successes and cannot observe
-new cancellations. The current reader imports validated legacy notes for
-that checkout and retires old process verdicts. Subsequent writes by old
-scripts use separate files. Finish old processes before upgrading. Use a
-current manager for installation changes and diagnostics.
+Existing v2 records remain readable. For older formats the current reader
+imports validated legacy notes and retires old process verdicts. Old scripts
+in other checkouts may display obsolete successes and miss cancellations.
+Use the installed launcher for handoffs and checks in every worktree.
 
 `checkpoint --clear` removes notes, activity and completed history in that
 checkout. It preserves unfinished processes and session cancellation.
@@ -124,11 +141,16 @@ command and assess the output directly.
 ```sh
 hooks="$(git rev-parse --path-format=absolute --git-common-dir)/pinch64-hooks"
 "$hooks" run -- cargo fmt --all -- --check
-"$hooks" run -- python3 -I -B -m unittest discover -s tools/hooks
+"$hooks" run -- cargo test --locked -p pinch64-hooks
 ```
 
 Recognized commands include common Cargo test, Clippy and formatting checks,
-Python unittest, skill maintenance, the CI waiter and headless case runs.
+`cargo xtask skills`, `cargo xtask ci wait`, headless case runs and Python
+unittest where separately installed. The explicit command inherits your
+environment. Direct INT and TERM signals are forwarded to the child. Signal
+exits are recorded as negative signal numbers, while the launcher returns
+128 plus the signal. A final checkpoint error warns without changing an
+already completed command’s exit.
 A negative control requires inspection of its expected mismatch. Keep one
 [CI wait](../../docs/DEVELOPMENT.md#wait-for-ci) per head with the owner.
 Each runner generates a unique execution ID. `checkpoint --show` lists
@@ -191,14 +213,16 @@ clients and tools outside the hook path can evade detection. Use normal
 sandboxing and keep private inputs outside development paths.
 
 Pre-commit inspects index objects, including partially staged Rust files.
-Rust formatting uses rustfmt on stdin with the workspace edition. The full
+Rust formatting uses rustfmt on stdin with the workspace edition and
+the toolchain used at installation when built through rustup. It runs from
+private state with rustup auto-install disabled. The full
 Cargo formatting check remains authoritative. Pre-push checks reachable
 outgoing changes including intermediate commits, even for multiple refs.
 New refs or missing bases trigger a scan of available local history. Shallow
 clones and timeouts can leave checks incomplete. Private path detection uses
 known names, directories and extensions. It cannot recognize arbitrary
 renamed data or secrets embedded in source. Public image exceptions require
-reviewed exact paths, modes and SHA-256 digests in `protection.py`.
+reviewed exact paths, modes and SHA-256 digests in [protection.rs](../../crates/pinch64-hooks/src/protection.rs).
 
 ## Verification and maintenance
 
@@ -211,7 +235,7 @@ verify the affected behavior in the client. The `Required` CI check runs this
 offline regression suite.
 
 ```sh
-python3 -I -B -m unittest discover -s tools/hooks
+cargo test --locked -p pinch64-hooks
 ```
 
 For a timing smoke check, clone locally, install both integrations in a

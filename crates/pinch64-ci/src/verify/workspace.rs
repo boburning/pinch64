@@ -21,6 +21,8 @@ const WORKSPACE: &[&str] = &[
     "pinch64-fixtures",
     "--exclude",
     "pinch64-ci",
+    "--exclude",
+    "pinch64-hooks",
 ];
 const PLAYER: &[&str] = &["-p", "pinch64-player", "--lib"];
 

@@ -12,6 +12,7 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   doctor       Check prerequisites for a chosen workflow
   roms         Write the public benchmark cartridges
   setup        Install the pinned tools for a chosen workflow
+  hooks        Manage the optional per-clone Codex and Git hooks
 
 Run a command with --help for its options.";
 
@@ -23,6 +24,7 @@ fn main() {
         Some("ci") => "pinch64-ci",
         Some("setup" | "doctor") => "pinch64-repo",
         Some("roms") => "pinch64-fixtures",
+        Some("hooks") => "pinch64-hooks",
         _ => {
             eprintln!("Unknown task {task:?}\n{HELP}");
             std::process::exit(2)

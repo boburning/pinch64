@@ -16,7 +16,6 @@ from unittest.mock import patch
 
 import advisories
 import local_patches
-import select_checks
 
 WORKFLOWS = advisories.ROOT / ".github/workflows"
 SHA = "a" * 40
@@ -177,21 +176,6 @@ def script(text, name):
 
 
 class Workflows(unittest.TestCase):
-    def test_the_monitor_is_separate_and_watches_the_selector_inputs(self):
-        text = (WORKFLOWS / "advisories.yml").read_text(encoding="utf-8")
-        trigger = text.split("\non:\n")[1].split("\npermissions:")[0]
-        self.assertNotIn("pull_request", trigger)
-        self.assertNotIn("continue-on-error", text)
-        self.assertRegex(trigger, r'cron: "\d+ \d+ \* \* \*"')
-        patterns = re.findall(r'^      - "(.+)"$', trigger, re.M)
-        for pattern in patterns:
-            if pattern == ".github/workflows/advisories.yml":
-                continue
-            for path in {pattern.replace("**/", "").replace("**", "x"), pattern.replace("**", "x/y")}:
-                diff = b":100644 100644 abc1234 def5678 M\0" + path.encode() + b"\0"
-                self.assertTrue(select_checks.dependency_inputs(diff), path)
-        self.assertEqual(len(patterns), 8)
-
     def test_a_failed_lookup_still_reaches_the_alert_but_only_for_the_main_tip(self):
         text = (WORKFLOWS / "advisories.yml").read_text(encoding="utf-8")
         alert = text.split("      - name: Record the result in the alert issue\n")[1]

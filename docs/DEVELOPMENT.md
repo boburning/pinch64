@@ -131,7 +131,6 @@ the chosen interpreter (`python` on Windows). For example, the full
 `python3 -I -B -m unittest discover -s tools/package`.
 
 - The [libretro build](../tools/package/README.md#libretro-core),
-  [local hooks](../tools/hooks/README.md#setup),
   [skill maintenance](SKILLS.md#authoring-and-maintenance),
   [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
   each support Python 3.9+. Keep the interpreter and native tools required
@@ -1321,7 +1320,7 @@ jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
 long job well under its 20-minute timeout: when one grows near it, move steps
 or split it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
-build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
+build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.rs)
 can omit native package setup and Rust lint/build/test execution only for two
 kinds of complete tested merge diff.
 
@@ -1332,24 +1331,32 @@ kinds of complete tested merge diff.
   inventory. Mixing an inventory edit with any other change runs full CI.
 
 For PRs to `main`, the selection step checks the tested merge and both parents
-against the event, then runs the base commit's selector. If it cannot confirm those
-inputs, or for a different base, it requests all native checks. CI changes need
-independent review against the accepted base contract.
+against the event, extracts the base commit's single Rust source with Git and
+compiles it in `RUNNER_TEMP` using the runner's existing `rustc`. This step runs
+before project toolchain setup, outside the PR checkout with rustup downloads
+disabled. No Cargo command or PR-provided selector decides omissions. An older
+base without the helper, a different base, compilation failure or ambiguous
+output selects the full PR checks. CI changes need independent review against
+the accepted base contract.
 
 Site presentation and tooling changes run full CI. Keep the
 [site checks](../tools/site/README.md#local-verification) for affected edits.
 
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
-selector uses read-only Actions access and the [preview check](../tools/ci/preview_ci.py)
-to require a successful `main` push and matching `Required` job for that
+selector checks the event with `jq`. Only an eligible push on trusted `main`
+can invoke `cargo xtask ci required-state <parent>` with read-only Actions
+access. This [shared check](../crates/pinch64-ci/src/lib.rs) requires a
+successful `main` push and matching `Required` job for that
 exact parent. A missing, ambiguous, unfinished, canceled or failed result
 runs the full suite. Consecutive qualifying edits can carry forward verified
 native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 
-Whitespace, Python tool checks (including offline hook tests), workflow lint,
-Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
+Whitespace, repository tool tests (including offline hooks and selector),
+workflow lint, Rust formatting and the dependency ban, license and source
+policy always run. Reproduce the hook and CI checks on Linux with Git,
+Bash, `jq` and `cargo test --locked -p pinch64-hooks -p pinch64-ci`. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Manual runs
@@ -1624,8 +1631,10 @@ separate paths alone do not establish exclusive ownership.
 ### Start or resume
 
 The [optional local hooks](../tools/hooks/README.md) can supply local orientation,
-private handoffs and advisory check results. Verify current evidence and ownership
-when resuming. All steps work without these hooks.
+private handoffs and advisory check results. Manage them from a reviewed checkout
+with `cargo xtask hooks`. Events run a versioned private binary shared across
+worktrees. Verify current evidence and ownership when resuming. All steps work
+without these hooks.
 
 For desktop product work, start with the [Slint frontend](../crates/pinch64-slint/README.md),
 [Rust player service](../crates/pinch64-player/README.md) and

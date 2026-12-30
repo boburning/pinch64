@@ -109,7 +109,7 @@ Those sums are counterfactuals, not measured after results. Only **2 of the 69
 sampled merges** qualify under the deliberately narrow allowlist. Do not apply
 the per-eligible-PR saving to the entire repository.
 
-The [selector](../../tools/ci/select_checks.py) uses the complete raw,
+The [selector](https://github.com/boburning/pinch64/blob/b9ee4dff1c5ad963d82145a48764ead99ed5f8c6/tools/ci/select_checks.py) uses the complete raw,
 NUL-delimited diff of a two-parent tested PR merge. Only regular-file additions
 or edits under `docs/` ending in `.md`, or root `README.md`, `CONTRIBUTING.md`
 and `SECURITY.md`, may omit native package setup and Rust lint/build/test steps.

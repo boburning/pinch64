@@ -129,6 +129,21 @@ The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
 dispositions. Use normal reviewed updates; skill instructions are not trusted
 merely because they come from an official or popular collection.
 
+The [optional hook helper](../tools/hooks/README.md) is a non-default
+workspace member for Linux and macOS. It uses
+[shlex](https://github.com/comex/rust-shlex) for shell words and launcher
+quoting, [rustix](https://github.com/bytecodealliance/rustix) for no-follow
+file access and process groups, and [getrandom](https://github.com/rust-random/getrandom)
+for per-invocation identities. [signal-hook](https://github.com/vorner/signal-hook)
+uses its atomic flag API for runner interruption with default features disabled.
+It reuses `signal-hook-registry` and `libc`. These crates offer MIT or Apache-2.0
+terms. Hook dependencies do not enter the emulator through this helper.
+
+The [early CI selector](../tools/ci/select_checks.rs) needs only the Rust
+standard library to compile. Its Git parser also supplies the installed
+helper. The [selection contract](DEVELOPMENT.md#ci-and-merge-contract)
+describes when the runner additionally needs `jq` and Cargo.
+
 ### Standalone ZIP loading
 
 `pinch64-host` uses the MIT-licensed `zip` 9.10.1

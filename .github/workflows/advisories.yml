@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     # Reassess promptly after a repair or another dependency change.
-    # Keep in step with dependency_inputs in tools/ci/select_checks.py.
+    # Keep in step with dependency_input in tools/ci/select_checks.rs.
     branches: [main]
     paths:
       - "**/Cargo.lock"
@@ -21,6 +21,17 @@ on:
       - ".github/workflows/advisories.yml"
       - "tools/ci/advisories.py"
       - "tools/ci/local_patches.py"
+      - "tools/ci/select_checks.rs"
+      - "crates/pinch64-ci/**"
+      - "crates/pinch64-xtask/**"
+      - "crates/pinch64-repo/**"
+      - "tools/ci/aux-tools.toml"
+      - "crates/pinch64-package/src/main.rs"
+      - "crates/pinch64-package/src/lib.rs"
+      - "crates/pinch64-package/src/advisories.rs"
+      - "crates/pinch64-package/src/advisories/**"
+      - "crates/pinch64-package/src/inputs.rs"
+      - "crates/pinch64-package/src/inputs/**"
 
 permissions:
   contents: read
