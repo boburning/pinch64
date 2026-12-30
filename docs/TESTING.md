@@ -3832,6 +3832,7 @@ Linux host with the [renderer inputs](DEVELOPMENT.md#parallel-rdp-fixtures):
 ```sh
 cargo test --locked -p pinch64-core
 cargo test --locked -p pinch64-core --features native-rsp --lib --test cartridge_ipl3
+cargo test --locked -p pinch64-core --features compiled-cpu --lib reference::fast
 cargo test --locked --release -p pinch64-core --test console_cop1_hashes -- --ignored
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
