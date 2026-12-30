@@ -285,11 +285,12 @@ fn cartridge_bitrate_before_the_dac_rate_is_checked_when_a_buffer_is_submitted()
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
     expect_store_refusal(&mut machine, 10, 0xffff_ffff_a450_0004);
 
-    // Zero stops the bit clock and is refused with no buffer queued.
+    // Zero stops the bit clock. A program may do that while nothing plays,
+    // but the AI_LEN that would play a buffer is refused.
     words[3] = 0x340a_0000; // ori t2, zero, 0
     words[5] = 0x340a_044f; // ori t2, zero, 1103
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-    expect_store_refusal(&mut machine, 4, 0xffff_ffff_a450_0014);
+    expect_store_refusal(&mut machine, 10, 0xffff_ffff_a450_0004);
 }
 
 #[test]

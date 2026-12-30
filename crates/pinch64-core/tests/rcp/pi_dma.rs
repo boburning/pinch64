@@ -83,7 +83,7 @@ fn complete(machine: &mut Machine, instructions: u64) {
 }
 
 fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) -> [u32; 10] {
-    let page_register = if (0x1fd0_0000..0x8000_0000).contains(&source) {
+    let page_register = if (0x1000_0000..0x8000_0000).contains(&source) {
         0xad09_001c // sw t1, PI_BSD_DOM1_PGS(t0)
     } else {
         0xad09_002c // sw t1, PI_BSD_DOM2_PGS(t0)
@@ -104,7 +104,12 @@ fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) ->
 
 #[test]
 fn outbound_pi_transfer_to_an_unselected_device_completes_and_replays() {
-    for (source, save) in [(0x0800_127e, 1), (0x0500_127e, 3), (0x2000_127e, 3)] {
+    for (source, save) in [
+        (0x0800_127e, 1),
+        (0x0500_127e, 3),
+        (0x2000_127e, 3),
+        (0x1f80_127e, 3), // past the mounted image
+    ] {
         // RDRAM row remaining: 8, then 128 bytes. The selected domain has 256-byte
         // pages. The two buffers cost 23 and 143 RCP clocks respectively.
         // The second buffer crosses the external page at $1300.
@@ -467,6 +472,31 @@ fn pi_dma_past_image_respects_the_rom_and_is_viewer_responder_boundaries() {
             },
             "source {source:#x}"
         );
+        assert_eq!(machine.state_digest(), before);
+    }
+
+    // RDRAM to PI needs a span that no board answers.
+    for source in [
+        0x1000_187c, // the image itself
+        0x13fe_fffe, // ends in the IS-Viewer window
+        0x13ff_0000,
+        0x1fbf_fffe, // leaves the ROM aperture
+    ] {
+        let mut start = start_rom_open_bus(source, 4);
+        start[9] = 0xad09_0008; // PI_RD_LEN
+        let mut machine = fixture(&start);
+        machine.attach_is_viewer().unwrap();
+        complete(&mut machine, start.len() as u64 - 1);
+        let before = machine.state_digest();
+        let report = run(&mut machine, 1);
+        assert_eq!(report.retired, 0, "source {source:#x}");
+        assert!(matches!(
+            report.exit,
+            ExecutionExit::UnsupportedAddress {
+                access: Access::Store,
+                ..
+            }
+        ));
         assert_eq!(machine.state_digest(), before);
     }
 

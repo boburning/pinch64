@@ -3906,13 +3906,27 @@ impl Machine {
             self.store_repeat_merge(address, physical, self.cpu.gpr[register], transfer)?;
             return Ok(InstructionFlow::Sequential);
         }
+        let offset = physical.0 & 3;
         let (physical, lanes) = Self::merge_lanes(physical, transfer.width, transfer.left);
         let mapped = TranslatedAddress { physical, cached };
+        // LWL, LWR, SWL and SWR are one command for part of an aligned word.
+        let one_word = transfer.width == 4 && !cached;
         let mut bytes = self.cpu.gpr[register].to_be_bytes();
         if transfer.access == Access::Load {
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
             let cached = mapped.cached;
-            self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            let word = if one_word {
+                self.read_bus_word(address, physical)?
+            } else {
+                None
+            };
+            if let Some(word) = word {
+                let lane = (physical.0 & 3) as usize;
+                let width = lanes.len();
+                bytes[lanes].copy_from_slice(&word[lane..lane + width]);
+            } else {
+                self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            }
             if cached {
                 self.charge_load_interlock(register);
             }
@@ -3925,6 +3939,14 @@ impl Machine {
                     value
                 },
             );
+        } else if one_word && let Some(start) = self.store_bus_word(physical) {
+            let word = self.cpu.gpr[register] as u32;
+            let word = if transfer.left {
+                word >> (8 * offset)
+            } else {
+                word << (8 * (3 - offset))
+            };
+            self.write_uncached_lanes(address, start, word, lanes.len())?;
         } else {
             self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
@@ -4100,39 +4122,67 @@ impl Machine {
         }
     }
 
+    /// The word an uncached load within one aligned word puts on SysAD, for a
+    /// target that answers whole words. The CPU takes its bytes from the lanes
+    /// of the original address. `None` leaves the load to RDRAM.
+    fn read_bus_word(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Result<Option<[u8; 4]>, ExecutionExit> {
+        // PI starts its two halfwords at the halfword-aligned address.
+        let halfword = PhysicalAddress(physical.0 & !1);
+        if let Some(word) = self
+            .read_cartridge_data_word(halfword)
+            .or_else(|| self.read_pi_open_bus(halfword))
+        {
+            return Ok(Some(word.to_be_bytes()));
+        }
+        // SI and supported on-chip RCP addresses return an aligned word.
+        if Si::is_pif_address(physical) || self.uses_rcp_word_lanes(physical) {
+            let aligned = PhysicalAddress(physical.0 & !3);
+            return self
+                .read_uncached_word(address, aligned, Access::Load)
+                .map(|word| Some(word.to_be_bytes()));
+        }
+        Ok(None)
+    }
+
+    /// Whether the PI takes an uncached store of the bus word at `bus_word`.
+    fn stores_cartridge_pio(&self, bus_word: PhysicalAddress) -> bool {
+        let save = self.cartridge_save.as_ref();
+        self.pi.is_some()
+            && (Pi::cartridge_pio_word(bus_word)
+                || Pi::sram_pio_word(bus_word, save)
+                || Pi::ignored_save_pio_word(bus_word, save))
+    }
+
+    /// Where an uncached store within one aligned word starts, for a target
+    /// that takes the whole SysAD word. The PI bus starts at the addressed
+    /// halfword. On-chip word-only registers align down to a full word.
+    fn store_bus_word(&self, physical: PhysicalAddress) -> Option<PhysicalAddress> {
+        let halfword = PhysicalAddress(physical.0 & !1);
+        if self.stores_cartridge_pio(halfword) {
+            return Some(halfword);
+        }
+        ((Si::is_pif_address(physical) && self.cartridge_si.is_some())
+            || self.uses_rcp_word_lanes(physical))
+        .then_some(PhysicalAddress(physical.0 & !3))
+    }
+
     fn read_data<const WIDTH: usize>(
         &mut self,
         address: VirtualAddress,
         mapped: TranslatedAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
-        if matches!(WIDTH, 1 | 2) && !mapped.cached {
-            // PI starts its two halfwords at the halfword-aligned address.
-            // The CPU still extracts a lane using the original address.
-            let aligned = PhysicalAddress(mapped.physical.0 & !1);
-            if let Some(word) = self
-                .read_cartridge_data_word(aligned)
-                .or_else(|| self.read_pi_open_bus(aligned))
-            {
-                let word = word.to_be_bytes();
-                let lane = (mapped.physical.0 & 3) as usize;
-                return Ok(word[lane..lane + WIDTH]
-                    .try_into()
-                    .expect("aligned PI lane"));
-            }
-        }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
-            && (Si::is_pif_address(mapped.physical) || self.uses_rcp_word_lanes(mapped.physical))
+            && let Some(word) = self.read_bus_word(address, mapped.physical)?
         {
-            // SI and supported on-chip RCP addresses return an aligned word.
-            let aligned = PhysicalAddress(mapped.physical.0 & !3);
-            let bytes = self
-                .read_uncached_word(address, aligned, Access::Load)?
-                .to_be_bytes();
             let lane = (mapped.physical.0 & 3) as usize;
-            return Ok(bytes[lane..lane + WIDTH]
+            return Ok(word[lane..lane + WIDTH]
                 .try_into()
-                .expect("aligned RCP word lane"));
+                .expect("aligned bus lane"));
         }
         let mut bytes = [0; WIDTH];
         self.read_ram_bytes(address, mapped, &mut bytes)?;
@@ -4190,15 +4240,10 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        let bus_word = PhysicalAddress(mapped.physical.0 & !1);
-        let save = self.cartridge_save.as_ref();
-        let cartridge_pio = self.pi.is_some()
-            && (Pi::cartridge_pio_word(bus_word)
-                || Pi::sram_pio_word(bus_word, save)
-                || Pi::ignored_save_pio_word(bus_word, save));
         if WIDTH == 8
             && !mapped.cached
-            && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
+            && (self.stores_cartridge_pio(mapped.physical)
+                || self.uses_rcp_word_lanes(mapped.physical))
         {
             // The RCP accepts the upper word placed on SysAD first.
             return self.write_uncached_lanes(
@@ -4210,18 +4255,12 @@ impl Machine {
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
-            && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
-                || cartridge_pio
-                || self.uses_rcp_word_lanes(mapped.physical))
+            && let Some(start) = self.store_bus_word(mapped.physical)
         {
-            // The PI bus starts at the addressed halfword. On-chip
-            // word-only registers align down to a full word.
-            let address_mask = if cartridge_pio { !1 } else { !3 };
-            let aligned = PhysicalAddress(mapped.physical.0 & address_mask);
             let lane = (mapped.physical.0 & 3) as usize;
             // SysAD shifts the full low GPR word into its lane.
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
-            return self.write_uncached_lanes(address, aligned, word, WIDTH);
+            return self.write_uncached_lanes(address, start, word, WIDTH);
         }
         self.write_scalar_ram::<WIDTH>(address, mapped, value)
     }

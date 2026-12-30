@@ -49,8 +49,9 @@ struct CartridgeFifo {
 
 /// Whether one 66-half-period serial frame fits a DAC sample period of
 /// `dac_rate + 1` clocks. The existing setting 15 is accepted at any rate.
+/// Setting 0 stops the bit clock, so no frame fits it.
 fn serial_frame_fits(half_period: u8, dac_rate: u16) -> bool {
-    half_period == 16 || 66 * u32::from(half_period) <= u32::from(dac_rate) + 1
+    half_period == 16 || half_period > 1 && 66 * u32::from(half_period) <= u32::from(dac_rate) + 1
 }
 
 /// A deadline kept across a rate change: frame `frame` of the active chain
@@ -203,14 +204,10 @@ impl Ai {
             0x14 => {
                 if let Some(fifo) = &mut self.cartridge {
                     // AI_BITRATE sets the serial half period, not the PCM
-                    // width. Zero stops the bit clock. A queued or playing
-                    // buffer needs the frame to fit the current DAC rate.
-                    // Otherwise the AI_LEN that fills an empty FIFO checks it.
+                    // width. A queued or playing buffer needs the frame to
+                    // fit the current DAC rate. Otherwise the AI_LEN that fills an empty FIFO checks it.
                     let half_period = (value & 0x0f) as u8 + 1;
-                    if half_period == 1
-                        || (self.transfer.is_some()
-                            && !serial_frame_fits(half_period, self.dac_rate))
-                    {
+                    if self.transfer.is_some() && !serial_frame_fits(half_period, self.dac_rate) {
                         return false;
                     }
                     fifo.half_period = Some(half_period);

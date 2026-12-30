@@ -16,6 +16,9 @@ pub(super) const RESET_INFO: u8 = 0xff;
 pub(super) const RTC_STATUS: u8 = 0x06;
 pub(super) const RTC_READ: u8 = 0x07;
 pub(super) const RTC_WRITE: u8 = 0x08;
+/// PixelFX N64 Game ID. A video mod listens for it on the wire. Nothing
+/// answers it.
+pub(super) const GAME_ID: u8 = 0x1d;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -118,7 +121,7 @@ fn supported(
     match channel {
         port if port < PORTS && ports[port] == PortDevice::Controller => matches!(
             (tx, rx, command),
-            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
+            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3) | (11, 1, GAME_ID)
         ),
         // A mouse answers Info, reset and reads. It gives Pak commands no
         // answer.
