@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "project": "https://github.com/users/boburning/projects/3",
-  "read_started_at": "2026-12-30T19:24:35.922976699+00:00",
+  "read_started_at": "2026-12-30T19:30:26.540288144+00:00",
   "issues": {
     "1": {
       "status": "Done",
@@ -1519,7 +1519,7 @@
       "size": null
     },
     "2546": {
-      "status": "In progress",
+      "status": "Done",
       "priority": null,
       "size": null
     },
@@ -1529,12 +1529,12 @@
       "size": null
     },
     "2550": {
-      "status": "Backlog",
+      "status": "Done",
       "priority": null,
       "size": null
     },
     "2552": {
-      "status": "Backlog",
+      "status": "Done",
       "priority": null,
       "size": null
     },
