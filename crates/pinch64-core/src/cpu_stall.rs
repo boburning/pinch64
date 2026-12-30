@@ -386,7 +386,7 @@ impl IndexWriteback {
     // clocks per index. The first four dirty lines cost 10 Count over
     // clean, four clocks beyond the uncontended cost. Thus the first
     // three can leave 3*(21-11) - 4 clocks overlapped at admission.
-    const SERVICE: u8 = 21;
+    pub(crate) const SERVICE: u8 = 21;
     // Hit operations share this by inference. It agrees with HWI1, where
     // three other instructions per line leave 3*(21-14) clocks and four
     // adjacent dirty hits cost no more than four spaced ones.

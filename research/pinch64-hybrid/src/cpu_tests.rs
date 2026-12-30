@@ -570,7 +570,11 @@ fn cache_operations_take_the_time_of_the_line_they_find() {
         }
         for (op, clocks) in cache_times::CODE {
             for (fetched, stalls) in lines.into_iter().zip(clocks) {
-                assert_eq!(run(op, fetched, 0), (stalls, 0), "{op:#x} on {fetched:#x}");
+                assert_eq!(
+                    run(op, fetched, 1 | CHANGED),
+                    (stalls, 1 | CHANGED),
+                    "{op:#x} on {fetched:#x}"
+                );
             }
         }
     });

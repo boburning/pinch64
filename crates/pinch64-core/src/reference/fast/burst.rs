@@ -41,8 +41,8 @@ pub(super) const UNWRITTEN: u32 = 1 << 29;
 pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
 
 /// What CACHE takes to write back a changed line in a row of them, with a loop
-/// of four instructions. One on its own takes 10.
-const WRITE_BACK_IN_A_ROW: u32 = 17;
+/// of four instructions: 17. One on its own takes 10.
+const WRITE_BACK_IN_A_ROW: u32 = cpu_stall::IndexWriteback::SERVICE as u32 - 4;
 
 /// The most entries in [`Burst::posted`].
 pub(super) const POSTED: usize = 128;

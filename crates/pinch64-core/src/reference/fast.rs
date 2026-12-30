@@ -33,9 +33,12 @@
 //!   for Index Load Tag, which finds the lines there;
 //! * integer multiplies and divides, floating-point operations, CACHE, a load
 //!   whose register the next word names and a store before another load or
-//!   store take the clocks that the exact engine charges for them. For CACHE,
-//!   Hit Writeback and Index Writeback Invalidate always take what a changed
-//!   line in a row of them does, and Fill I leaves its time to the next fetch;
+//!   store take the clocks that the exact engine charges for them. Three
+//!   CACHE costs are fixed or simpler. A changed line under Hit Writeback or
+//!   Index Writeback Invalidate always takes what one in a row does, and under
+//!   Hit Writeback Invalidate what one alone does. Fill I leaves its time to
+//!   the next fetch. Create Dirty Exclusive leaves a changed line, so the next
+//!   operation on it costs as much as after a store;
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
