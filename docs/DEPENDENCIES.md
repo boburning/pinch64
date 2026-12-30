@@ -207,7 +207,7 @@ the scope of each build and check.
 ### Standalone player
 
 `pinch64-player` owns the session, controller, progress and audio services.
-On desktop only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
+In the desktop player only `pinch64-slint` depends on the UI toolkit. Build its `pinch64` binary with
 `--features player` to select the reference CPU and native RSP.
 The workspace includes a
 headless binary with the same filename, so select the package explicitly.
@@ -322,7 +322,7 @@ source availability and the complete set of notices before distribution.
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.1 (exact) | `pinch64-native`, optional `pinch64-hybrid` | Compile and run RSP blocks (default in the desktop, libretro and standalone player builds) and opt-in research regions | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
-| `slint` 1.19.1 | `pinch64-android` | Optional debug game UI on Android | No defaults. `std`, `compat-1-18`, `backend-android-activity-06` | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/) |
+| `slint` 1.19.1 | `pinch64-android` | Optional game UI and host window tests | No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
 | `ndk` 0.9.0 | `pinch64-android` | App trace sections in the optional game worker | No defaults. Add `api-level-23` to Slint's existing bindings, within the API 26 minimum | MIT OR Apache-2.0 | [NDK tracing](https://docs.rs/ndk/0.9.0/ndk/trace/) |
 | `skia-bindings` 0.157.0 (exact) | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives | No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |

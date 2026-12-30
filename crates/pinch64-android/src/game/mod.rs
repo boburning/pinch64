@@ -9,6 +9,8 @@ mod confirmation;
 #[cfg(target_os = "android")]
 mod platform;
 mod progress;
+#[cfg(all(test, not(target_os = "android")))]
+mod window_tests;
 
 use pinch64_core::{CartridgeImage, ControllerState};
 use pinch64_host::{

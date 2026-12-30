@@ -59,6 +59,21 @@ activity returns before the queued callback runs. A launched picker can
 pause the activity and still deliver its result once. A shortcut never
 accepts a picker result.
 
+After a failed open, both file actions stay available for retry. In a
+short window the player tightens the spacing and can omit the secondary
+heading. Swipe the explanation to read any overflow. A new message starts
+at the top.
+
+Run `cargo test --locked -p pinch64-android --features game window_tests`
+to check the stopped screen with Slint's software renderer on the host.
+For a [device check](../../android/README.md#device-journey), use a
+disposable authored game. With its save locked by another session, check
+that opening it reports the failure. Rotate, read the explanation, try
+both file actions and cancel. After returning from the system picker,
+read the entire Open game label, including the last letter. Check that
+committed progress is unchanged. Release the lock and retry the same
+document.
+
 The normalized cartridge digest selects the private `.sav` file for
 the cartridge board. Independently, `AutoPak::at_launch` selects a
 dedicated port 1 Controller Pak for `ControllerSave` or `PossibleSave`.

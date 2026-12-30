@@ -15,6 +15,14 @@
 mod game;
 pub mod jni;
 
+#[cfg(feature = "game")]
+mod window {
+    slint::slint! {
+        #[edition = "1.19"]
+        export { GameWindow } from "ui/game.slint";
+    }
+}
+
 use pinch64_core::{ControllerState, ExecutionExit, VideoError};
 use pinch64_host::{self as host, FieldOutcome, LoadError, Session, StateError};
 
