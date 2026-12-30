@@ -25,7 +25,7 @@ tempfile.workspace = true
 time = { workspace = true, features = ["formatting"] }
 toml.workspace = true
 uuid = { version = "1.29.3", default-features = false, features = ["v8"] }
-walkdir = "2.5.0"
+walkdir.workspace = true
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 pinch64-ci = { path = "../pinch64-ci" }
 
@@ -38,5 +38,5 @@ rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["term"] }
-x11rb = { version = "0.14.0", features = ["xtest"] }
+x11rb = { workspace = true, features = ["xtest"] }
 xkeysym = "0.2.1"

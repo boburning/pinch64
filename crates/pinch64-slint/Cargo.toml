@@ -26,7 +26,7 @@ player = [
 clap = { workspace = true, optional = true }
 # Read the platform’s double-click interval, for destructive confirmations, and text size.
 i-slint-backend-selector = { version = "=1.19.1", default-features = false, optional = true }
-image = { version = "0.25.10", default-features = false, optional = true }
+image = { workspace = true, optional = true }
 dirs = { version = "7.0.0", optional = true }
 pinch64-player = { path = "../pinch64-player", optional = true }
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
@@ -41,7 +41,7 @@ slint = { workspace = true, optional = true, features = [
 ] }
 # Ask GitHub for newer releases, only when the player says so. The system
 # decides which certificates it trusts, and `pinch64-room` has the same TLS.
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
+rustls = { workspace = true, optional = true }
 ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"], optional = true }
 
 # Use facilities already built for the Slint player to read system contrast,
@@ -52,7 +52,7 @@ rfd = { version = "=0.18.0", default-features = false, features = ["wayland"], o
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
-x11rb = { version = "0.14.0", optional = true, features = ["dl-libxcb", "dpms", "screensaver"] }
+x11rb = { workspace = true, optional = true, features = ["dl-libxcb", "dpms", "screensaver"] }
 zbus = { version = "5.19.2", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]

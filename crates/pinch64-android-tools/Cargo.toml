@@ -21,6 +21,6 @@ zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 regex.workspace = true
 moxcms = { version = "0.8.2", default-features = false }
-png = "0.18.1"
+png.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 signal-hook.workspace = true
