@@ -392,3 +392,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "training_tests.rs"]
+mod commands;
