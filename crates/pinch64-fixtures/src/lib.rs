@@ -6,6 +6,7 @@
 
 mod cpu;
 mod rsp;
+pub mod seven_zip;
 use std::path::Path;
 
 const IPL3: &[u8; 4096] =

@@ -16,5 +16,8 @@ another revision in the header and 4 KiB of data after it. The other files are g
 | `filtered-game.7z` | A game in a filtered block. |
 | `password.7z` | A game with a password and an encrypted header. |
 
-To make them again, run `sh make.sh DIRECTORY` with `7z` and Python 3 on
-the path. File times differ from run to run, so the bytes do too.
+To regenerate these from the checkout root, run
+`cargo xtask roms --seven-zip DIRECTORY` with `7z` on the path. Choose a new
+or empty directory so the generator cannot update an existing archive.
+Compare entries, methods, block assignments and extracted contents. File times
+and the password fixture's salt can change the bytes between runs.

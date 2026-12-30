@@ -14,7 +14,7 @@ const HELP: &str = "Usage: cargo xtask <command> [arguments...]
   hooks        Manage the optional per-clone Codex and Git hooks
   package      Build, check and assemble release artifacts
   project      Inspect and update Pinch64 issues and Project status
-  roms         Write the public benchmark cartridges
+  roms         Write benchmark cartridges or 7-Zip fixtures
   setup        Install the pinned tools for a chosen workflow
   skills       Validate agent skills and refresh generated mirrors
 

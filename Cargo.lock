@@ -4141,6 +4141,9 @@ dependencies = [
 [[package]]
 name = "pinch64-fixtures"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "pinch64-headless"
