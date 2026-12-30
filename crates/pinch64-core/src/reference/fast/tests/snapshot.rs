@@ -44,7 +44,12 @@ fn guest(rng: &mut Rng, engine: Engine) -> (Machine, u64) {
     }
 
     // Two distinct stereo pairs per buffer.
-    for (at, frame) in machine.ram[0x2000..0x2010].chunks_exact_mut(4).enumerate() {
+    for (at, frame) in machine.ram[0x2000..0x2010]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         frame.copy_from_slice(&[0, at as u8 + 1, 0xff, 0xff]);
     }
     let mut words = Vec::new();
@@ -78,7 +83,12 @@ fn guest(rng: &mut Rng, engine: Engine) -> (Machine, u64) {
     words.push(i(15, 0, 10, 0xa430));
     let start = words.len() as u64;
     words.extend([i(35, 10, 11, 8), i(4, 0, 0, 0xfffe), 0]); // Poll MI_INTR.
-    for (dest, word) in machine.ram[0x10000..].chunks_exact_mut(4).zip(words) {
+    for (dest, word) in machine.ram[0x10000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(words)
+    {
         dest.copy_from_slice(&word.to_be_bytes());
     }
     (machine, start)
