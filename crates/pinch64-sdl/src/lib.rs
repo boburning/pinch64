@@ -26,6 +26,7 @@ pub mod stick_settings;
 pub mod text_size;
 pub mod toggles;
 pub mod volume;
+pub mod wider_view;
 pub mod window;
 
 pub use bindings::Unusable;

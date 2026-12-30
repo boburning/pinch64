@@ -933,6 +933,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             game_display: GameDisplay::load(profile, digest),
             game_start: None,
             game_start_problem: None,
+            wider_view: GameView::default(),
             engine: EngineChoice::DEFAULT,
             double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
@@ -1106,6 +1107,7 @@ fn a_game_whose_saved_paks_are_unusable_can_follow_the_profile_again() {
             game_display: GameDisplay::default(),
             game_start: None,
             game_start_problem: None,
+            wider_view: GameView::default(),
             engine: EngineChoice::DEFAULT,
             double_refused: false,
             game_buttons: GameButtons::default(),
@@ -1207,6 +1209,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
             game_display: GameDisplay::default(),
             game_start: None,
             game_start_problem: None,
+            wider_view: GameView::default(),
             engine: EngineChoice::DEFAULT,
             double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
@@ -2890,6 +2893,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        wider_view: GameView::default(),
         engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
@@ -2928,6 +2932,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        wider_view: GameView::default(),
         engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
@@ -4984,6 +4989,7 @@ fn opened(active: Active) -> Opened {
         game_display: GameDisplay::default(),
         game_start: None,
         game_start_problem: None,
+        wider_view: GameView::default(),
         engine: EngineChoice::DEFAULT,
         double_refused: false,
         game_buttons: GameButtons::default(),
@@ -5313,6 +5319,101 @@ fn a_game_starts_where_the_player_chose_for_it() {
         Some(Unusable::Unread)
     );
     assert!(!player.change_game_start(profile));
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_wider_view_reaches_the_machine_and_its_pictures_in_play() {
+    let scratch = Scratch::new("wider-play");
+    let mut active = copied_game(&scratch.0);
+    let exchange = Exchange::default();
+    for (saved, wider) in [
+        (None, false),
+        (Some(WiderView(true)), true),
+        (Some(WiderView(false)), false),
+    ] {
+        exchange.output.lock().unwrap().wider_view = GameView {
+            saved,
+            problem: None,
+        };
+        let mut shown = None;
+        // Some fields come before the guest's first picture.
+        for _ in 0..200 {
+            active.step(&exchange, &|| {}, false);
+            assert_eq!(active.session.machine().wider_view(), wider);
+            let mut output = exchange.output.lock().unwrap();
+            if let FrameUpdate::Replace(frame) = output.pictures.take(&exchange) {
+                shown = Some(frame.wider);
+                break;
+            }
+        }
+        assert_eq!(shown, Some(wider));
+    }
+}
+
+#[test]
+fn a_game_keeps_its_own_wider_view() {
+    let scratch = Scratch::new("wider-view");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let mut game = opened(flash_guest(profile, 0xff));
+        game.wider_view = GameView::load(profile, digest);
+        let mut output = player.exchange.output.lock().unwrap();
+        game.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        output.wider_view.wider()
+    };
+    let change = |player: &mut Player| {
+        assert!(player.change_wider_view(profile));
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(EditResult::Saved));
+        assert_eq!(view.wider_view_problem, None);
+        let live = player.exchange.output.lock().unwrap().wider_view.wider();
+        assert_eq!(view.wider_view, Some(WiderView(live)));
+        live
+    };
+    assert!(!player.change_wider_view(profile), "no game");
+    assert_eq!(player.observe(false).wider_view, None);
+
+    assert!(!play(&mut player));
+    assert!(change(&mut player));
+    assert!(play(&mut player));
+    assert!(!change(&mut player));
+    assert!(!play(&mut player));
+
+    // An unusable file leaves it off until the player sets the file aside.
+    let path = profile.join(format!("wider-view-{}.bin", "07".repeat(32)));
+    fs::write(&path, b"damaged").unwrap();
+    assert!(!play(&mut player));
+    let view = player.observe(false);
+    assert_eq!(view.wider_view, None);
+    assert_eq!(view.wider_view_problem, Some(Unusable::Damaged));
+    assert!(!change(&mut player));
+    assert_eq!(
+        fs::read(path.with_extension("unusable")).unwrap(),
+        b"damaged"
+    );
+    assert!(change(&mut player));
+
+    // Nothing can change without knowing what the file says.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(!play(&mut player));
+    let problem = player.observe(false).wider_view_problem;
+    assert_eq!(problem, Some(Unusable::Unread));
+    assert!(!player.change_wider_view(profile));
+
+    // A room publishes no choice of a view.
+    player.exchange.output.lock().unwrap().wider_view = GameView::default();
+    assert!(!player.change_wider_view(profile));
     player.finish().unwrap();
 }
 

@@ -4638,6 +4638,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         display_editable: true,
         launch_editable: true,
         game_start_editable: true,
+        wider_view_editable: true,
         picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
@@ -4685,6 +4686,7 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureLines,
                 Intent::PictureFlashing,
                 Intent::PictureResolution,
+                Intent::PictureWider,
             ],
         ),
         (
@@ -5575,6 +5577,60 @@ fn a_crop_leaves_out_exactly_the_edges() {
             for corner in [0, row - 1, end - row, end - 1] {
                 let expected = if exact { edge } else { cut };
                 assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
+            }
+        }
+    }
+}
+
+/// The columns and lines of the window that show something of a white picture.
+fn shown_size(ui: &AppWindow) -> (usize, usize) {
+    draw(ui);
+    let shown = ui.window().take_snapshot().unwrap();
+    let row = shown.width() as usize;
+    let lit = |at: &usize| shown.as_slice()[*at].r > 128;
+    let middle = shown.height() as usize / 2 * row;
+    let across = (middle..middle + row).filter(lit).count();
+    let down = (row / 2..shown.as_slice().len()).step_by(row);
+    (across, down.filter(lit).count())
+}
+
+#[test]
+fn a_wider_view_is_shown_at_16_by_9() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let mut picture = slint::SharedPixelBuffer::new(640, 240);
+    picture
+        .make_mut_slice()
+        .fill(slint::Rgba8Pixel::new(255, 255, 255, 255));
+    ui.set_game_image(slint::Image::from_rgba8(picture));
+    use crate::PictureSize::{Fit, Stretch, Whole};
+    for (window, size, plain, wider) in [
+        ((1000., 480.), Fit, (640, 480), (853, 480)),
+        ((640., 700.), Fit, (640, 480), (640, 360)),
+        ((1000., 600.), Whole, (640, 480), (853, 480)),
+        ((700., 500.), Stretch, (700, 500), (700, 500)),
+    ] {
+        ui.window().set_size(LogicalSize::new(window.0, window.1));
+        for crop in [0, 10] {
+            ui.set_screen(Screen {
+                playing: true,
+                full: true,
+                picture_size: size,
+                crop,
+                ..Default::default()
+            });
+            // A whole multiple counts the lines that a crop leaves.
+            let scale = if crop != 0 && size == Whole { 0.8 } else { 1. };
+            for (wide, (width, height)) in [(false, plain), (true, wider)] {
+                ui.set_game_wider(wide);
+                let shown = shown_size(&ui);
+                let near =
+                    |shown: usize, full: i32| (shown as f64 - f64::from(full) * scale).abs() <= 1.5;
+                assert!(
+                    near(shown.0, width) && near(shown.1, height),
+                    "{window:?} {size:?} {crop}% {wide}: {shown:?}"
+                );
             }
         }
     }

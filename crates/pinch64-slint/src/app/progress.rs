@@ -245,6 +245,7 @@ impl Progress {
             | Intent::PictureLines
             | Intent::PictureFlashing
             | Intent::PictureResolution
+            | Intent::PictureWider
             | Intent::PictureDelete => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed

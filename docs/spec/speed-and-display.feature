@@ -203,6 +203,21 @@ Feature: Change speed, picture and capture without changing the game
       When I open a game and the graphics card can't start double resolution
       Then the game opens at its original resolution and a message says so
 
+    @implemented
+    Scenario: Show more at the sides of a game's 3D scenes
+      Given "Wider 3D view" is "Off" by default
+      When I choose it while I play alone
+      Then this game shows its next pictures at 16:9, with more at the sides of its 3D scenes
+      And the row says that scores, menus and other flat pictures look stretched
+      And other games and games played together stay as they are
+      And the next time I open this game it is on again
+
+    @implemented @edge
+    Scenario: The game's wider view setting can't be read
+      Given the "wider-view-….bin" file of this game is damaged
+      When I open "Picture…" in the pause menu
+      Then "Wider 3D view" offers to reset it, and the game plays without a wider view
+
     @implemented @nfr
     Scenario: Render at the console's resolution
       When I change size, crop, scaling, television lines or softer flashing

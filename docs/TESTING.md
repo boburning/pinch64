@@ -2222,8 +2222,9 @@ written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 timing ran without a renderer. Memory that the guest draws into, and the state
 digest with it, can differ from a `--render` run, and so can a guest that reads
 its pixels back.
-`--wider-view` adds `wider_view`, always `true`. It is a trial for
-[#499](https://github.com/boburning/pinch64/issues/499), not offered to players:
+`--wider-view` adds `wider_view`, always `true`. The standalone player
+offers it as [Wider 3D view](../crates/pinch64-slint/README.md#wider-3d-view)
+([#499](https://github.com/boburning/pinch64/issues/499)), off by default:
 the matrix of each recognized 3D camera is narrowed to 3/4 across as the RSP
 loads it, for a picture shown 4/3 as wide. The guest draws other things at other
 times than without it. States don't record it, and movies exclude it.

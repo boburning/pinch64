@@ -577,7 +577,9 @@ Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
 resolution the game is drawn at, with lines or columns repeated to the 4:3 shape the
-player shows (640x240 saves as 640x480), without the window or menus.
+player shows (640x240 saves as 640x480), without the window or menus. A picture
+with [Wider 3D view](#wider-3d-view) is stretched to 16:9 (640x240 saves as
+854x480).
 
 Press F5 or F6 during play or on the pause menu's first page to make the game
 quieter or louder in steps of 10%. Hold the key to go on. F4 mutes the game, and
@@ -771,8 +773,37 @@ repair or delete the settings when you play by yourself. If the file can't be op
 all, there is nothing to repair. Check the profile folder and open the game
 again.
 
-None of these change what the game does or its own filtering. Screenshots have
-the resolution that the game is drawn at, and nothing else from this page.
+### Wider 3D view
+
+**Picture…** in a paused game that you play alone also has **Wider 3D view**, for
+that game only, whatever **Picture settings** says. It is **Off** by default. When
+it is on, the game draws a third more at the sides of its 3D scenes, and the
+player shows the picture at 16:9 instead of 4:3. It takes effect with the next
+picture the game draws, and stays on when you open the game again.
+
+It works without knowing the game, so check it in yours:
+
+- Scores, menus, text and painted backgrounds look a third too wide, because the
+  game still draws them for 4:3. In a few games their pieces move apart.
+- Some games leave out objects or scenery at the sides, because they don't expect
+  them to be in view. With painted backgrounds, characters can stand in the wrong
+  place.
+- In some games nothing more is shown, and the whole picture is stretched. Turn it
+  off for those.
+
+In a [trial with 40 games](https://github.com/boburning/pinch64/issues/499), 33
+reached a 3D scene that could be judged: 25 showed more, two more did so with
+gaps at the sides, five didn't change, and one changed only in part.
+
+Unlike the other picture settings, it changes what the game draws and can change
+its timing a little. Saves and states work with it on or off, but a state keeps
+the picture it was saved with until the game draws the next one. A game with
+another player never uses it. If its setting is damaged or from a newer version,
+the row resets it and the old file is kept.
+
+The other picture settings don't change what the game does or its own filtering. Screenshots have
+the resolution that the game is drawn at and the shape of a wider view, and
+nothing else from this page.
 
 Open **Keyboard…** while paused, or **Controls…** and then **Change keys…** on
 Home, to see and change all current bindings. Game controls,

@@ -59,6 +59,7 @@ pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
 pub use pinch64_sdl::text_size::TextSize;
 pub use pinch64_sdl::volume::Volume;
+pub use pinch64_sdl::wider_view::WiderView;
 pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use pinch64_sdl::{PORTABLE_PROFILE, Unusable, adopt as adopt_portable, settle};
 pub use player::{

@@ -23,7 +23,7 @@ use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
     AppWindow, GameResolution, GameStart, Intent, PictureScope, PictureSize, Question, Rewinding,
-    Screen, TelevisionLines, video,
+    Screen, TelevisionLines, WiderView, video,
 };
 
 mod artwork;
@@ -170,6 +170,8 @@ pub struct Desktop {
     told: (SharedString, bool),
     /// The game's latest picture as it drew it, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// That picture is shown at 16:9, as the game drew it with a wider view.
+    picture_wider: bool,
     /// The one that Game progress shows for the current state slot.
     state_picture: Option<Arc<StatePicture>>,
     /// Softens fast flashing in the shown pictures, since that time.
@@ -285,10 +287,12 @@ fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool 
 /// The game as the window shows it, to keep with a state.
 fn shown_picture(
     picture: &Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    wider: bool,
 ) -> Option<StatePicture> {
     let picture = picture.as_ref()?;
     let rgba = picture.as_bytes().to_vec();
-    StatePicture::new(picture.width(), picture.height(), rgba)
+    let shown = StatePicture::new(picture.width(), picture.height(), rgba)?;
+    Some(if wider { shown.letterboxed() } else { shown })
 }
 
 /// Whether the player presses something.
@@ -1118,7 +1122,7 @@ impl Desktop {
             && self.progress.page == progress::Page::Progress;
         let accepted = self
             .player
-            .request_with(action, shown_picture(&self.picture));
+            .request_with(action, shown_picture(&self.picture, self.picture_wider));
         if accepted && capture {
             self.progress.save = progress::SaveFeedback::Requested;
         }
@@ -1146,7 +1150,7 @@ impl Desktop {
     fn end_game(&mut self) -> bool {
         self.progress.end(&self.view, |action| {
             self.player
-                .request_with(action, shown_picture(&self.picture))
+                .request_with(action, shown_picture(&self.picture, self.picture_wider))
         })
     }
 
@@ -1306,6 +1310,10 @@ impl Desktop {
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::PictureWider if self.row_saving.is_none() => {
+                let accepted = self.player.change_wider_view(&self.profile);
                 self.save_row(intent, accepted)
             }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
@@ -1597,7 +1605,10 @@ impl Desktop {
         let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
+                let wider = frame.wider;
                 if let Some(image) = video::convert(frame) {
+                    self.picture_wider = wider;
+                    ui.set_game_wider(wider);
                     self.picture = Some(image.clone());
                     let shown = match &mut self.flashing {
                         Some((since, limiter)) => {
@@ -1685,6 +1696,7 @@ impl Desktop {
                     | Intent::PictureLines
                     | Intent::PictureFlashing
                     | Intent::PictureResolution
+                    | Intent::PictureWider
                     | Intent::PictureDelete
             );
             match next.edit_result {
@@ -1695,7 +1707,9 @@ impl Desktop {
                         messages.get_display_not_repaired()
                     } else if row == Intent::PictureDelete {
                         messages.get_display_not_deleted()
-                    } else if row == Intent::GameStart && next.game_start_problem.is_some() {
+                    } else if row == Intent::GameStart && next.game_start_problem.is_some()
+                        || row == Intent::PictureWider && next.wider_view_problem.is_some()
+                    {
                         messages.get_start_not_reset()
                     } else if row == Intent::Appearance {
                         // Another window may already have changed the profile.
@@ -2063,6 +2077,19 @@ impl Desktop {
             soften_flashing: display.soften_flashing,
             resolution: game_resolution(view),
             display_editable: self.display_editable(),
+            wider_view: match (view.wider_view, view.wider_view_problem) {
+                (Some(pinch64_player::WiderView(false)), _) => WiderView::Off,
+                (Some(pinch64_player::WiderView(true)), _) => WiderView::On,
+                (None, Some(Unusable::Damaged)) => WiderView::Damaged,
+                (None, Some(Unusable::Newer)) => WiderView::Newer,
+                (None, Some(Unusable::Unread) | None) => WiderView::Unreadable,
+            },
+            wider_view_editable: self.row_saving.is_none()
+                && (view.wider_view.is_some()
+                    || matches!(
+                        view.wider_view_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    )),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)

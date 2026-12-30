@@ -112,7 +112,9 @@ Identify these as separate outcomes:
   including supported native anamorphic widescreen when that mode is active.
 - **Enhanced wider view:** an M6-25 game modification, or a separately qualified
   renderer mechanism, reveals additional world content. It needs scoped
-  game/revision evidence rather than a universal switch claim.
+  game/revision evidence rather than a universal switch claim. The Slint player's
+  [Wider 3D view](../crates/pinch64-slint/README.md#wider-3d-view) is a choice for
+  each game, off by default, and claims no particular game.
 - **Stretch:** a deliberate output preference that changes proportions.
 - **Crop/zoom:** a deliberate output preference that removes existing image area.
 
