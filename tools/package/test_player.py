@@ -646,6 +646,21 @@ class ProfileGuided(TemporaryFiles):
             with self.assertRaisesRegex(player.Failure, "dpi"):
                 player.check_trainer_graph(self.source, self.env)
 
+    def test_a_plain_build_still_refuses_a_graph_that_training_changes(self):
+        # Pull requests skip training, so this is their only check of it.
+        package = ("1.19.1", self.root / "registry/slint")
+        with patch.object(player, "run", return_value=player.TARGET), \
+                patch.object(player, "metadata", return_value=[]), \
+                patch.object(player, "package", return_value=package), \
+                patch.object(player, "map_paths", return_value=[]), \
+                patch.object(player, "player_features", return_value={}), \
+                patch.object(player, "crates", return_value=[]), \
+                patch.object(player, "check_trainer_graph", side_effect=player.Failure("graph")), \
+                patch.object(subprocess, "run") as command:
+            with self.assertRaisesRegex(player.Failure, "graph"):
+                player.build(self.source, self.root, COMMIT, RENDERER, EPOCH, offline=False)
+            command.assert_not_called()
+
     def test_missing_tools_trainer_images_or_profiles_fail(self):
         cases = {
             "no generated training images": dict(images=()),

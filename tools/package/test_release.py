@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -758,6 +759,12 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertIn("appimage.py pack --verify", player)
                 self.assertIn("pinch64-player-*.AppImage.inputs.json", player)
                 self.assertIn("appimage.py published", player)
+            else:
+                # Only a pull request may skip the profile, never a release.
+                self.assertIn("CANDIDATE: ${{ github.event_name != 'pull_request' }}", player)
+                self.assertIn("PROFILE: ${{ env.CANDIDATE == 'true' && '--pgo' || '' }}", player)
+                self.assertEqual(re.findall(r"player\.py (--revision .*) --out", player),
+                                 ['--revision "%COMMIT%" --tests --source --verify %PROFILE%'])
         publish = workflow.split("\n  publish:\n")[1]
         self.assertIn("needs: [plan, reserve, linux, windows, player-linux, player-windows]", publish)
         self.assertIn('ref: ${{ needs.plan.outputs.commit }}', publish)

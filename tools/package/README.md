@@ -149,7 +149,9 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
   instrumented build adds a second full release build and training time. The
   script deletes its build tree and raw profiles after merging. The candidate
-  and release workflows build both players this way. Guest results must not
+  and release workflows build both players this way. Pull requests
+  [don't](#candidate-and-release-scope). Without `--pgo` the script still
+  fails if training would change the player's crate features. Guest results must not
   change. A profile changes only host code generation. In headless runs on a
   Linux VM, link-time optimization on top made games slower and doubled the
   build time.
@@ -212,6 +214,27 @@ artifacts. It takes the matching source from the Linux libretro job. The
 Linux and Windows player jobs each upload a player archive and its rebuild
 receipt. The Linux job also supplies the AppImage and its runtime sources.
 The receipts stay internal to assembly.
+
+On pull requests, the Windows workflow runs `player.py --tests --source --verify`
+without `--pgo`, then the same installed checks. It proves that the package
+builds, passes its tests, rebuilds byte for byte offline from the source
+archive and opens. It checks that training would keep the player's crate
+features, but **not** that the instrumented build and training work, that
+the profile is reproducible, or that the profile-guided player and its tests
+pass. A manual run, a `player-candidate-*` tag and every
+[preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
+failure there stops the preview, and the run says that PRs skip this build.
+Before merging a change to the profile steps, dispatch the workflow:
+
+```sh
+gh workflow run windows-player.yml --ref BRANCH
+```
+
+In 11 successful profile-guided jobs on December 28 and 29, 2026, the job took
+50 to 86 minutes of its 90. Two instrumented builds and two training
+runs took 21 to 40 of those, two optimized builds 21 to 36 and the tests 5 to 7.
+Without the profile work the same jobs would have taken 29 to 47 minutes.
+[Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the
