@@ -5,9 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  schedule:
-    # Recheck current advisories even when the lockfile has not changed.
-    - cron: "23 10 * * 1"
 
 permissions:
   contents: read
@@ -27,11 +24,13 @@ concurrency:
 # Use standard public-repository runners. Only main saves the dependency caches
 # (one per job); no artifacts are uploaded. The jobs run in parallel and the
 # Required job fails closed unless every one of them passed or was skipped
-# by the check selection.
+# by the check selection. The date-dependent RustSec lookup runs here only for
+# a PR that changes a dependency input; advisories.yml owns the unchanged lock.
 # The checks and their order are described in docs/DEVELOPMENT.md#ci-and-merge-contract.
 jobs:
   scope:
     name: Select native checks
+    # Also selects the advisory lookup of the repository checks.
     permissions:
       contents: read
       actions: read
@@ -39,6 +38,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       native: ${{ steps.scope.outputs.native }}
+      advisories: ${{ steps.scope.outputs.advisories }}
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,8 +62,8 @@ jobs:
             if [[ "$GITHUB_BASE_REF" != main ||
                   "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
                ! git cat-file blob "$PR_BASE:tools/ci/select_checks.py" > "$selector"; then
-              echo "Cannot confirm the merge and base selector. Running all native checks."
-              echo "native=true" >> "$GITHUB_OUTPUT"
+              echo "Cannot confirm the merge and base selector. Running all checks."
+              printf '%s\n' native=true advisories=true >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
@@ -72,6 +72,8 @@ jobs:
   checks:
     name: Repository checks
     runs-on: ubuntu-24.04
+    # Only the advisory lookup below depends on the selection.
+    needs: scope
     timeout-minutes: 20
     steps:
       - name: Check out the tested source
@@ -162,24 +164,20 @@ jobs:
           cargo fmt --manifest-path research/pinch64-hybrid/Cargo.toml --all -- --check
           # Their parent modules are generated inside the research build.
           rustfmt --edition 2024 --check research/pinch64-hybrid/machine/src/{cartridge.rs,bus/execute.rs,bus/reference.rs,checkpoint/dp.rs,checkpoint/tlb.rs,rsp/*.rs}
+      - name: Install the pinned cargo-deny
+        uses: ./.github/actions/cargo-deny
       - name: Check Cargo dependency policy
-        shell: bash
-        env:
-          CARGO_DENY_VERSION: "0.22.3"
-          CARGO_DENY_LINUX_X64_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        # The tested merge alone decides these results.
         run: |
-          asset="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
-          archive="$RUNNER_TEMP/$asset.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$asset.tar.gz" \
-            --output "$archive"
-          printf '%s  %s\n' "$CARGO_DENY_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
-          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" "$asset/cargo-deny"
-          "$RUNNER_TEMP/$asset/cargo-deny" --locked check
+          cargo-deny --locked check bans licenses sources
           python3 -I -B tools/ci/local_patches.py
           # Include both members of the separate research workspace.
-          "$RUNNER_TEMP/$asset/cargo-deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" \
-            --manifest-path research/pinch64-hybrid/Cargo.toml --workspace check
+          cargo-deny --locked --config "$GITHUB_WORKSPACE/deny.toml" \
+            --manifest-path research/pinch64-hybrid/Cargo.toml --workspace check bans licenses sources
+      - name: Look up RustSec advisories for changed dependency inputs
+        # A missing or unreadable selection runs the lookup.
+        if: needs.scope.outputs.advisories != 'false'
+        run: python3 -I -B tools/ci/advisories.py check --report "$RUNNER_TEMP/advisories.json"
 
   lint:
     name: Lint and libretro checks
@@ -763,6 +761,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           NATIVE: ${{ needs.scope.outputs.native }}
+          ADVISORIES: ${{ needs.scope.outputs.advisories }}
         # Only the native jobs may be skipped, and only when the selection
         # said so. A new job must join `needs`, the job list below and, if
         # the selection can skip it, the skippable pattern.
@@ -787,4 +786,5 @@ jobs:
             status=1
           done <<<"$entries"
           echo "native checks: ${NATIVE:-unset}"
+          echo "advisory lookup: ${ADVISORIES:-unset}"
           exit "$status"

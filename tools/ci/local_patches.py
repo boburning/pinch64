@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify patched crate sources and watch the same upstream advisory database."""
+"""Verify patched crate sources and their entries in the upstream advisory database."""
 
 import hashlib
 import os
@@ -20,34 +20,48 @@ PATCHES = {
 }
 
 
-def check(packages, root, databases):
-    # metadata() also checks the path and license. A local path is not scanned
-    # as a registry crate by Cargo Deny; use the database it just checked.
+def check_sources(packages, root):
+    """The tested merge alone decides this part, so every Required run has it."""
+    # metadata() also checks the path and license.
     if PATCHES.keys() != PATCHED_SOURCES.keys():
         raise Failure("local package inventory and patch review differ")
-    matches = list(databases.glob("advisory-db-*/crates"))
-    if len(matches) != 1 or not matches[0].is_dir():
-        raise Failure(f"expected one RustSec crate directory under {databases}")
-    for (name, version), (tree, advisories) in PATCHES.items():
+    for (name, version), (tree, _) in PATCHES.items():
         sources = [(p["version"], p["source"]) for p in packages if p["name"] == name]
         if sources != [(version, None)]:
             raise Failure(f"expected the single patched {name}, got {sources}")
         if source_tree_sha256(root / PATCHED_SOURCES[name, version]) != tree:
             raise Failure(f"{name} source changed, review the patch and package inventory")
-        folder = matches[0] / name
+
+
+def changed_advisories(databases):
+    """Patched crates whose RustSec entries differ from the reviewed ones.
+
+    A local path is not scanned as a registry crate by Cargo Deny. Use the
+    database it just checked. The result depends on the date, so this part
+    runs with the advisory lookup.
+    """
+    matches = list(databases.glob("advisory-db-*/crates"))
+    if len(matches) != 1 or not matches[0].is_dir():
+        raise Failure(f"expected one RustSec crate directory under {databases}")
+    changed = {}
+    for patch, (_, advisories) in PATCHES.items():
+        folder = matches[0] / patch[0]
         actual = {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in folder.iterdir()
         } if folder.exists() else {}
         if actual != advisories:
-            raise Failure(f"reassess the {name} patch against RustSec: {sorted(actual)}")
+            changed[patch] = sorted(actual)
+    return changed
+
+
+def advisory_databases(env=os.environ):
+    return Path(env.get("CARGO_HOME", Path.home() / ".cargo")) / "advisory-dbs"
 
 
 if __name__ == "__main__":
-    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     try:
-        graph = metadata(ROOT, os.environ, "--offline", "--all-features")
-        check(graph, ROOT, cargo_home / "advisory-dbs")
+        check_sources(metadata(ROOT, os.environ, "--offline", "--all-features"), ROOT)
     except (Failure, OSError) as error:
         sys.exit(str(error))
-    print("Verified the patched crate sources and RustSec advisory inventories.")
+    print("Verified the patched crate sources.")

@@ -848,7 +848,8 @@ concurrent edits are kept.
 - **`release-blocker`.** An open issue that must be fixed before the next
   release. While any open issue carries it, [preview releases](#preview-releases)
   publish nothing. Add it to a regression that a new preview would ship, and
-  remove it once the fix is on `main` or the owner decides otherwise.
+  remove it once the fix is on `main` or the owner decides otherwise. The
+  Advisories workflow adds it to the alert issue it opens.
 
 Pull requests need no labels, except `dependencies` on manual dependency
 updates. Close duplicate, invalid or rejected issues with the native duplicate or
@@ -1255,9 +1256,8 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
-advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the core and libretro
+commands, inputs and check selection. It runs for PRs, `main` pushes and
+manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
 checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
@@ -1304,11 +1304,23 @@ native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 
 Whitespace, Python tool checks (including offline hook tests), workflow lint,
-Rust formatting and dependency/advisory policy always run. Unknown inputs,
+Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
-file must remove that input from the allowlist. Scheduled and manual runs
-always run in full. Independent review, release and feature gates still apply.
+file must remove that input from the allowlist. Manual runs
+always run in full, including the advisory lookup below. Independent review, release and feature gates still apply.
+
+**Advisories.** `Required` depends on the tested merge, not on the day a
+RustSec notice is published. The selector adds the advisory lookup when a PR's
+tested merge diff changes a `Cargo.toml`, a `Cargo.lock`, `deny.toml`, Cargo
+configuration or the lookup's own tools, or when it cannot decide. A finding
+or an unfinished lookup then fails `Required`. Other PRs and all `main` pushes
+omit it, while manual CI runs include it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
+the unchanged lock. It runs daily, on manual dispatch and when `main` changes
+one of those inputs, and records a finding in
+[one alert issue](DEPENDENCIES.md#policy-check). Its failure is not a failed
+integration: unrelated work can merge while `main` has a known advisory.
+[Preview releases](#preview-releases) cannot publish until it is resolved.
 
 The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
@@ -2090,7 +2102,7 @@ requires the requested title before accepting its result.
   blocker. A green skip alone supplies no package.
 - For `failed` inspect the exact attempt. For cancellation check the
   replacement and current packages first. After a diagnosed infrastructure
-  failure, use a fresh state file for a new plan. A deterministic package
+  failure, such as an advisory lookup that could not finish, use a fresh state file for a new plan. A deterministic package
   failure needs a fix and a new minimum including its merge. Rerunning an
   old job cannot incorporate that fix. Preserve old evidence.
 
@@ -2117,6 +2129,9 @@ exact commit:
   tagged commit whose run was canceled may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, a plan to build
   fails before packaging. Publication checks again immediately before upload.
+- The [advisory lookup](DEPENDENCIES.md#policy-check) passes on the commit, both
+  when planning and again just before publication. A finding or an unfinished
+  lookup refuses the release even if the alert issue is closed or unlabeled.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
   `player.py --source --verify --tests --pgo`, so each player is
