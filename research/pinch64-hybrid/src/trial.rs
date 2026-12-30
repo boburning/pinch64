@@ -94,8 +94,8 @@ fn prepare(path: &Path) -> Result<Arc<compile::Prepared>, Error> {
     Ok(Arc::new(compile::Prepared::compile(&plan)?))
 }
 
-/// Field requests that may end before the CPU takes over.
-const MAX_BOOT_FIELDS: u32 = 600;
+/// Stop when this many requests ended before the CPU took over.
+const MAX_BOOT_REQUESTS: u32 = 600;
 
 fn private_file(path: &Path) -> std::io::Result<File> {
     File::options()
@@ -157,11 +157,11 @@ fn run(
     }
 
     let mut stops = Vec::new();
-    let mut boot_fields = 0;
+    let mut boot_requests = 0;
     let mut prepared = None;
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
-    let start = thread_cpu_time();
+    let mut start = thread_cpu_time();
     while stops.len() < fields as usize {
         let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
             if capture.is_some() {
@@ -174,10 +174,11 @@ fn run(
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
-            boot_fields += 1;
-            if boot_fields == MAX_BOOT_FIELDS {
-                return Err("no takeover in the boot's fields".into());
+            boot_requests += 1;
+            if boot_requests == MAX_BOOT_REQUESTS {
+                return Err("no takeover within the boot's requests".into());
             }
+            start = thread_cpu_time();
             continue;
         }
         stops.push(json!({

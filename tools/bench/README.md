@@ -1928,13 +1928,15 @@ path than it does with a renderer.
 Compare the complete `report` objects, including the final machine
 digest. Each entry in `fields` is one bounded request. A commercial boot
 can pass VI fields before takeover, and `--fields` doesn't count those.
-An entry records the position since takeover, current guest tick and VI
-event tick. A null `event_tick` means the request budget expired. The
-CPU `share` counts actual retirements, excluding skipped idle laps.
+The command stops after 600 requests without a takeover. An entry
+records the position since takeover, current guest tick and VI event
+tick. A null `event_tick` means the request budget expired. The CPU
+`share` counts actual retirements, excluding skipped idle laps.
 `by_word` is a subset of `compiled`. The separate `thread_cpu_ns`
 reading, when available, covers the field loop including RSP preparation
-and intermediate checkpoints. It excludes CPU compilation, the final
-checkpoint, close and final digest. Keep it out of the equality check.
+and intermediate checkpoints. It starts with the request in which the
+engine takes over. It excludes CPU compilation, the final checkpoint,
+close and final digest. Keep it out of the equality check.
 
 Replay checks the [recording through EOF](#replay-the-research-cpu-without-devices)
 and prints its five counters as JSON. The command requires a named JSON

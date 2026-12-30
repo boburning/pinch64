@@ -238,6 +238,19 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(replay["interpreted"] + replay["stepped"],
                          report["fields"][-1]["at"]["retired"])
 
+    def test_draws_submitted_by_the_rsp_are_discarded(self):
+        scene = (ROOT / "crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene"
+                 / "rdpscene.z64")
+        args = ("run", "--fields", "4", scene)
+        self.assertIn("RspUnsupportedInstruction", self.invoke(*args, status=1))
+        args = (*args, "--discard-draws")
+        report = self.invoke(*args, "--record", self.record)["report"]
+        self.assertEqual(self.invoke(*args)["report"], report)
+        replay = self.invoke("bus-replay", "--identity", self.identity, self.bus)
+        self.assertEqual(replay["checkpoints"], 4)
+        self.assertEqual(replay["interpreted"] + replay["stepped"],
+                         report["fields"][-1]["at"]["retired"])
+
     def test_stop_during_live_execution_gives_no_receipt(self):
         self.cart.write_bytes(ROM["image"]([0xBD120000] + [0] * 15))
         self.invoke("run", "--fields", "1", self.cart, "--record", self.record, status=1)
