@@ -476,6 +476,46 @@ mod callers {
         }
     }
 
+    /// The longest chain of job limits, in minutes, that ends at this job.
+    /// A called workflow counts as its single job.
+    fn longest(id: &str) -> u64 {
+        let body = job(id);
+        let value = |key: &str| {
+            let prefix = format!("    {key}: ");
+            body.lines().find_map(|l| l.strip_prefix(prefix.as_str()))
+        };
+        let limits = |text: &'static str| {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("    timeout-minutes: "))
+                .map(|n| n.parse::<u64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let own = match value("uses") {
+            Some("./.github/workflows/player.yml") => limits(LINUX),
+            Some("./.github/workflows/windows-player.yml") => limits(WINDOWS),
+            Some("./.github/workflows/windows-libretro.yml") => limits(CORE),
+            Some(other) => panic!("unknown called workflow {other}"),
+            None => limits(body),
+        };
+        assert_eq!(own.len(), 1, "{id} needs exactly one job limit");
+        let needs = value("needs").unwrap_or_default();
+        let before = needs
+            .trim_matches(['[', ']'])
+            .split(", ")
+            .filter(|need| !need.is_empty())
+            .map(longest)
+            .max();
+        before.unwrap_or(0) + own[0]
+    }
+
+    #[test]
+    fn the_default_preview_wait_covers_the_longest_chain_of_release_job_limits() {
+        // The chain runs through the builds, not straight from the plan.
+        assert!(longest("publish") > longest("reserve") + longest("plan"));
+        // Change the default and its comment together with the workflows.
+        assert_eq!(super::super::preview::TIMEOUT, longest("publish") * 60);
+    }
+
     #[test]
     fn exactly_one_reservation_on_this_attempt_precedes_all_builds() {
         requires(

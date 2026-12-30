@@ -2058,7 +2058,7 @@ minimum=$(gh pr view 1788 -R boburning/pinch64 --json mergeCommit --jq .mergeCom
 cargo xtask package preview "$minimum" --json
 # Request, adopt or reuse. Repeat with the same private path to resume.
 state="$HOME/pinch64-$minimum.json"
-cargo xtask package preview "$minimum" --state "$state" --timeout 5400 --json
+cargo xtask package preview "$minimum" --state "$state" --json
 # Only for a deliberate additional build, with its own fresh state file
 cargo xtask package preview "$minimum" --state "$state.rebuild" --rebuild
 ```
@@ -2090,8 +2090,12 @@ an active main Release conservatively, even if it might select older source.
 With no suitable preview or active run the owner needs Actions write to
 dispatch on main. Hand the same minimum to an authorized owner if unavailable.
 Rebuild defers while another run is active. A pending run can be superseded.
-Never cancel an active publisher. The waiter checks the exact attempt at
-one-minute intervals and reads job outcomes once at completion. GitHub can
+Never cancel an active publisher. The waiter checks the exact attempt every
+40 seconds and reads job outcomes once at completion. It waits 9,900 seconds
+by default. That is the longest chain of job limits in the release workflow:
+plan, reserve, a player and publish. A [test](../crates/pinch64-package/src/release/workflow.rs)
+keeps the default equal to the workflows. Queue time and a Release that is
+already running come on top, so pass `--timeout` in seconds for more. GitHub can
 show a queued dispatch as `Release` before assigning its `Preview <request_id>`
 title. The waiter keeps checking that attempt within the same timeout and
 requires the requested title before accepting its result.
