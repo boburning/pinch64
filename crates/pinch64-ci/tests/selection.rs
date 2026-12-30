@@ -108,33 +108,47 @@ fn only_a_pr_omits_emulator_checks_for_android_app_files() {
     }
 }
 
-/// The app's files may skip the emulator jobs only while nothing in those jobs
-/// reads them. The repository checks always test the packages listed here.
+/// The app's files may skip the emulator jobs only while those jobs do not
+/// depend on them. The repository checks always test the tools listed here.
+/// This finds paths written out in any tracked file, not ones put together
+/// from smaller pieces.
 #[test]
-fn only_always_tested_tools_read_android_app_files() {
-    // A path from the repository or relative to a source, but no web address.
-    const READS: &str = r#"(^|[[:space:]"'=:])(\.\./)*android/"#;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let list = std::process::Command::new("git")
-        .args(["grep", "-lE", READS, "--", "*.rs", "*.toml"])
-        .args(["*.py", "*.sh", "*.yml", "Cargo.toml"])
-        .current_dir(&root)
+fn only_always_tested_tools_name_android_app_files() {
+    const NAMES: &str = r#"(^|[^[:alnum:]_.-])android([/"'`]|$)"#;
+    let tools = [
+        "crates/pinch64-repo/",
+        "crates/pinch64-android-tools/",
+        "crates/pinch64-ci/",
+        "crates/pinch64-hooks/",
+        "tools/ci/select_checks.rs",
+    ];
+    // The target system, a command name, a web address and a comment.
+    let others = [
+        ("", "target_os"),
+        ("crates/pinch64-rdp/build.rs", "\"android\" => {"),
+        ("crates/pinch64-xtask/src/main.rs", "Some(\"android\") =>"),
+        ("crates/pinch64-package/src/notices/player.rs", "https://"),
+        ("crates/pinch64-android/src/jni.rs", "//!"),
+        ("tools/package/licenses/NOTICES.txt", "i-slint-core"),
+        (".gitignore", "/android/"),
+        (".gitattributes", "android/gradlew.bat"),
+    ];
+    let found = std::process::Command::new("git")
+        .args(["grep", "-nIE", NAMES, "--", ".", ":!android/", ":!*.md"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .output()
         .unwrap();
-    assert!(list.status.success(), "{list:?}");
-    let list = String::from_utf8(list.stdout).unwrap();
-    assert!(list.contains("crates/pinch64-repo/src/lib.rs"), "{list}");
-    for file in list.lines() {
+    assert!(found.status.success(), "{found:?}");
+    let found = String::from_utf8(found.stdout).unwrap();
+    assert!(found.contains("crates/pinch64-repo/src/lib.rs"), "{found}");
+    for line in found.lines() {
+        let known = tools.iter().any(|tool| line.starts_with(tool))
+            || others
+                .iter()
+                .any(|(file, text)| line.starts_with(file) && line.contains(text));
         assert!(
-            [
-                "crates/pinch64-repo/",
-                "crates/pinch64-android-tools/",
-                "crates/pinch64-ci/",
-                "tools/ci/select_checks.rs",
-            ]
-            .iter()
-            .any(|tool| file.starts_with(tool)),
-            "{file} reads the Android app. Its PRs must then run that check."
+            known,
+            "If a check reads the Android app here, its PRs must run it: {line}"
         );
     }
 }
@@ -446,7 +460,10 @@ mod runner {
         repo.merge();
         assert_eq!(repo.workflow(&[]), PROSE);
         // The event may name an older base. Only main's history can vouch for
-        // the tested one, and only the trusted selector's own job sees a token.
+        // the tested one. Nothing after that lookup sees the token.
+        assert!(WORKFLOW.contains(
+            "GH_TOKEN: ${{ github.event_name != 'workflow_dispatch' && github.token || '' }}\n"
+        ));
         let base = repo.git(&["rev-parse", "HEAD^1"]);
         let called = repo.tools.join("called");
         repo.tool(
@@ -485,6 +502,16 @@ mod runner {
         let vouched = [("CALLED", path), ("STATUS", "ahead"), ("CODE", "0")];
         assert_eq!(repo.workflow(&vouched), PROSE);
         assert!(!called.exists(), "an exact base needs no lookup");
+        repo.tool(
+            "rustc",
+            r#"echo "${GH_TOKEN-no token}" > "$CALLED"; exit 1"#,
+        );
+        assert_eq!(
+            repo.workflow(&[("CALLED", path), ("GH_TOKEN", "token")]),
+            ALL
+        );
+        assert_eq!(fs::read_to_string(&called).unwrap(), "no token\n");
+        fs::remove_file(repo.tools.join("rustc")).unwrap();
         repo.tool("gh", "exit 1");
         for name in ["GITHUB_SHA", "PR_HEAD", "PR_BASE", "GITHUB_BASE_REF"] {
             assert_eq!(repo.workflow(&[(name, "another")]), ALL, "{name}");

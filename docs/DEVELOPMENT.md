@@ -1234,14 +1234,14 @@ For agent-authored or materially agent-modified PRs, use a fresh reviewer sessio
 The reviewer reports the assessment. The implementation owner handles repairs,
 integration, CI, issue status, delivery, and cleanup.
 
-**Start the review before the PR.** Once the candidate is committed and its
-focused checks pass, give the reviewer that exact commit while the wider local
-checks run. Repair the findings, then push and open the PR, so its first CI run
-tests the repaired candidate. Open the PR earlier when the review needs hosted
-or platform results, when others need the work, or when a session could end with
-work unpushed. A repair after opening restarts CI, so collect the findings into
-one push. The depth, the reassessment of material changes and the PR record
-below stay the same.
+**Start the review before the PR.** Once the focused checks pass, commit the
+candidate and push its branch. A branch without a PR starts no CI, keeps the
+work safe and lets any reviewer fetch it. Give the reviewer that exact commit
+while the wider local checks run. Open the PR after repairing the findings, so
+its first CI run tests the repaired candidate. Open it earlier when the review
+needs hosted or platform results or when others need the PR. A repair after
+opening restarts CI, so collect the findings into one push. The depth, the
+reassessment of material changes and the PR record below stay the same.
 
 The implementation owner chooses review depth from the actual consequences and
 uncertainty. File paths, diff size, and change categories alone do not decide it.
@@ -1385,9 +1385,10 @@ kinds of complete tested merge diff.
   render the live inventory. Mixing an inventory edit with any other change
   runs full CI.
 - Only additions or edits to regular files under `android/`, alone or with the
-  Markdown above. The emulator jobs never read them, and the repository checks
-  test the developer tools that do. A [test](../crates/pinch64-ci/tests/selection.rs)
-  fails when other code names a path there. No workflow builds or tests the
+  Markdown above. The results of the emulator jobs do not depend on them, and the
+  repository checks test the developer tools that read them. A
+  [test](../crates/pinch64-ci/tests/selection.rs) fails when another file writes
+  out a path there. It cannot see a path put together from smaller pieces. No workflow builds or tests the
   Android app, so `Required` says nothing about it. Run the
   [local Android check](../android/README.md#check-a-revision-on-linux) and
   record its result in the PR.
@@ -1881,8 +1882,8 @@ inputs. Coordinate or choose independent work when ownership conflicts. Verify
 worker outputs against the integrated candidate before using them as completion
 evidence.
 
-Run independent review and applicable CI concurrently on a stable candidate when
-practical. Progress unrelated ready work in isolated branches or worktrees within
+Run independent review beside the local checks, [before the PR](#independent-review).
+Progress unrelated ready work in isolated branches or worktrees within
 coordination and verification capacity. Reuse current evidence, recording tested
 inputs and reassessing affected interactions after integration. Avoid repeating
 expensive checks when the result cannot change a decision.
