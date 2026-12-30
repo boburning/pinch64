@@ -339,8 +339,8 @@ fn draws_submitted_by_the_rsp_are_discarded() {
 }
 
 // Read the controller reply into s1, EEPROM bytes 1..5 into s2 and a
-// word stored above 4 MiB into s3. Repeat on every request.
-fn console() -> Vec<u32> {
+// word stored above 4 MiB into s3. Return the start of the poll loop.
+pub(super) fn console_read() -> (Vec<u32>, i32) {
     let mut si = [0; 16];
     si[..6].copy_from_slice(&[
         0xff01_0401,
@@ -377,6 +377,11 @@ fn console() -> Vec<u32> {
         ]);
     }
     code.extend([lw(17, 4, 14), lw(18, 16, 14)]);
+    (code, top)
+}
+
+fn console() -> Vec<u32> {
+    let (mut code, top) = console_read();
     code.extend(branch_back(&code, top));
     code
 }

@@ -41,6 +41,11 @@ fn toggle() -> [u32; 10] {
 /// back in RDRAM before the countdown and hides them again after 12,288
 /// calls, so neither the cartridge nor the final memory holds them.
 pub(super) fn route(packed: bool) -> Vec<u32> {
+    route_then(packed, &[0x1000_ffff, 0])
+}
+
+/// The packed guest continues with `tail` after it hides the code.
+pub(super) fn route_then(packed: bool, tail: &[u32]) -> Vec<u32> {
     // Use the same kernel, four syscalls and RSP task. The first field
     // stops in a countdown, before any visit to the target through JALR.
     let mut code = guest();
@@ -67,7 +72,7 @@ pub(super) fn route(packed: bool) -> Vec<u32> {
     if packed {
         code.extend([0x2641_d000, 0x1420_fffa, 0]); // repeat until the last call
         code.extend(toggle());
-        code.extend([0x1000_ffff, 0]);
+        code.extend(tail);
     } else {
         code.extend([0x1000_fffb, 0]); // repeat
     }
