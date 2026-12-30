@@ -37,7 +37,9 @@ class CartridgeActivity : NativeActivity() {
         FileShortcut(noBackupFilesDir.toPath().resolve("game.shortcut"), AndroidFileGrants(contentResolver))
     }
     private var opening: CancellationSignal? = null
-    private val sound by lazy { GameAudio(checkNotNull(getSystemService(AudioManager::class.java))) }
+    private val sound by lazy {
+        GameAudio(checkNotNull(getSystemService(AudioManager::class.java))) { resumed }
+    }
     @Volatile private var resumed = false
     private var dialog: AlertDialog? = null
     @Volatile private var decision = 0
@@ -102,7 +104,7 @@ class CartridgeActivity : NativeActivity() {
 
     fun endDecision(): Int = decision
 
-    fun startSound(): Boolean = sound.start { resumed }
+    fun startSound(): Boolean = sound.start()
     fun playSound(samples: ShortArray): Int = sound.write(samples)
     fun stopSound() = sound.stop()
 
