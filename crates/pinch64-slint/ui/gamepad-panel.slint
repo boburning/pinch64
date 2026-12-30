@@ -189,6 +189,16 @@ component GamepadButton inherits Rectangle {
     }
 }
 
+export global GamepadLabels {
+    out property <[string]> inputs: [
+        @tr("Bottom face button"), @tr("Left face button"), @tr("Left trigger"), @tr("Start button"),
+        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
+        @tr("Left shoulder"), @tr("Right shoulder"), @tr("Right stick up"), @tr("Right stick down"),
+        @tr("Right stick left"), @tr("Right stick right"), @tr("Right face button"),
+        @tr("Top face button"), @tr("Right trigger")
+    ];
+}
+
 export component GamepadPanel inherits PanelSurface {
     in property <GamepadView> gamepads;
     in property <bool> in-room;
@@ -215,16 +225,8 @@ export component GamepadPanel inherits PanelSurface {
     private property <[string]> shortcuts: [
         @tr("Fast-forward"), @tr("Slow motion"), @tr("Quick save"), @tr("Quick load"), @tr("Screenshot"),
         @tr("GameShark button"), @tr("Next state slot"), @tr("Rewind"),
-        @tr("Previous game")
+        @tr("Previous game"), @tr("Frame advance")
     ];
-    private property <[string]> inputs: [
-        @tr("Bottom face button"), @tr("Left face button"), @tr("Left trigger"), @tr("Start button"),
-        @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
-        @tr("Left shoulder"), @tr("Right shoulder"), @tr("Right stick up"), @tr("Right stick down"),
-        @tr("Right stick left"), @tr("Right stick right"), @tr("Right face button"),
-        @tr("Top face button"), @tr("Right trigger")
-    ];
-
     // What a setup asks for, in its order. The last one is Back.
     private property <[string]> setup-controls: [
         @tr("A"), @tr("B"), @tr("Z"), @tr("Start"), @tr("L"), @tr("R"),
@@ -284,9 +286,12 @@ export component GamepadPanel inherits PanelSurface {
                 : @tr("Controller {} controls", index + 1);
         }
         if (action == GamepadAction.choose) {
+            if (index >= root.actions.length && root.gamepads.sources[index] >= GamepadLabels.inputs.length) {
+                return @tr("{} · Unassigned", root.shortcuts[index - root.actions.length]);
+            }
             return index >= root.actions.length
-                ? @tr("{} · Back + {}", root.shortcuts[index - root.actions.length], root.inputs[root.gamepads.sources[index]])
-                : @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
+                ? @tr("{} · Back + {}", root.shortcuts[index - root.actions.length], GamepadLabels.inputs[root.gamepads.sources[index]])
+                : @tr("N64 {} · {}", root.actions[index], GamepadLabels.inputs[root.gamepads.sources[index]]);
         }
         if (action == GamepadAction.toggle) {
             let mode = root.gamepads.press-modes[index];
@@ -299,11 +304,14 @@ export component GamepadPanel inherits PanelSurface {
                 : @tr("Toggle and repeat buttons · {n} button" | "Toggle and repeat buttons · {n} buttons" % root.gamepads.assisted-count);
         }
         if (action == GamepadAction.bind) {
+            if (index >= GamepadLabels.inputs.length) {
+                return @tr("Unassigned");
+            }
             let owner = root.gamepads.used-by[index];
-            return owner < 0 ? root.inputs[index]
+            return owner < 0 ? GamepadLabels.inputs[index]
                 : owner >= root.actions.length
-                ? @tr("{} · Used for {}", root.inputs[index], root.shortcuts[owner - root.actions.length])
-                : @tr("{} · Assigned to N64 {}", root.inputs[index], root.actions[owner]);
+                ? @tr("{} · Used for {}", GamepadLabels.inputs[index], root.shortcuts[owner - root.actions.length])
+                : @tr("{} · Assigned to N64 {}", GamepadLabels.inputs[index], root.actions[owner]);
         }
         if (action == GamepadAction.set-up) {
             return @tr("Set up {}…", root.controller-name(root.gamepads.unknown[index]));
@@ -640,7 +648,7 @@ export component GamepadPanel inherits PanelSurface {
                                 || cmd.action == GamepadAction.toggle-pause ? root.help() : self.detail;
                         primary: cmd.action == GamepadAction.deselect || cmd.action == GamepadAction.cancel-reconnect
                             || cmd.action == GamepadAction.apply-travel
-                            || (cmd.action == GamepadAction.bind && root.gamepads.used-by[cmd.index] == root.gamepads.binding);
+                            || (cmd.action == GamepadAction.bind && cmd.index < root.gamepads.used-by.length && root.gamepads.used-by[cmd.index] == root.gamepads.binding);
                         // A closing panel still receives change notifications.
                         // Its old rows must not take focus back from Pause.
                         // A clicked row also outlives its replacement until

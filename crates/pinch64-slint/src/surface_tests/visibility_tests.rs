@@ -6949,6 +6949,51 @@ fn a_missing_controller_leaves_the_center_of_the_game_visible() {
 }
 
 #[test]
+fn a_bound_step_is_visible_and_announced_in_both_held_layouts() {
+    let ui = compact();
+    ui.show().unwrap();
+    ui.set_advance_key("F7".into());
+    for size in [14., 35., 56.] {
+        ui.set_text_size(size);
+        for full in [false, true] {
+            ui.set_screen(Screen {
+                playing: true,
+                holding: true,
+                full,
+                held_fields: 3,
+                held_blank: true,
+                notice: "Volume 90%".into(),
+                ..Default::default()
+            });
+            let render = |source, name| {
+                ui.set_advance_pad(source);
+                draw(&ui);
+                let label = format!(
+                    "Frame advance: 3 fields. Last step reached no field. F7 or Back + {name} steps. Esc or Back pauses."
+                );
+                let items: Vec<_> = ElementHandle::find_by_accessible_label(&ui, &label).collect();
+                assert_eq!(items.len(), 1);
+                let p = items[0].absolute_position();
+                let s = items[0].size();
+                assert!(p.x >= 0. && p.y >= 0. && p.x + s.width <= 421.);
+                let feedback = ElementHandle::find_by_accessible_label(&ui, "Volume 90%")
+                    .next()
+                    .unwrap();
+                assert!(p.y + s.height <= feedback.absolute_position().y);
+                ui.window().take_snapshot().unwrap()
+            };
+            // The last word changes. A clipped or accessibility-only chord
+            // would leave exactly the same pixels.
+            let up = render(4, "D-pad up");
+            let down = render(5, "D-pad down");
+            assert!(up.as_slice() != down.as_slice(), "{size}px full={full}");
+            render(0, "Bottom face button");
+        }
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn three_warnings_leave_the_same_held_picture_visible() {
     let ui = compact();
     ui.show().unwrap();
@@ -6967,6 +7012,9 @@ fn three_warnings_leave_the_same_held_picture_visible() {
                 for full in [false, true] {
                     let case = format!("held-{locale}-{width}-{size}-full-{full}");
                     check_held_picture(&ui, full, blue, &case);
+                    ui.set_advance_pad(0);
+                    check_held_picture(&ui, full, blue, &format!("{case}-pad"));
+                    ui.set_advance_pad(255);
                 }
             }
         }

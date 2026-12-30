@@ -8,7 +8,7 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x0a",
+    header: *b"P64SPD\x0b",
 };
 /// The versions that load, each with how many speed settings, hotkeys and
 /// shortcuts it holds. Version 1 held only the limit and slow-motion speed.
@@ -16,8 +16,8 @@ const SETTINGS: SettingsFile = SettingsFile {
 /// hotkeys, version 4 the shortcuts, version 5 the GameShark button,
 /// version 6 the next state slot, version 7 the volume keys, version 8
 /// [`Settings::background`] at the end, version 9 the rewind controls and
-/// version 10 the previous game.
-const VERSIONS: [(u8, [usize; 4]); 10] = [
+/// version 10 the previous game. Version 11 adds optional frame advance.
+const VERSIONS: [(u8, [usize; 4]); 11] = [
     (1, [3, 0, 0, 0]),
     (2, [SPEEDS, 0, 0, 0]),
     (3, [SPEEDS, 5, 0, 0]),
@@ -27,7 +27,8 @@ const VERSIONS: [(u8, [usize; 4]); 10] = [
     (7, [SPEEDS, HOTKEYS, 7, 0]),
     (8, [SPEEDS, HOTKEYS, 7, 1]),
     (9, [SPEEDS, HOTKEYS, 8, LENGTH - BACKGROUND]),
-    (10, [SPEEDS, HOTKEYS, SHORTCUTS, LENGTH - BACKGROUND]),
+    (10, [SPEEDS, HOTKEYS, 9, LENGTH - BACKGROUND]),
+    (11, [SPEEDS, HOTKEYS, SHORTCUTS, LENGTH - BACKGROUND]),
 ];
 /// The controls added since version 4 and the version that added each, in
 /// stored order.
@@ -147,10 +148,11 @@ pub enum Shortcut {
     NextSlot,
     Rewind,
     PreviousGame,
+    FrameAdvance,
 }
 
 /// Number of [`Shortcut`]s.
-pub const SHORTCUTS: usize = 9;
+pub const SHORTCUTS: usize = 10;
 
 impl Shortcut {
     pub const ALL: [Self; SHORTCUTS] = [
@@ -163,11 +165,15 @@ impl Shortcut {
         Self::NextSlot,
         Self::Rewind,
         Self::PreviousGame,
+        Self::FrameAdvance,
     ];
+    /// No button or trigger assigned. Never a physical gamepad source.
+    pub const UNASSIGNED: u8 = u8::MAX;
+
     /// Gamepad sources, as in [`crate::pad_bindings`]: the right and left
     /// triggers, the right and left bumpers and the top, right and left face
-    /// buttons, and left and up on the D-pad.
-    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14, 1, 6, 4];
+    /// buttons, and left and up on the D-pad. Frame advance starts unassigned.
+    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14, 1, 6, 4, Self::UNASSIGNED];
 
     /// Whether a gamepad source can complete a shortcut: a button or a
     /// trigger, but not a right-stick direction.
@@ -271,6 +277,10 @@ impl Settings {
         let starts = [0, SPEEDS, SPEEDS + HOTKEYS, BACKGROUND];
         for (start, length) in starts.into_iter().zip(lengths) {
             let (stored, after) = rest.split_at(length);
+            // Earlier formats required a real source for every stored shortcut.
+            if version < 11 && start == SPEEDS + HOTKEYS && stored.contains(&Shortcut::UNASSIGNED) {
+                return Err(SETTINGS.invalid());
+            }
             record[start..start + length].copy_from_slice(stored);
             rest = after;
         }
@@ -486,8 +496,12 @@ impl Settings {
     }
 
     /// Assign a gamepad source to a shortcut. Choosing another shortcut's
-    /// source swaps them. None if no shortcut can use the source.
+    /// source swaps them. Frame advance can also be cleared explicitly.
     pub fn bind_shortcut(mut self, shortcut: Shortcut, source: u8) -> Option<Self> {
+        if shortcut == Shortcut::FrameAdvance && source == Shortcut::UNASSIGNED {
+            self.shortcuts[shortcut as usize] = source;
+            return Some(self);
+        }
         if !Shortcut::accepts(source) {
             return None;
         }
@@ -540,7 +554,8 @@ impl Settings {
                     .all(|other| self.key(other) != self.key(control))
             })
             && self.shortcuts.iter().enumerate().all(|(index, &source)| {
-                Shortcut::accepts(source) && !self.shortcuts[index + 1..].contains(&source)
+                source == Shortcut::UNASSIGNED
+                    || (Shortcut::accepts(source) && !self.shortcuts[index + 1..].contains(&source))
             })
     }
 }
@@ -581,7 +596,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x0a\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x04\x00\x00\x60"
+            b"P64SPD\x0b\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x04\xff\x00\x00\x60"
                 .to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
@@ -624,13 +639,13 @@ mod tests {
         let mut shortcuts_same = bytes.clone();
         shortcuts_same[29] = shortcuts_same[23];
         let mut version = bytes.clone();
-        version[6] = 11;
+        version[6] = 12;
         let mut background = bytes.clone();
-        background[32] = 2;
+        background[33] = 2;
         let mut rewind = bytes.clone();
-        rewind[33] = 2;
+        rewind[34] = 2;
         let mut rewind_key = bytes.clone();
-        rewind_key[34] = key::F9;
+        rewind_key[35] = key::F9;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -679,7 +694,7 @@ mod tests {
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x0a\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x04\x00\x00\x60"
+            b"P64SPD\x0b\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x04\xff\x00\x00\x60"
                 .to_vec()
         );
         // Version 3 records load with the default gamepad shortcuts.
@@ -775,9 +790,9 @@ mod tests {
         let next = loaded.toggle_background();
         next.save(profile, loaded).unwrap();
         let stored = [
-            &b"P64SPD\x0a\x96\x00\x19\x01"[..],
+            &b"P64SPD\x0b\x96\x00\x19\x01"[..],
             keys,
-            b"\x06\x04\x01\x00\x60",
+            b"\x06\x04\xff\x01\x00\x60",
         ]
         .concat();
         assert_eq!(fs::read(&path).unwrap(), stored);
@@ -830,6 +845,26 @@ mod tests {
             assert!(loaded.background && loaded.rewind);
             assert_eq!(loaded.rewind_key, key::BACKQUOTE);
         }
+        // Version 10 keeps even a fully customized set and its trailing flags.
+        let mut old = b"P64SPD\x0a\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x00\x01\x02\x03\x04\x05\x06\x07\x08\x01\x01\x60".to_vec();
+        fs::write(&path, &old).unwrap();
+        let loaded = Settings::load(profile).unwrap();
+        assert_eq!(loaded.shortcuts, [0, 1, 2, 3, 4, 5, 6, 7, 8, 255]);
+        assert!(loaded.background && loaded.rewind);
+        assert_eq!(loaded.rewind_key, key::BACKQUOTE);
+        let bound = loaded.bind_shortcut(Shortcut::FrameAdvance, 0).unwrap();
+        assert_eq!(bound.shortcuts, [255, 1, 2, 3, 4, 5, 6, 7, 8, 0]);
+        bound.save(profile, loaded).unwrap();
+        assert_eq!(Settings::load(profile).unwrap(), bound);
+        let cleared = bound
+            .bind_shortcut(Shortcut::FrameAdvance, Shortcut::UNASSIGNED)
+            .unwrap();
+        assert_eq!(cleared.shortcuts, [255, 1, 2, 3, 4, 5, 6, 7, 8, 255]);
+        cleared.save(profile, bound).unwrap();
+        assert_eq!(Settings::load(profile).unwrap(), cleared);
+        old[23] = 255;
+        fs::write(&path, old).unwrap();
+        assert!(Settings::load(profile).is_err());
         // One with equal keys, or as long as another version, stays invalid.
         for record in [
             &b"P64SPD\x04\x96\x00\x19\x01\x09\xf8\xf2\xf2\xf9\xfa\xfb\x10\x02\x09\x08\x0f"[..],
@@ -948,9 +983,9 @@ mod tests {
         // Gamepad shortcuts swap among themselves and keep off the right
         // stick. Resetting the keys leaves them alone.
         let shortcuts = defaults.bind_shortcut(Shortcut::QuickSave, 15).unwrap();
-        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14, 1, 6, 4]);
+        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14, 1, 6, 4, 255]);
         let face = shortcuts.bind_shortcut(Shortcut::FastForward, 0).unwrap();
-        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14, 1, 6, 4]);
+        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14, 1, 6, 4, 255]);
         assert_eq!(face.bind_shortcut(Shortcut::FastForward, 0), Some(face));
         for refused in [10, 11, 12, 13, 17, 0xFF] {
             assert_eq!(defaults.bind_shortcut(Shortcut::Screenshot, refused), None);
