@@ -21,9 +21,9 @@ use sdl3::sys::joystick::{
 
 use super::*;
 
-const DEVICES: usize = gamepad::PORTS + 1;
-const ON: (u16, u16) = (0xffff, 0xffff);
-const OFF: (u16, u16) = (0, 0);
+pub(super) const DEVICES: usize = gamepad::PORTS + 1;
+pub(super) const ON: (u16, u16) = (0xffff, 0xffff);
+pub(super) const OFF: (u16, u16) = (0, 0);
 /// Well inside the player's 250 ms motor request, so no request expires.
 const EXPIRY_MARGIN: Duration = Duration::from_millis(150);
 
@@ -35,11 +35,11 @@ unsafe extern "C" fn record(device: *mut c_void, low: u16, high: u16) -> bool {
 }
 
 // The safe builder leaves the motor callback unset, so attach directly.
-fn attach(device: usize) -> SDL_JoystickID {
+pub(super) fn attach(device: usize) -> SDL_JoystickID {
     let mut desc = SDL_VirtualJoystickDesc::new();
     desc.r#type = SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
-    desc.nbuttons = 1;
-    desc.button_mask = 1u32 << Button::South.to_ll().0;
+    desc.nbuttons = 2;
+    desc.button_mask = (1u32 << Button::South.to_ll().0) | (1u32 << Button::Start.to_ll().0);
     desc.name = c"Pinch64 seat motor test".as_ptr();
     desc.userdata = device as *mut c_void;
     desc.Rumble = Some(record);
@@ -50,12 +50,12 @@ fn attach(device: usize) -> SDL_JoystickID {
     id
 }
 
-fn detach(id: SDL_JoystickID) {
+pub(super) fn detach(id: SDL_JoystickID) {
     // SAFETY: `id` names a virtual joystick this module attached.
     assert!(unsafe { SDL_DetachVirtualJoystick(id) });
 }
 
-fn take(device: usize) -> Vec<(u16, u16)> {
+pub(super) fn take(device: usize) -> Vec<(u16, u16)> {
     std::mem::take(&mut MOTORS[device].lock().unwrap())
 }
 

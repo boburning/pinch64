@@ -3,6 +3,7 @@
 use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
 use super::*;
+use crate::player::rumble_tests as motors;
 
 /// On each new press of A, increment a byte in the last block of that port's
 /// Controller Pak through Joybus. Holding A across polls counts once.
@@ -44,18 +45,26 @@ fn counter_game() -> Vec<u8> {
 // Deliberately use card 2 on controller 1 and card 1 on controller 2.
 fn open(profile: &Path) -> Player {
     use PakChoice::{Controller, NoPak};
+    open_with(
+        profile,
+        counter_game(),
+        Fitted {
+            paks: [Controller, Controller, NoPak, NoPak],
+            cards: [Some(1), Some(0), None, None],
+            ..Fitted::default()
+        },
+    )
+}
+
+fn open_with(profile: &Path, game: Vec<u8>, fitted: Fitted) -> Player {
+    assert!(sdl3::hint::set_with_priority(
+        "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+        "0x0000/0x0000",
+        &sdl3::hint::Hint::Override,
+    ));
     let profile = profile.to_owned();
     let mut player = Player::spawn(move |exchange, requests| {
-        let mut active = boot_with(
-            &profile,
-            "two.z64",
-            counter_game(),
-            Fitted {
-                paks: [Controller, Controller, NoPak, NoPak],
-                cards: [Some(1), Some(0), None, None],
-                ..Fitted::default()
-            },
-        );
+        let mut active = boot_with(&profile, "paks.z64", game, fitted);
         active.presence = [Presence::Auto; gamepad::PORTS];
         {
             let mut output = exchange.observation();
@@ -71,10 +80,14 @@ fn open(profile: &Path) -> Player {
     player
 }
 
-fn resume_and_hold(player: &mut Player) {
+fn resume(player: &mut Player) {
     assert!(player.request(Action::Resume));
     wait_for(player, &|view| view.phase == Phase::Playing);
     player.set_keys(0, true, true);
+}
+
+fn resume_and_hold(player: &mut Player) {
+    resume(player);
     player.observe(true);
     wait_for(player, &|view| view.revision.field >= 2);
     assert!(player.request(Action::Advance));
@@ -92,11 +105,6 @@ fn field(player: &mut Player) {
 #[test]
 fn swapping_and_reconnecting_pads_keeps_both_cards_with_their_ports() {
     let _desktop = DESKTOP_IO_TEST.lock().unwrap();
-    assert!(sdl3::hint::set_with_priority(
-        "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
-        "0x0000/0x0000",
-        &sdl3::hint::Hint::Override,
-    ));
     let scratch = Scratch::new("pak-ports");
     let profile = &scratch.0;
     let cards = profile.join("paks");
@@ -195,4 +203,128 @@ fn swapping_and_reconnecting_pads_keeps_both_cards_with_their_ports() {
     field(&mut player);
     player.finish().unwrap();
     check(13, 41);
+}
+
+// Leave time for an in-flight request, then a full guest field with the
+// published buttons. Frame advance would mute the motors under test.
+#[track_caller]
+fn play_with(player: &mut Player, buttons: [u16; gamepad::PORTS], motor: bool) {
+    player.observe(true);
+    let sample = *player.exchange.input.lock().unwrap();
+    let ports = sample.gameplay([Presence::Auto; gamepad::PORTS]);
+    assert_eq!(ports.map(|pad| pad.unwrap().buttons), buttons);
+    let field = player.observe(false).revision.field;
+    wait_for(player, &|view| view.revision.field >= field + 2);
+    player.observe(true);
+    // The guest keeps its motor on even while no device owns this seat.
+    let requested = player.exchange.observation().rumble_motors;
+    assert_eq!(requested, [false, false, false, motor]);
+}
+
+// Check both the request and which virtual device accepted it. SDL can
+// expire and renew an active motor if a test runner stalls between polls.
+#[track_caller]
+fn check_motor(player: &Player, device: Option<usize>) {
+    let pads = player.sdl.as_ref().unwrap().gamepads.as_ref().unwrap();
+    for port in 0..gamepad::PORTS {
+        assert_eq!(
+            pads.rumble_state(port),
+            (port == 3 && device.is_some(), false),
+            "controller {}",
+            port + 1
+        );
+    }
+    for index in 0..motors::DEVICES {
+        let calls = motors::take(index);
+        if device == Some(index) {
+            assert_eq!(calls.last(), Some(&motors::ON), "device {index}: {calls:?}");
+        } else {
+            assert!(
+                calls.iter().all(|&call| call == motors::OFF),
+                "device {index}: {calls:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fourth_motor_follows_its_port_through_a_swap_and_reconnect() {
+    let _desktop = DESKTOP_IO_TEST.lock().unwrap();
+    let scratch = Scratch::new("fourth-motor");
+    // The guest turns on controller 4's motor once. Only A + Start on
+    // that controller tells it to stop. All four ports have a Rumble Pak.
+    let mut player = open_with(
+        &scratch.0,
+        guest::probe::probe_on(false, true, 3),
+        Fitted {
+            paks: [PakChoice::Rumble; gamepad::PORTS],
+            ..Fitted::default()
+        },
+    );
+    let joysticks = player.sdl.as_ref().unwrap().sdl.joystick().unwrap();
+    let [a, b, c, d] = [0, 1, 2, 3].map(motors::attach);
+    for device in 0..motors::DEVICES {
+        motors::take(device);
+    }
+    let old = joysticks.open(d.into()).unwrap();
+    player.observe(true);
+    resume(&mut player);
+    play_with(&mut player, [0; 4], true);
+    check_motor(&player, Some(3));
+
+    // Pause should stop D before any swap or further SDL poll.
+    assert!(player.request(Action::Pause));
+    assert_eq!(motors::take(3), [motors::OFF]);
+    check_motor(&player, None);
+    let paused = wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.swap_gamepads(1, 3, paused.gamepad_revision, false));
+    resume(&mut player);
+    const SOUTH: u32 = 0;
+    const START: u32 = 1;
+    old.set_virtual_button(SOUTH, true).unwrap();
+    old.set_virtual_button(START, true).unwrap();
+    play_with(&mut player, [0, 0x9000, 0, 0], true);
+    check_motor(&player, Some(1));
+
+    // B was driving the motor. Neither D nor a new device takes over.
+    motors::detach(b);
+    assert_eq!(player.observe(true).missing_gamepads, 1 << 3);
+    let replacement = motors::attach(4);
+    let spare = joysticks.open(replacement.into()).unwrap();
+    play_with(&mut player, [0, 0x9000, 0, 0], true);
+    check_motor(&player, None);
+
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    // Service the pause menu before the user starts identifying a pad.
+    let paused = player.observe(true);
+    assert!(player.reconnect_gamepad(Some(3), paused.gamepad_revision));
+    spare.set_virtual_button(SOUTH, true).unwrap();
+    assert_eq!(player.observe(true).missing_gamepads, 0);
+    spare.set_virtual_button(START, true).unwrap();
+    resume(&mut player);
+    // South is still confirming the reconnect. Only Start reaches port 4.
+    play_with(&mut player, [0, 0x9000, 0, 0x1000], true);
+    check_motor(&player, Some(4));
+
+    spare.set_virtual_button(SOUTH, false).unwrap();
+    play_with(&mut player, [0, 0x9000, 0, 0x1000], true);
+    spare.set_virtual_button(SOUTH, true).unwrap();
+    play_with(&mut player, [0, 0x9000, 0, 0x9000], false);
+    assert_eq!(motors::take(4).last(), Some(&motors::OFF));
+    check_motor(&player, None);
+
+    // Moving a silent port again must not resurrect the guest's request.
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.swap_gamepads(2, 3, paused.gamepad_revision, false));
+    resume(&mut player);
+    play_with(&mut player, [0, 0x9000, 0x9000, 0], false);
+    check_motor(&player, None);
+
+    drop((spare, old));
+    for id in [a, c, d, replacement] {
+        motors::detach(id);
+    }
+    player.finish().unwrap();
 }
