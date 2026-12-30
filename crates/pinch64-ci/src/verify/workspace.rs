@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{passed, test};
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
-use std::process::Stdio;
+use anyhow::Result;
 
 // The renderer and Slint have their own steps. The tooling runs in the
 // unconditional repository job, also on PRs that skip the native suite.
@@ -47,108 +45,133 @@ pub fn tools() -> Result<()> {
     )
 }
 
-fn workspace() -> Vec<&'static str> {
-    let mut selection = vec![
-        "--workspace",
-        "--exclude",
-        "pinch64-rdp",
-        "--exclude",
-        "pinch64-slint",
-    ];
-    for name in TOOLS {
-        selection.extend(["--exclude", name]);
+// The player's own graph. The host tests run here with the dependencies that
+// the player ships. Rooms and libretro change no feature of that graph.
+const PLAYER: &[&str] = &[
+    "pinch64-player",
+    "pinch64-host",
+    "pinch64-room",
+    "pinch64-libretro",
+];
+
+// What only the crates in `PLAYER` select in the host and, through it, the core.
+// Without it, the core would lose tests and the adapters would run another
+// combination.
+const SHARED: &str = "pinch64-host/rdp";
+
+fn without_own_job(excluded: &[&'static str]) -> Vec<&'static str> {
+    let mut selection = vec!["--workspace"];
+    for name in ["pinch64-rdp", "pinch64-slint"]
+        .iter()
+        .chain(TOOLS)
+        .chain(excluded)
+    {
+        selection.extend(["--exclude", *name]);
     }
     selection
 }
 
-const PLAYER: &[&str] = &["-p", "pinch64-player", "--lib"];
-
-fn artifact(stdout: &[u8]) -> Result<Option<String>> {
-    let mut found = None;
-    for result in serde_json::Deserializer::from_slice(stdout).into_iter::<Value>() {
-        let record = result?;
-        if record["reason"] == "compiler-artifact"
-            && record["profile"]["test"] == true
-            && record["target"]["name"] == "pinch64_player"
-            && record["target"]["kind"] == serde_json::json!(["lib"])
-        {
-            ensure!(found.is_none(), "Multiple player library test executables");
-            let name = record["executable"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .context("No player test executable")?;
-            found = Some((record["fresh"] == true).then(|| name.to_owned()));
-        }
-    }
-    found.context("Missing player library test artifact")
+fn player_selection() -> Vec<&'static str> {
+    PLAYER.iter().flat_map(|name| ["-p", *name]).collect()
 }
 
-fn executable(selection: &[&str]) -> Result<Option<String>> {
-    let output = test(selection)
-        .args(["--no-run", "--message-format=json-render-diagnostics"])
-        .stderr(Stdio::inherit())
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "Cargo could not resolve the player tests"
-    );
-    artifact(&output.stdout)
-}
-
+/// Every crate without a job of its own.
 pub fn run() -> Result<()> {
-    let selection = workspace();
-    super::run(test(&selection).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
-    // Only Cargo can tell whether the combined and standalone feature sets
-    // produced the same executable without either probe rebuilding it.
-    let combined = executable(&selection)?;
-    let standalone = executable(PLAYER)?;
-    match (combined, standalone) {
-        (Some(a), Some(b)) if a == b => {
-            println!("Workspace ran the standalone player tests at {a}")
-        }
-        _ => super::run(&mut test(PLAYER))?,
-    }
-    let mut accurate = test(PLAYER);
-    accurate
-        .env("PINCH64_ENGINE", "accurate")
-        .args(["--", "player::progress_tests"]);
+    let mut command = test(&without_own_job(PLAYER));
+    command.args(["--features", SHARED]);
+    super::run(&mut command)?;
+    super::run(&mut test(&["-p", "pinch64-slint"]))
+}
+
+/// The player service, host, rooms and libretro.
+pub fn player() -> Result<()> {
+    super::run(test(&player_selection()).env("PINCH64_PARALLEL_ROOM_TESTS", "1"))?;
+    // The same features reuse the player's executable.
+    let library = |filters: &[&str]| {
+        let mut cmd = test(&["-p", "pinch64-player", "--lib", "--"]);
+        cmd.args(filters);
+        cmd
+    };
+    let mut accurate = library(&["player::progress_tests"]);
+    accurate.env("PINCH64_ENGINE", "accurate");
     passed(accurate, &[])?;
     // A room on the engine that only a developer can choose for it.
-    let mut fast_room = test(PLAYER);
-    fast_room.env("PINCH64_ENGINE", "fast").args([
-        "--",
+    let mut fast_room = library(&[
         "a_room_runs_on_the_exact_engine",
         "each_player_draws_the_game",
     ]);
+    fast_room.env("PINCH64_ENGINE", "fast");
     passed(
         fast_room,
         &[
             "player::room::tests::a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other",
             "player::room_tests::each_player_draws_the_game_with_its_own_settings",
         ],
-    )?;
-    super::run(&mut test(&["-p", "pinch64-slint"]))
+    )
 }
 
 #[cfg(test)]
-#[test]
-fn an_ambiguous_artifact_cannot_skip_the_player_suite() {
-    let record = r#"{"reason":"compiler-artifact","executable":"player tests","target":{"name":"pinch64_player","kind":["lib"]},"profile":{"test":true},"fresh":true}"#;
-    assert_eq!(
-        artifact(record.as_bytes()).unwrap().as_deref(),
-        Some("player tests")
-    );
-    assert_eq!(
-        artifact(
-            record
-                .replace("\"fresh\":true", "\"fresh\":false")
-                .as_bytes()
-        )
-        .unwrap(),
-        None
-    );
-    assert!(artifact(record.replace("lib", "bin").as_bytes()).is_err());
-    assert!(artifact(record.replace("\"player tests\"", "null").as_bytes()).is_err());
-    assert!(artifact(format!("{record}\n{record}").as_bytes()).is_err());
-    assert!(artifact(format!("{record}\ntruncated").as_bytes()).is_err());
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, process::Command};
+
+    /// The features of every package in a selection, from Cargo's resolver.
+    fn features(selection: &[&str]) -> BTreeMap<String, String> {
+        let output = Command::new(env!("CARGO"))
+            .args(["tree", "--locked", "--target", "x86_64-unknown-linux-gnu"])
+            .args(["--edges", "normal,build,dev", "--prefix", "none"])
+            .args(["--no-dedupe", "--format", "{p}|{f}"])
+            .args(selection)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut packages = BTreeMap::<String, String>::new();
+        // Cargo can build one package twice, for the target and for build scripts.
+        let mut lines: Vec<_> = str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        for line in lines {
+            let (package, features) = line.split_once('|').unwrap();
+            let all = packages.entry(package.to_owned()).or_default();
+            all.push_str(features);
+            all.push(';');
+        }
+        packages
+    }
+
+    fn own(packages: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+        packages
+            .iter()
+            .filter(|(name, _)| name.starts_with("pinch64-"))
+            .map(|(name, features)| (name.as_str(), features.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn separate_test_jobs_keep_the_features_of_the_whole_workspace() {
+        let whole = features(&without_own_job(&[]));
+        let mut rest = without_own_job(PLAYER);
+        rest.extend(["--features", SHARED]);
+        let (rest, player) = (features(&rest), features(&player_selection()));
+        let whole = own(&whole);
+        for (name, features) in own(&rest).into_iter().chain(own(&player)) {
+            assert_eq!(whole.get(name), Some(&features), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_player_job_tests_what_a_standalone_player_builds() {
+        let together = features(&player_selection());
+        for (name, features) in features(&["-p", "pinch64-player"]) {
+            assert_eq!(together.get(&name), Some(&features), "{name}");
+        }
+    }
 }

@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 
 use crate::TelevisionLines;
 
-/// Scanout is tightly packed RGBA8. The player displays an opaque 4:3
+/// Scanout is tightly packed RGBA8. The player displays an opaque
 /// picture, even if the VI delivered only one field or zeroed alpha.
 pub fn convert(frame: Frame) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let Frame {
@@ -126,6 +126,7 @@ mod tests {
     #[test]
     fn colors_and_rows_are_preserved_and_guest_alpha_does_not_mask_the_picture() {
         let frame = Frame {
+            wider: false,
             field: 1,
             width: 2,
             height: 2,
@@ -154,6 +155,7 @@ mod tests {
         ] {
             assert!(
                 convert(Frame {
+                    wider: false,
                     field: 1,
                     width,
                     height,

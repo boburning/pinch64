@@ -21,8 +21,25 @@ const CALLEE: [u32; 10] = [
     0x2631_0009,
 ];
 
+/// Complement the function's words in RDRAM.
+fn toggle() -> [u32; 10] {
+    [
+        0x3c0c_a001,
+        0x358c_0400, // t4 = TARGET, uncached
+        0x240d_0000 + CALLEE.len() as u32,
+        0x8d8e_0000,
+        0x01c0_7027,
+        0xad8e_0000, // complement one word
+        0x258c_0004,
+        0x25ad_ffff,
+        0x15a0_fffa,
+        0,
+    ]
+}
+
 /// `packed` stores the function's words complemented. The guest turns them
-/// back in RDRAM before the countdown, so the cartridge never holds them.
+/// back in RDRAM before the countdown and hides them again after 12,288
+/// calls, so neither the cartridge nor the final memory holds them.
 fn route(packed: bool) -> Vec<u32> {
     // Use the same kernel, four syscalls and RSP task. The first field
     // stops in a countdown, before any visit to the target through JALR.
@@ -30,18 +47,7 @@ fn route(packed: bool) -> Vec<u32> {
     code.truncate(code.len() - compute().len());
     code.extend(program_vi(None));
     if packed {
-        code.extend([
-            0x3c0c_a001,
-            0x358c_0400, // t4 = TARGET, uncached
-            0x240d_0000 + CALLEE.len() as u32,
-            0x8d8e_0000,
-            0x01c0_7027,
-            0xad8e_0000, // complement one word
-            0x258c_0004,
-            0x25ad_ffff,
-            0x15a0_fffa,
-            0,
-        ]);
+        code.extend(toggle());
     }
     code.extend([
         0x2410_0000,
@@ -55,11 +61,16 @@ fn route(packed: bool) -> Vec<u32> {
         0, // count down from 2^18
         0x2610_0001,
         0x0140_f809,
-        0, // count a call, jalr ra,t2
-        0x2652_0001,
-        0x1000_fffb,
-        0, // count a return and repeat
+        0,           // count a call, jalr ra,t2
+        0x2652_0001, // count a return
     ]);
+    if packed {
+        code.extend([0x2641_d000, 0x1420_fffa, 0]); // repeat until the last call
+        code.extend(toggle());
+        code.extend([0x1000_ffff, 0]);
+    } else {
+        code.extend([0x1000_fffb, 0]); // repeat
+    }
     let target = ((TARGET - ENTRY) / 4) as usize;
     assert!(code.len() < target);
     code.resize(target, 0);
@@ -117,13 +128,14 @@ fn unpacked_function_rebuilt_from_the_memory_of_the_run() {
     ]);
     private(&w.path("memory"));
     let memory = w.bytes("memory");
-    assert_eq!(memory.len(), 4 << 20);
+    let (rdram, earlier) = memory.split_at(4 << 20);
     assert_eq!(shallow["fallback"]["memory_sha256"], digest(&memory));
     let at = (TARGET & 0x1fff_ffff) as usize;
     let callee = CALLEE.map(u32::to_be_bytes).concat();
-    assert_eq!(memory[at..at + callee.len()], callee);
-    let cart = w.bytes(CART);
-    assert!(!cart.windows(callee.len()).any(|bytes| bytes == callee));
+    let packed = CALLEE.map(|word| (!word).to_be_bytes()).concat();
+    assert_eq!(rdram[at..at + callee.len()], packed);
+    let holds = |bytes: &[u8]| bytes.windows(callee.len()).any(|part| part == callee);
+    assert!(holds(earlier) && !holds(rdram) && !holds(&w.bytes(CART)));
 
     live(&[
         "--expansion-pak",
@@ -136,7 +148,8 @@ fn unpacked_function_rebuilt_from_the_memory_of_the_run() {
         "--fallback-memory",
         "more memory",
     ]);
-    assert_eq!(w.bytes("more memory").len(), 8 << 20);
+    let more = w.bytes("more memory");
+    assert!(more.len() > 8 << 20 && holds(&more[8 << 20..]));
 
     w.put("trusted run", shallow.to_string());
     let result = tool(
@@ -164,7 +177,7 @@ fn unpacked_function_rebuilt_from_the_memory_of_the_run() {
     assert_eq!(control["report"], shallow["report"]);
     assert_eq!(control["report"], full["report"]);
     let returns = n(&control["report"]["cpu"]["gpr"][18]);
-    assert!(returns > 10_000);
+    assert_eq!(returns, 12_288);
     let gain = CALLEE.len() as u64 * returns;
     assert!(n(&full["share"]["compiled"]) >= n(&shallow["share"]["compiled"]) + gain);
 

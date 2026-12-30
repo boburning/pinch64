@@ -820,7 +820,7 @@ pinned SHA-256 before execution.
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | Clang (`clang`), GNU binutils (`readelf`) | Host packages, checked with Clang 18 on Linux x86-64 | OS distribution | The opt-in [headless interpreter](../tools/bench/README.md#check-the-headless-cpu-interpreter) uses Clang at build time for guaranteed tail calls. [Whole-function compilation](../tools/bench/README.md#compile-a-native-function-plan) uses Clang to produce local x86-64-v2 libraries. CI inspects exports with `readelf`. Neither tool is bundled. |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node` and `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others). The [native CI setup](../.github/actions/native-setup/action.yml) and the [Linux player checks](../.github/workflows/player.yml) save dependency caches only on `main`. Linux player candidates skip this cache. |
+| GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runners, `actions/checkout`, `actions/setup-node` and `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI (the Arm64 runner is free for public repositories and takes Rust from Rustup like the others). The [native CI setup](../.github/actions/native-setup/action.yml), the Windows Slint checks and the [Linux player checks](../.github/workflows/player.yml) save dependency caches only on `main`. Linux player candidates skip this cache. |
 | GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | The Windows Slint checks in `Required` and the path-selected Windows workflows, with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. The Windows player ships that toolset's Visual C++ runtime DLLs app-locally (the newest `Microsoft.VC143.CRT` redistributable beside the developer shell's `VCToolsRedistDir`, which on the VS 2026 image holds only v145): each release copies them from the runner image's current v143 redistributable, and Windows Update does not service app-local copies. |
 | LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
 | Git and ShellCheck | Runner packages | Runner image | Checkout and shell checks inside actionlint |
@@ -2247,8 +2247,7 @@ Use existing PR or dashboard discussion for evidence and handoff. Dashboard
 controls remain available for recovery; do not force Pending Status Checks or
 Awaiting Schedule to bypass ordinary age or schedule. Check ordinary release age
 at review and resolution even for a manually restored proposal. The ordinary
-independent review, Required, exact-head squash and integrated-main
-verification remain mandatory.
+independent review, Required and exact-head squash remain mandatory.
 
 ### Automation coverage
 
@@ -2410,7 +2409,7 @@ or materially uncertain updates take independent high-effort review, with deeper
 or specialist review as warranted. The reviewer examines upstream evidence, the
 diff and integration improvements, integrity, and verification without writing to
 the candidate. The implementation owner resolves findings and completes the
-[guarded squash merge, main verification, and cleanup](DEVELOPMENT.md#complete-a-merged-pr).
+[guarded squash merge and cleanup](DEVELOPMENT.md#complete-a-merged-pr).
 
 ## Primary guidance
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionViewport, WrappedButton } from "button.slint";
-import { GameResolution, Intent, PictureScope, PictureSize, Screen, TelevisionLines } from "screen.slint";
+import { GameResolution, Intent, PictureScope, PictureSize, Screen, TelevisionLines, WiderView } from "screen.slint";
 import { Theme } from "theme.slint";
 
 export component MenuButton inherits WrappedButton {
@@ -58,6 +58,19 @@ export component PictureRows inherits VerticalLayout {
     // vertical arrows can read it from either side before moving on.
     private property <length> tall-warning: limits.height + root.spacing + soften.height > root.viewport.height
         ? limits.height + root.spacing : 0px;
+    private property <string> wider-note: root.screen.wider-view == WiderView.damaged
+            ? @tr("This game’s own setting is damaged, so it is off. Reset it to choose again. The file is kept under another name.")
+        : root.screen.wider-view == WiderView.newer
+            ? @tr("A newer version of Pinch64 saved this game’s own setting, so it is off. Update Pinch64 to use it. Or reset it: the file gets another name, and the newer version won’t find it either.")
+        : root.screen.wider-view == WiderView.unreadable
+            ? @tr("Pinch64 couldn’t open this game’s own setting, so it is off. Check the profile folder, then end the game and open it again.")
+        : @tr("Shows more at the sides of 3D scenes, in a 16:9 picture and for this game only. Scores, menus and other flat pictures look stretched. In some games, objects are missing at the sides, or nothing more is shown. You see a change when play goes on. “Play with another player” never uses it.");
+    // The last row can't be chosen with an unreadable setting, so its
+    // explanation is read from the row before.
+    private property <length> wider-height;
+    private property <length> note-height;
+    private property <length> skipped-wider: root.scoped && root.repairs && root.screen.wider-view == WiderView.unreadable
+        ? root.wider-height + root.note-height + 2 * root.spacing : 0px;
     spacing: 8px;
 
     if root.scoped : MenuButton {
@@ -158,9 +171,41 @@ export component PictureRows inherits VerticalLayout {
             : root.screen.resolution == GameResolution.double-next ? @tr("Double when reopened")
             : @tr("Double couldn’t start");
         description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
+        read-below: root.skipped-wider;
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;
         reveal(position, size) => { root.reveal(position, size); }
         clicked => { root.request(Intent.picture-resolution); }
+    }
+    if root.scoped && root.repairs : MenuButton {
+        private property <length> tall: self.height;
+        init => { root.wider-height = self.tall; }
+        changed tall => { root.wider-height = self.tall; }
+        caption: @tr("Wider 3D view");
+        value: root.screen.wider-view == WiderView.on ? @tr("On")
+            : root.screen.wider-view == WiderView.off ? @tr("Off")
+            : root.screen.wider-view == WiderView.unreadable ? @tr("Couldn’t use its setting")
+            : root.screen.wider-view == WiderView.newer ? @tr("Reset the setting of a newer version")
+            : @tr("Reset its damaged setting");
+        description: root.wider-note;
+        read-below: root.note-height + root.spacing;
+        enabled: root.enabled && root.screen.wider-view-editable;
+        preferred: root.preferred == Intent.picture-wider;
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        clicked => { root.request(Intent.picture-wider); }
+    }
+    if root.scoped && root.repairs : Text {
+        private property <length> tall: self.height;
+        init => { root.note-height = self.tall; }
+        changed tall => { root.note-height = self.tall; }
+        text: root.wider-note;
+        color: root.screen.wider-view == WiderView.off || root.screen.wider-view == WiderView.on
+            ? Theme.secondary : Theme.error;
+        horizontal-alignment: Theme.reading;
+        wrap: word-wrap;
+        min-width: 0px;
+        accessible-role: text;
+        accessible-label: self.text;
     }
 }

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #[cfg(unix)]
+mod program;
+
+#[cfg(unix)]
+use program::write_program;
+#[cfg(unix)]
 use serde_json::Value;
 use std::{fs, process::Command};
 
@@ -35,7 +40,6 @@ fn invalid_requests_fail_before_network_and_preserve_destinations() {
 
 #[cfg(unix)]
 fn fixture(dir: &std::path::Path) -> Command {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir.join(".github/workflows")).unwrap();
     fs::write(
         dir.join(".github/workflows/ci.yml"),
@@ -44,7 +48,9 @@ fn fixture(dir: &std::path::Path) -> Command {
     .unwrap();
     let path = dir.join("gh");
     // This temporary stub implements the wire protocol, never reaches GitHub.
-    fs::write(&path,r#"#!/bin/sh
+    write_program(
+        &path,
+        r#"#!/bin/sh
 echo "$*" >>calls
 case "$*" in
   'event listen --help') exit 0 ;;
@@ -65,6 +71,10 @@ esac
 case "$*" in
   *'/pulls/7/files?'*) body='[{"status":"added","filename":"x"}]' ;;
   *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
+  *'/ci.yml/runs?event=push&branch=main&per_page=20')
+    test "$MODE" != stop || kill -TERM "$PPID"
+    test "$MAIN" || exit 1
+    body='{"total_count":9,"workflow_runs":[{"id":6,"run_attempt":1,"path":".github/workflows/ci.yml","head_sha":"'"$HEAD"'","head_branch":"main","event":"push",'"$MAIN"'}]}' ;;
   *'/actions/runs?event='*)
     if ! test -f one; then status='"status":"in_progress","conclusion":null'; >one
     elif ! test -f two; then
@@ -80,12 +90,13 @@ case "$*" in
     fi
     body='{"total_count":1,"workflow_runs":[{"id":5,"run_attempt":1,"path":".github/workflows/ci.yml","head_sha":"'"$HEAD"'","event":"pull_request","pull_requests":[{"number":7,"base":{"ref":"main"},"head":{"sha":"'"$HEAD"'"}}],'"$status"'}]}' ;;
   *'/attempts/1/jobs?'*) body='{"total_count":0,"jobs":[]}' ;;
+  *'/actions/runs/6/jobs?'*) body='{"total_count":1,"jobs":[{"id":34,"run_id":6,"run_attempt":1,"head_sha":"'"$HEAD"'","name":"Required","status":"completed","conclusion":"success","completed_at":"2026-12-16T12:00:00Z"}]}' ;;
   *'/runs/5/jobs?'*) body='{"total_count":1,"jobs":[{"id":33,"run_id":5,"run_attempt":1,"head_sha":"'"$HEAD"'","name":"Required","status":"completed","conclusion":"success","completed_at":"2026-12-16T12:00:00Z"}]}' ;;
   *) exit 1 ;;
 esac
 printf 'HTTP/2 200 OK\r\nETag: tag\r\n\r\n%s\n' "$body"
-"#).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+    );
     let mut cmd = wait();
     cmd.current_dir(dir)
         .env("PATH", dir)
@@ -121,6 +132,54 @@ fn events_reconcile_against_the_api_and_retire_only_new_subscriptions() {
             serde_json::from_slice(&fs::read(dir.path().join("merge.json")).unwrap()).unwrap();
         assert_eq!(body["commit_title"], "Work (#7)");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn main_is_reported_once_and_never_holds_up_the_pr() {
+    for (main, expected) in [
+        (
+            r#""status":"completed","conclusion":"success""#,
+            "Newest finished main CI passed",
+        ),
+        (
+            r#""status":"completed","conclusion":"failure""#,
+            "MAIN CI FAILED",
+        ),
+        (
+            r#""status":"in_progress","conclusion":null"#,
+            "No recent main CI run has finished",
+        ),
+        ("", "Could not read main CI"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = fixture(dir.path())
+            .env("CODE", "200")
+            .env("MAIN", main)
+            .args(["--merge-message", "merge.json"])
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(result.status.success() && out.contains(expected), "{out}");
+        assert!(out.contains("Required passed on"), "{out}");
+        assert!(dir.path().join("merge.json").is_file());
+        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.matches("branch=main").count(), 1);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn an_interruption_while_reading_main_is_not_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = fixture(dir.path())
+        .env("CODE", "200")
+        .env("MODE", "stop")
+        .output()
+        .unwrap();
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.code(), Some(1), "{log}");
+    assert!(log.contains("Interrupted"), "{log}");
 }
 
 #[test]

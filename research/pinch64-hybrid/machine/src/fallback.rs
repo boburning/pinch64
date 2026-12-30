@@ -40,6 +40,8 @@ pub(crate) struct Capture {
     limit: usize,
     burst: Vec<[u64; 2]>,
     pub(crate) fetched: Option<(u64, u32)>,
+    /// Pairs first recorded since they were last taken.
+    pub(crate) fresh: Vec<(u32, u32)>,
     record: FallbackRecord,
 }
 
@@ -49,6 +51,7 @@ impl Capture {
             limit,
             burst: vec![[0; 2]; burst_words],
             fetched: None,
+            fresh: Vec::new(),
             record: FallbackRecord::default(),
         })
     }
@@ -62,7 +65,10 @@ impl Capture {
         if words.len() == self.limit && !words.contains_key(&key) {
             return &mut self.record.dropped;
         }
-        words.entry(key).or_default()
+        words.entry(key).or_insert_with(|| {
+            self.fresh.push(key);
+            FallbackCounts::default()
+        })
     }
 
     pub(crate) fn run(&mut self, cpu: &mut Interpreter, guest: &mut Burst<'_>) -> Report {

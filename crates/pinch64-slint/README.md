@@ -577,7 +577,9 @@ Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
 resolution the game is drawn at, with lines or columns repeated to the 4:3 shape the
-player shows (640x240 saves as 640x480), without the window or menus.
+player shows (640x240 saves as 640x480), without the window or menus. A picture
+with [Wider 3D view](#wider-3d-view) is stretched to 16:9 (640x240 saves as
+854x480).
 
 Press F5 or F6 during play or on the pause menu's first page to make the game
 quieter or louder in steps of 10%. Hold the key to go on. F4 mutes the game, and
@@ -701,10 +703,12 @@ trigger that changes speed stays out of the game until you release it.
 
 **Picture…** in the pause menu holds the choices for how the player draws the
 picture. Leave the page in the same way.
-You can see the effect of all but **Game resolution** behind the menu.
+You can see the effect of all but **Game resolution** and **Wider 3D view**
+behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
-  fits. **Whole multiple** is the largest 4:3 picture whose height is a
+  fits, or 16:9 with [Wider 3D view](#wider-3d-view). **Whole multiple** is the
+  largest such picture whose height is a
   whole multiple of the game's lines, such as 960 for a 240-line game on a
   1080-line screen, with a wider border. A window too small for one
   multiple uses Fit. **Stretch** fills the window and changes the
@@ -771,8 +775,42 @@ repair or delete the settings when you play by yourself. If the file can't be op
 all, there is nothing to repair. Check the profile folder and open the game
 again.
 
-None of these change what the game does or its own filtering. Screenshots have
-the resolution that the game is drawn at, and nothing else from this page.
+### Wider 3D view
+
+**Picture…** in a paused game that you play alone also has **Wider 3D view**, for
+that game only, whatever **Picture settings** says. It is **Off** by default. When
+it is on, the game draws a third more at the sides of its 3D scenes, and the
+player shows the picture at 16:9 instead of 4:3. It takes effect when play goes on,
+and stays on when you open the game again. The first few pictures after a change
+can have the wrong shape, because the game drew them before. So can those that you
+see while you go back with rewind to before the change.
+
+It works without knowing the game, so check it in yours:
+
+- Scores, menus, text and painted backgrounds look a third too wide, because the
+  game still draws them for 4:3. In a few games their pieces move apart.
+- Some games leave out objects or scenery at the sides, because they don't expect
+  them to be in view. With painted backgrounds, characters can stand in the wrong
+  place.
+- In some games nothing more is shown, and the whole picture is stretched. In a few,
+  menus or a sky get narrower and leave black bars. Turn it off for those.
+
+In a [trial with 40 games](https://github.com/boburning/pinch64/issues/499), 33
+reached a 3D scene that could be judged: 25 showed more, two more did so with
+gaps at the sides, five didn't change, and one changed only in part. Three of the
+other seven, without a 3D scene to judge, looked worse, with narrower menus or skies
+between bars.
+
+Unlike the other picture settings, it changes what the game draws and can change
+its timing a little. Saves and states work with it on or off, but a state keeps
+the picture it was saved with until the game draws the next one. **Play with
+another player** never uses it. Several players on this computer can. Deleting
+this game's own picture settings leaves it as it is. If its setting is damaged or
+from a newer version, the row resets it and the old file is kept.
+
+The other picture settings don't change what the game does or its own
+filtering. Screenshots have the resolution that the game is drawn at and the
+shape of a wider view, and nothing else from this page.
 
 Open **Keyboard…** while paused, or **Controls…** and then **Change keys…** on
 Home, to see and change all current bindings. Game controls,
@@ -837,10 +875,14 @@ keyboard on controller 1 and keeps each Pak in its original port.
 
 Pinch64 remembers which of the gamepads comes first. When the same ones are
 connected again, on Home or at the next start, they are in that order. A gamepad
-that is connected alone is controller 1. After you swapped two different ones,
-disconnecting the one on controller 1 on Home makes the other one controller 1
-until it returns.
-A gamepad that you connect during a game never takes the place of another one.
+that is connected alone is controller 1. If you swapped two different gamepads
+and disconnect the first one on Home, the other one is controller 1 until the
+first returns.
+
+Connecting or disconnecting a gamepad during a game leaves the others in place,
+even while paused. When you return to Home, Pinch64 uses your order again. If
+the first gamepad is still missing, the other one can run the menus.
+
 Pinch64 can't tell two gamepads of the same kind apart, so it doesn't remember a
 swap of those. It doesn't remember one during a game with another player on
 another computer either.

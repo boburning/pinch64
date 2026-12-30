@@ -5,6 +5,7 @@
 
 mod fallback;
 mod launch;
+mod memory;
 
 use super::{Cartridge, Fallback, Launch, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
@@ -147,7 +148,7 @@ fn run(
     }
     let mut cpu = CartridgeCpu::request_with_rsp(boot)
         .map_err(|_| "cartridge or host cannot use the research engine")?;
-    let capture = if let Some(output) = fallback.fallback_record.as_deref() {
+    let mut capture = if let Some(output) = fallback.fallback_record.as_deref() {
         Some(fallback::Capture::start(
             &mut cpu,
             output,
@@ -176,14 +177,15 @@ fn run(
     while stops.len() < fields as usize {
         input.hold(&mut cpu, requests)?;
         requests += 1;
-        let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
-            if capture.is_some() {
-                // A stop can include the private instruction or address.
-                "cartridge stopped before completing the fallback run".into()
-            } else {
-                error
-            }
-        })?;
+        let event =
+            next_field(&mut cpu, &mut prepared, capture.as_mut()).map_err(|error| -> Error {
+                if capture.is_some() {
+                    // A stop can include the private instruction or address.
+                    "cartridge stopped before completing the fallback run".into()
+                } else {
+                    error
+                }
+            })?;
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
@@ -260,6 +262,7 @@ fn discard_draw(cpu: &mut CartridgeCpu) -> Result<(), Error> {
 fn next_field(
     cpu: &mut CartridgeCpu,
     prepared: &mut Option<[u8; 4096]>,
+    mut capture: Option<&mut fallback::Capture>,
 ) -> Result<Option<u64>, Error> {
     let mut remaining = CARTRIDGE_FIELD_BUDGET;
     let mut retired_since_delivery = false;
@@ -278,6 +281,9 @@ fn next_field(
             }
         }
         let report = cpu.run_to_field(remaining.min(16_384));
+        if let Some(capture) = &mut capture {
+            capture.observe(cpu);
+        }
         // A wait spends request budget without necessarily retiring.
         remaining = remaining.saturating_sub(report.retired);
         if report.retired != 0 {

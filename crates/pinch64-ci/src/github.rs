@@ -246,22 +246,23 @@ pub fn capture_until(
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "../tests/program/mod.rs"]
+mod program;
+
 #[cfg(unix)]
 #[test]
 fn short_budgets_and_ordinary_clients_never_repeat_a_request() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("gh");
-    std::fs::write(
+    program::write_program(
         &cli,
         r#"#!/bin/sh
 echo "$*" >> "$0.calls"
 printf 'HTTP/2 503\r\n\r\n'
 exit 1
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut client = GitHub::with_cli(cli);
     assert!(client.get("fresh").is_err());
     assert!(client.get_conditional("status").is_err());

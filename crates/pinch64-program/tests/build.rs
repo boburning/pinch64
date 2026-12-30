@@ -562,6 +562,80 @@ fn nonreturning_call_and_retired_reserved_encodings_or_padding() {
 }
 
 #[test]
+fn code_repeated_beside_many_scenes_keeps_its_place() {
+    // Each scene ends in the block where the resident code begins, and that
+    // code goes on into the next block.
+    let start = 64 - 10;
+    let at_start = BASE + 4 * start as u32;
+    let mut resident = vec![0; 128];
+    let mut words = ran(&PROGRAM, at_start, RAN_PROGRAM);
+    words.extend((40..64).map(|i| (BASE + 4 * i as u32 + 256, add(100 + i as u32))));
+    resident[start..start + PROGRAM.len()].copy_from_slice(&PROGRAM);
+    for i in 40..64 {
+        resident[64 + i] = add(100 + i as u32);
+    }
+    let versions: Vec<_> = (1..=12)
+        .map(|scene| {
+            let mut copy = resident.clone();
+            for (i, word) in copy[..12].iter_mut().enumerate() {
+                *word = add(0x1000 * scene + i as u32);
+            }
+            words.extend(ran(&copy, BASE, 0..12));
+            copy
+        })
+        .collect();
+    let mut parts = vec![(ROM, &resident[..])];
+    parts.extend(
+        (1..)
+            .zip(&versions)
+            .map(|(n, copy)| (ROM + n * 0x1000, &copy[..])),
+    );
+    let data = image(&parts);
+    let (map, summary) = discover(&data, &[record(&data, words, vec![])], Sweep::Off);
+    assert_eq!(summary["pairs"]["anchored"], summary["pairs"]["retired"]);
+    // One section holds the whole resident code.
+    let holds = |s: &&Section, pc: u32| {
+        let mut functions = s.functions.iter();
+        functions.any(|f| f.start <= pc && pc < f.start + f.size)
+    };
+    let entries: Vec<_> = map
+        .sections()
+        .iter()
+        .filter(|s| holds(s, at_start))
+        .collect();
+    assert_eq!(entries.len(), 1, "{summary}");
+    assert!(holds(&entries[0], BASE + 4 * 127));
+}
+
+#[test]
+fn a_program_in_the_cartridge_and_in_memory_stays_in_one_section() {
+    // The memory copy also holds a handler below the program, so the first
+    // run reaches both. The rest of the program is out of that run's reach.
+    let part = |from: u32, n: u32| {
+        let mut words: Vec<_> = (0..n).map(|i| add(from + i)).collect();
+        words.extend([RET, 0]);
+        words
+    };
+    let (handler, first, rest) = (part(1, 10), part(100, 20), part(200, 40));
+    let (low, far) = (BASE - 0x400, BASE + 0x2_0000);
+    let mut words = ran(&handler, low, 0..handler.len());
+    words.extend(ran(&first, BASE, 0..first.len()));
+    words.extend(ran(&rest, far, 0..rest.len()));
+    let copy = 0x4_0000;
+    let data = image(&[
+        (ROM, &first),
+        (ROM + 0x2_0000, &rest),
+        (copy - 0x400, &handler),
+        (copy, &first),
+        (copy + 0x2_0000, &rest),
+    ]);
+    let (map, summary) = discover(&data, &[record(&data, words, vec![])], Sweep::Off);
+    assert_eq!(summary["pairs"]["anchored"], summary["pairs"]["retired"]);
+    let sections: Vec<_> = map.sections().iter().map(|s| (s.vram, s.rom)).collect();
+    assert_eq!(sections, [(low, Some(copy as u32 - 0x400))]);
+}
+
+#[test]
 fn unplaced_words_and_weak_runs_cannot_invent_nearby_code() {
     let data = image(&[(ROM, &PROGRAM)]);
     let other: Vec<_> = PROGRAM

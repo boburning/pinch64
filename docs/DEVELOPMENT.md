@@ -645,8 +645,9 @@ especially duplicates and work closed as not planned.
 Name the observable result and the check that will prove it in the claim.
 Use `Refs #…` while acceptance remains open. If verification must happen after
 merge, avoid automatic closure and request [Verification](#project-status-labels).
-After confirming the reviewed candidate's actual merge, reuse the
-[main CI wait](#wait-for-ci) and record the tested commit and covering result.
+After confirming the reviewed candidate's actual merge, record the PR's CI
+result and the merge commit. Do not wait for `main`. A criterion that itself
+needs a `main` result, such as a release, stays open until that result exists.
 Record the revision, environment and result against each affected criterion on
 the issue, linking the PR's review and integration evidence. Distinguish
 demonstrated, partial, unverified and contradicted outcomes in plain language.
@@ -661,7 +662,10 @@ needs its own explicit disposition and appropriate close reason; a merged PR or
 green CI alone cannot supply it.
 
 The task helper's finish operation checks mechanical evidence and records the
-implementer's disposition. The implementer still assesses each acceptance
+implementer's disposition. It records the newest `main` result that covers the
+merge, or that none has finished. It refuses while that newest result is a failure
+that includes the merge. Then leave the issue in Verification with a handoff,
+move on, and run the same input again once `main` passes. The implementer still assesses each acceptance
 criterion and confirms that the review covers the delivered candidate. Missing,
 contradictory or inaccessible evidence leaves the work open. Closing one child
 does not close a parent or milestone. Reopen work when evidence contradicts its
@@ -1326,9 +1330,10 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes and
 manual dispatch. Parallel jobs on standard hosted runners cover check
-selection, repository checks, lint (including the core and libretro),
-headless checks, workspace tests, rendered checks, Arm64 native checks and
-Windows Slint checks.
+selection, repository checks, lint (including the interpreter-only core),
+headless checks, workspace tests, player and host checks
+(including libretro), rendered frontend checks, other rendered checks, Arm64
+native checks and Windows Slint checks.
 
 Run `cargo xtask ci verify --help` to list steps that require more than
 a process exit status. For example, `cargo xtask ci verify hybrid` runs
@@ -1353,7 +1358,7 @@ repositories and includes Clang. These checks exercise AArch64 generated
 code on a cloud server CPU. Arm64 and Android qualification remain separate. The long-sweep step fails
 unless both sweeps run, and it keeps their reach counts in the log. The Windows
 job runs the whole interface suite, because a change to any screen can fail
-with the Windows fonts alone. Each other native job keeps its own dependency
+with the Windows fonts alone. Each native job keeps its own dependency
 cache, which only `main` saves. The `Required` job
 passes only when every job passed, or when the selection skipped the native
 jobs; a failed, cancelled or unexpectedly skipped job fails it. Keep each
@@ -1423,9 +1428,14 @@ invocations separate and require passing tests from each target. Check
 for a passing case specific to each native feature.
 
 The `Headless checks` job runs the two-process network room, builds the
-ordinary CLI and checks the interpreters and generated code. To keep both
-jobs within 20 minutes, it runs in parallel with `Tests`. The latter runs
-the workspace, standalone player and full-disk room checks together.
+ordinary CLI and checks the interpreters and generated code. `Tests` runs the
+rest of the workspace. `Player and host checks` runs the player
+service, host, rooms, libretro and the full-disk room check. `Rendered frontend
+checks` runs libretro and desktop sessions with the renderer. The slowest job decides how
+long `Required` takes, so move work to the shortest suitable job when one grows.
+Do not split further without measuring: once about 16 jobs run across the
+repository, some [queue for
+minutes](https://github.com/boburning/pinch64/issues/2506).
 
 The Linux lint and headless jobs select the [opt-in whole-function
 compiler](../tools/bench/README.md#compile-a-native-function-plan),
@@ -1504,15 +1514,17 @@ An idle skip cannot stand in for retirement.
 
 Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. CI lints the standalone player service and
-tests it without Slint. Keep `pinch64-player` in the workspace command so
-its features still reach the other crates. After the unfiltered workspace
-tests pass, CI asks Cargo for the player library test executable in both
-that graph and `cargo test --locked -p pinch64-player --lib`. When both
-selections reuse the same executable, that run covers both. A rebuild or
-different path runs the standalone suite too. The ignored full-disk room
-test always runs separately on a small tmpfs.
+tests it without Slint. `cargo xtask ci verify player` tests it with
+`pinch64-host`, `pinch64-room` and `pinch64-libretro`, which change no feature
+of a standalone player. `cargo xtask ci verify workspace` excludes all four. The
+player suite therefore no longer runs with the extra dependency features that
+the rest of the workspace selects. The workspace command names the host feature
+that only the four select, because the core has tests that need it. The
+`pinch64-ci` tests compare both selections with the whole workspace and the
+standalone player, and fail when a feature list needs an update. The ignored
+full-disk room test always runs separately on a small tmpfs.
 
-The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
+The player step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
 loopback tests. They run one at a time in a child of the same test binary
 so another room can use SDL in the parent. The child must report exactly
 one pass for its own test. The chosen-port case excludes those children
@@ -1616,9 +1628,12 @@ runs. Let in-progress automatic `main` push verification in the
 pending run for that workflow so newer pushes replace pending work, without
 queuing every intermediate merge. Other verification workflows retain their
 existing supersession rules. Keep manual qualification independent. A canceled
-run cannot verify its commit or supply a baseline for the next push. Failed
-integration requires repair or revert and combined-source verification before
-further dependent delivery.
+run cannot verify its commit or supply a baseline for the next push. An
+unfinished `main` run never holds up a merge. Whoever first sees `main` fail
+checks for an existing fix, then claims it on the issue that owns the broken
+behavior. Re-run the failed job once for a diagnosed transient. Otherwise fix
+it forward in a new PR. Related work merges after the fix. Unrelated work
+continues.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.
@@ -1634,7 +1649,7 @@ speed over that requirement on 2026-12-09: during a one-hour trial (#492), PRs f
 parallel lanes repeatedly lost the race to merge, and each loss cost another
 `Required` cycle. GitHub's merge queue is unavailable for repositories owned by a
 personal account. So two PRs that pass separately can still combine into a `main`
-that fails `Required`; the failed-integration rule above then applies.
+that fails `Required`; fix that forward as described above.
 Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
 and reassess conflicts or relevant interactions. Reuse applicable review and
@@ -1865,8 +1880,10 @@ while the first is active. Client UI refreshes can continue independently.
 
 Run the [wait command](../crates/pinch64-ci/src/watch/mod.rs) at the root of
 a trusted checkout using the pinned Rust toolchain. The command builds the
-CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review. After confirming the
-squash, use its actual merge SHA. One main wait can cover several squashes.
+CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review.
+After confirming the squash, move on without waiting for `main`. Use the main wait
+only when a release, a diagnosis or a repair of `main` needs the result, with the
+actual merge SHA. One main wait can cover several squashes.
 
 ```sh
 cargo xtask ci wait --pr "$number" "$head"
@@ -1919,13 +1936,14 @@ pushes. Inspect Actions for a full history.
 - **PR.** On success, finish the [merge checks](#ci-and-merge-contract)
   promptly. Verify independent review, the current target, protections, threads,
   selected work and applicable optional checks before the exact-head squash.
-  A wait never grants merge authority. An unrelated pending `main` push adds no
-  gate. A known integration failure still blocks dependent work.
+  A wait never grants merge authority. The success output also gives the newest
+  finished `main` result. An unfinished or unreadable one adds no gate. If it
+  failed, fix `main` forward before merging related work.
 - **Main.** The command follows the squash's automatic push, or the current
   tip for a group. A missing or canceled run can give way to a newer push.
   The group watch also checks each named push for failures, waits for
   listed runs to settle and rechecks them before success. If an earlier
-  push failed, inspect it and verify the repair or revert on its own SHA.
+  push failed, inspect it and verify the fix on its own SHA.
   Record the successful `Required` attempt and tested commit. A descendant
   needs positive ancestry evidence for each supplied merge. A canceled run
   verifies nothing. Coordinate one owner for overlapping waits when possible,
@@ -1933,7 +1951,7 @@ pushes. Inspect Actions for a full history.
   `"$merge"` or check their ancestry against the reported commit. Keep each
   PR's other checks and acceptance visible.
 - **Failure or interruption.** [Inspect the failed attempt](#inspect-a-failed-attempt).
-  Repair or revert broken integration and verify the combined source. On a
+  Fix a broken `main` forward and verify the combined source. On a
   timeout, lost listener or takeover, [reconcile](#recover-interruption) the
   PR, head, review and merge state. Rejoin a live wait or restart the applicable
   command. Reassess a changed candidate. If blocked, leave the exact PR, SHA,
@@ -2011,7 +2029,7 @@ private since redirect errors can contain signed URLs.
    Preserve resources if the outcome is uncertain.
 2. Record actual verification and outstanding acceptance. Preserve useful logs or
    reproductions before removing their directory, with private content excluded
-   from public evidence. Apply the current `main` integration contract.
+   from public evidence. Move on without [waiting for `main`](#wait-for-ci).
 3. Finish workers and stop only task-owned processes using their shutdown/session
    controls. Confirm exit. After restart, verify identity/start time before using
    a saved PID. Do not kill all processes with a common name or clear others' locks.

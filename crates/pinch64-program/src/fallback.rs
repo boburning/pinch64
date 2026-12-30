@@ -25,7 +25,7 @@ const OMISSIONS: [&str; 3] = ["unrepresentable", "unknown", "dropped"];
 pub struct Fallback {
     pub words: Vec<u8>,
     pub run: Value,
-    /// RDRAM at the end of that run, if its receipt names one.
+    /// RDRAM at the end of that run and earlier code that it lost, if its receipt names one.
     pub memory: Option<Vec<u8>>,
 }
 

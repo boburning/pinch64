@@ -55,6 +55,7 @@ impl super::Desktop {
             self.tell(text.get_no_picture());
             return true;
         };
+        let wider = self.picture_wider;
         let profile = self.profile.clone();
         let game = game_name(&ui.get_game_name()).to_owned();
         let (send, receive) = mpsc::channel();
@@ -62,8 +63,8 @@ impl super::Desktop {
             .name("pinch64-screenshot".into())
             .spawn(move || {
                 let bytes = picture.as_bytes();
-                let saved =
-                    screenshot::save(&profile, &game, picture.width(), picture.height(), bytes);
+                let size = (picture.width(), picture.height());
+                let saved = screenshot::save(&profile, &game, size, wider, bytes);
                 let _ = send.send(saved);
             });
         match spawned {

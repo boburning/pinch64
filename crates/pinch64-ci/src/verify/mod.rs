@@ -23,6 +23,7 @@ pub enum Suite {
     Hybrid,
     Tools,
     Workspace,
+    Player,
     RoomFullDisk,
     RdpImport,
     RdpDispatch,
@@ -61,6 +62,7 @@ impl Suite {
             Self::Hybrid => native::hybrid(),
             Self::Tools => workspace::tools(),
             Self::Workspace => workspace::run(),
+            Self::Player => workspace::player(),
             Self::RoomFullDisk => {
                 let case =
                     "player::room_tests::a_room_stays_open_if_a_full_disk_is_found_as_it_ends";

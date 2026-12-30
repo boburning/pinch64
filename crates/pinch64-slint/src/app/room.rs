@@ -4172,6 +4172,7 @@ mod tests {
         assert!(page(&guest) && !page(&host));
         assert!(guest.find("Restart game…").is_none());
         assert!(guest.find("Game resolution · Original").is_none());
+        assert!(guest.find("Wider 3D view · Off").is_none());
         // The first row has the focus, and keeps it.
         guest.tap(Key::Return);
         pair.until(&|| guest.find("Picture settings · This game").is_some());

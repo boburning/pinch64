@@ -3,6 +3,8 @@
 //! Assert the allowlist against raw Git data and exercise the exact
 //! bootstrap and Required scripts in a synthetic checkout, without Actions.
 
+#[cfg(target_os = "linux")]
+mod program;
 #[path = "../../../tools/ci/select_checks.rs"]
 mod selector;
 
@@ -211,9 +213,9 @@ fn every_monitor_input_is_guarded_in_required_and_vice_versa() {
 #[cfg(target_os = "linux")]
 mod runner {
     use super::*;
+    use crate::program::write_program;
     use serde_json::{Value, json};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use tempfile::TempDir;
@@ -298,8 +300,7 @@ mod runner {
 
         fn tool(&self, name: &str, body: &str) {
             let path = self.tools.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         }
 
         fn commit(&self) {
@@ -595,8 +596,9 @@ exit 124
                 skippable.push(current);
             }
         }
-        assert!(skippable.contains(&"headless"));
-        assert!(skippable.contains(&"windows"));
+        for job in ["headless", "tests", "player", "frontends", "windows"] {
+            assert!(skippable.contains(&job), "{job}");
+        }
         let check = script("Require every check");
         let passes = |needs: &Value, native: &str| {
             Command::new("bash")
