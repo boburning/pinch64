@@ -2085,7 +2085,7 @@ fn a_host_store_and_an_exact_cache_step_show_a_kept_line() {
     let at = crate::PhysicalAddress(0x2000);
     let address = VirtualAddress(0xffff_ffff_8000_2000);
     let mut machine = Machine::load_kernel_test_program(at, address, &[0; 4]).unwrap();
-    let kept = (0x2000 >> 4) + 1 | CHANGED | UNWRITTEN;
+    let kept = ((0x2000 >> 4) + 1) | CHANGED | UNWRITTEN;
     let mut fast = FastState::new(machine.cpu.time);
     fast.data[0] = kept;
     machine.fast = Some(Box::new(fast));
