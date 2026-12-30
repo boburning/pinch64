@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pinch64_core::{
-    AudioBatch, CartridgeClock, CartridgeImage, SnapshotBuild, VideoError, VideoFrame,
+    AudioBatch, CartridgeClock, CartridgeImage, Engine, SnapshotBuild, VideoError, VideoFrame,
 };
 
 use crate::retro::{self, RetroPad};
@@ -177,23 +177,53 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
 
 /// The timing that the log names: the chosen engine's, and the running one's
 /// where that is another, as before the fast engine takes over.
-#[cfg(feature = "rdp")]
-fn timing_report(chosen: pinch64_core::Engine, running: pinch64_core::Engine) -> String {
-    let [chosen, running] = [chosen, running].map(|engine| engine.timing_profile().name);
+fn timing_report(chosen: Engine, running: Engine) -> String {
+    let label = |engine: Engine| {
+        let timing = engine.timing_profile();
+        format!("{} v{}", timing.name, timing.version)
+    };
     if chosen == running {
-        chosen.to_owned()
+        label(chosen)
     } else {
-        format!("{chosen} (now {running})")
+        format!("{} requested, {} active", label(chosen), label(running))
+    }
+}
+
+/// Rewind can issue an ordinary load before every field. Report the first
+/// and any change of timing. Track run-ahead and netplay separately so
+/// their repeated restores neither flood the log nor hide a player's load.
+#[derive(Default)]
+struct RestoreLog {
+    ordinary: Option<Engine>,
+    since_run: bool,
+    background: Option<Engine>,
+}
+
+impl RestoreLog {
+    fn loaded(&mut self, ordinary: bool, running: Engine) -> bool {
+        let last = if ordinary {
+            self.since_run = true;
+            &mut self.ordinary
+        } else {
+            &mut self.background
+        };
+        last.replace(running) != Some(running)
+    }
+
+    fn ran(&mut self) {
+        if !std::mem::take(&mut self.since_run) {
+            self.ordinary = None;
+        }
     }
 }
 
 /// The engine that the option asks for, read at load. Where the choice is
 /// offered, only an explicit `accurate` leaves the fast one.
-fn engine() -> pinch64_core::Engine {
+fn engine() -> Engine {
     if FAST_ENGINE && option(ENGINE, |value| value != b"accurate").unwrap_or(true) {
-        pinch64_core::Engine::Fast
+        Engine::Fast
     } else {
-        pinch64_core::Engine::Exact
+        Engine::Exact
     }
 }
 
@@ -1000,6 +1030,7 @@ fn check_auto_state_card(
 /// A booted cartridge and the save memory the frontend persists.
 pub(crate) struct Cartridge {
     cadence: Cadence,
+    restore_log: RestoreLog,
     session: CartridgeSession,
     /// Host counters survive state restore. Ignore activity from the
     /// previous timeline, including any hidden fields the frontend undid.
@@ -1139,6 +1170,7 @@ impl Cartridge {
         }
         let mut cartridge = Self {
             cadence: Cadence::default(),
+            restore_log: RestoreLog::default(),
             session,
             #[cfg(feature = "rdp")]
             initial_renderer: None,
@@ -1506,6 +1538,7 @@ impl Cartridge {
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
     fn reset(&mut self, mut choices: [PakChoice; PORTS]) {
+        self.restore_log = RestoreLog::default();
         // Text from before the reset does not join text after it.
         if let Some(log) = self.debug_log.as_mut() {
             log.end_lines();
@@ -2547,6 +2580,7 @@ pub unsafe extern "C" fn retro_run() {
                 {
                     renderer_refused = !cartridge.attach_initial_renderer();
                 }
+                cartridge.restore_log.ran();
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
                 pak_notice = cartridge.change_paks(updated_paks);
@@ -3473,6 +3507,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     // Netplay and run-ahead need the same machine on both sides, so a load
     // that could be theirs needs this exact build.
     let any_build = context == Some(NORMAL);
+    let mut restore_timing = None;
     let result = {
         let mut state = frontend();
         let result = match state.content.as_mut() {
@@ -3482,10 +3517,17 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 .map_err(StateRefusal::other),
             Some(Content::Cartridge(cartridge)) => {
                 let result = cartridge.load_state(input, any_build);
-                if result.is_ok()
-                    && let Some(log) = cartridge.debug_log.as_mut()
-                {
-                    log.end_lines();
+                if result.is_ok() {
+                    if let Some(log) = cartridge.debug_log.as_mut() {
+                        log.end_lines();
+                    }
+                    // The next field may already use the chosen engine again.
+                    let running = cartridge.session.engine();
+                    if cartridge.restore_log.loaded(ordinary, running) {
+                        restore_timing = Some((cartridge.session.requested_engine(), running));
+                    }
+                } else if ordinary {
+                    cartridge.restore_log.ordinary = None;
                 }
                 result.map(|build| (cartridge.rumble_change(false), build))
             }
@@ -3507,6 +3549,17 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         Ok((changes, build)) => {
             if build == SnapshotBuild::Other {
                 info_text("Pinch64: another version of Pinch64 saved the loaded state\n");
+            }
+            if let Some((chosen, running)) = restore_timing {
+                let action = if ordinary {
+                    "loaded state"
+                } else {
+                    "restored background state"
+                };
+                info_text(&format!(
+                    "Pinch64: {action}, timing {}\n",
+                    timing_report(chosen, running)
+                ));
             }
             // Copied out: no lock is held while the frontend runs it.
             let rumble = callbacks().rumble;
@@ -4078,6 +4131,7 @@ fn load(
                         cart.stick_deadzone,
                         cart.protect_saves,
                         cart.session.requested_engine(),
+                        cart.session.engine(),
                     )),
                 ),
                 Content::Program(_) => (false, None, false, None),
@@ -4109,19 +4163,21 @@ fn load(
             if let Some(report) = save_board_report {
                 info_text(&report);
             }
-            if let Some((stick_deadzone, protect_saves, engine)) = cartridge_options {
+            if let Some((stick_deadzone, protect_saves, engine, running)) = cartridge_options {
                 stick_deadzone.report();
                 info_text(if protect_saves {
                     "Pinch64: state loads protect saves\n"
                 } else {
                     "Pinch64: state loads can roll back saves\n"
                 });
-                info_text(match engine {
-                    pinch64_core::Engine::Exact => "Pinch64: accurate engine\n",
-                    pinch64_core::Engine::Fast => {
-                        "Pinch64: fast engine, which takes over once the game's code runs\n"
-                    }
-                });
+                let description = match engine {
+                    Engine::Exact => "accurate engine",
+                    Engine::Fast => "fast engine, which takes over once the game's code runs",
+                };
+                info_text(&format!(
+                    "Pinch64: {description}. Timing {}\n",
+                    timing_report(engine, running)
+                ));
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
@@ -4474,15 +4530,141 @@ mod tests {
         unsafe { retro_set_environment(Some(plain_environment)) };
     }
 
-    #[cfg(feature = "rdp")]
     #[test]
     fn the_log_names_the_timing_that_runs_the_game() {
         use pinch64_core::Engine::{Exact, Fast};
-        assert_eq!(timing_report(Exact, Exact), "exact");
-        assert_eq!(timing_report(Fast, Exact), "fast (now exact)");
-        assert_eq!(timing_report(Fast, Fast), "fast");
+        assert_eq!(timing_report(Exact, Exact), "exact v1");
+        assert_eq!(
+            timing_report(Fast, Exact),
+            "fast v2 requested, exact v1 active"
+        );
+        assert_eq!(timing_report(Fast, Fast), "fast v2");
         // A state of the other engine, before the next run.
-        assert_eq!(timing_report(Exact, Fast), "exact (now fast)");
+        assert_eq!(
+            timing_report(Exact, Fast),
+            "exact v1 requested, fast v2 active"
+        );
+    }
+
+    #[test]
+    fn rewind_and_background_restores_report_timing_changes_separately() {
+        use Engine::{Exact, Fast};
+        let mut log = RestoreLog::default();
+        assert!(log.loaded(false, Fast));
+        assert!(log.loaded(true, Fast));
+        log.ran();
+        assert!(!log.loaded(true, Fast));
+        assert!(log.loaded(false, Exact));
+        assert!(!log.loaded(true, Fast));
+        assert!(log.loaded(true, Exact));
+        assert!(log.loaded(true, Fast));
+        log.ran();
+        log.ran();
+        assert!(!log.loaded(false, Exact));
+        assert!(log.loaded(true, Fast));
+    }
+
+    #[test]
+    fn the_frontend_log_reports_states_saved_before_and_after_boot() {
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn record(
+            level: sys::retro_log_level,
+            fmt: *const c_char,
+            mut args: ...
+        ) {
+            // SAFETY: the logger receives a live format string. For "%s"
+            // the first argument is a NUL-terminated string for this call.
+            if level == sys::retro_log_level::RETRO_LOG_INFO
+                && unsafe { CStr::from_ptr(fmt) } == c"%s"
+            {
+                // SAFETY: log_line passes the message pointer for "%s".
+                let line = unsafe { CStr::from_ptr(args.next_arg::<*const c_char>()) };
+                // A re-entrant frontend needs both locks available.
+                if FRONTEND.try_lock().is_ok() && CALLBACKS.try_lock().is_ok() {
+                    LINES
+                        .lock()
+                        .unwrap()
+                        .push(line.to_string_lossy().into_owned());
+                }
+            }
+        }
+
+        unsafe extern "C" fn with_log(cmd: c_uint, data: *mut c_void) -> bool {
+            if cmd == sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE {
+                // SAFETY: the query supplies a writable callback struct.
+                unsafe { (*data.cast::<sys::retro_log_callback>()).log = Some(record) };
+                return true;
+            }
+            // SAFETY: forward the same libretro query.
+            unsafe { plain_environment(cmd, data) }
+        }
+
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut image =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        // A two-word loop reaches the point where Fast can take over.
+        image[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
+        image.extend([0x1000_ffff, 0].into_iter().flat_map(u32::to_be_bytes));
+        let game = sys::retro_game_info {
+            path: c"probe.z64".as_ptr(),
+            data: image.as_ptr().cast(),
+            size: image.len(),
+            meta: core::ptr::null(),
+        };
+        LINES.lock().unwrap().clear();
+        let mut counts = Vec::new();
+        // SAFETY: one frontend, live callbacks and buffers, calls in ABI order.
+        unsafe {
+            retro_set_environment(Some(with_log));
+            retro_init();
+            assert!(retro_load_game(&raw const game));
+            let mut state = vec![0; retro_serialize_size()];
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            let mut load = |size| {
+                let ok = retro_unserialize(state.as_ptr().cast(), size);
+                let lines = LINES.lock().unwrap();
+                counts.push(lines.iter().filter(|s| s.contains("loaded state")).count());
+                ok
+            };
+            assert!(load(state.len()));
+            assert!(load(state.len()));
+            assert!(!load(1));
+            assert!(load(state.len()));
+            retro_reset();
+            assert!(load(state.len()));
+
+            // Load the state of the running game into a freshly reset machine.
+            retro_run();
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            retro_reset();
+            assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+            retro_unload_game();
+            retro_deinit();
+        }
+        // The first restore, retry and load after reset must each report.
+        // The repeat and refusal add no success message.
+        let expected = if FAST_ENGINE {
+            "fast v2 requested, exact v1 active"
+        } else {
+            "exact v1"
+        };
+        let lines = std::mem::take(&mut *LINES.lock().unwrap());
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("engine") && s.contains(expected)),
+            "{lines:?}"
+        );
+        let loads: Vec<_> = lines
+            .iter()
+            .filter(|s| s.contains("loaded state"))
+            .collect();
+        assert_eq!(counts, [1, 1, 1, 2, 3], "{lines:?}");
+        let before = format!("Pinch64: loaded state, timing {expected}\n");
+        let running = if FAST_ENGINE { "fast v2" } else { "exact v1" };
+        let after = format!("Pinch64: loaded state, timing {running}\n");
+        assert_eq!(loads, [&before, &before, &before, &after]);
     }
 
     fn saving_game(sha256: [u8; 32]) -> host::AutoPakGame {
