@@ -8,6 +8,8 @@ on:
     paths:
       - ".github/workflows/windows-session.yml"
       - ".github/workflows/windows-service.yml"
+      - "crates/pinch64-ci/src/verify/mod.rs"
+      - "crates/pinch64-ci/src/verify/windows.rs"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"
@@ -43,14 +45,4 @@ jobs:
       - name: Record CMake for the bundled SDL build
         run: cmake --version
       - name: Check standalone controllers, saves and recovery without Slint
-        run: |
-          cargo test --locked -p pinch64-player --lib -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @(
-            'progress::tests::conflicts::desktop_first_publication_excludes_card_import_and_autosave'
-            'progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending'
-            'progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card'
-          )) {
-            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
-          }
+        run: cargo xtask ci verify windows-service

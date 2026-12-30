@@ -90,7 +90,7 @@ jobs:
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Check contributor setup and public cartridges
-        run: cargo test --locked --profile dev -p pinch64-repo -p pinch64-xtask -p pinch64-fixtures
+        run: cargo test --locked --profile dev -p pinch64-repo -p pinch64-xtask -p pinch64-fixtures -p pinch64-ci
       - name: Check the conformance result parser
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Check offline development hooks
@@ -223,14 +223,7 @@ jobs:
       - name: Execute the core without native RSP blocks and headless with them
         # The workspace otherwise unifies native-rsp into the core.
         # A filter matching zero cases also exits successfully.
-        shell: bash
-        run: |
-          cargo test --locked -p pinch64-core --lib | tee "$RUNNER_TEMP/interpreter.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/interpreter.log"
-          cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_ | tee "$RUNNER_TEMP/native-rsp.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/native-rsp.log"
-          # A rollback::rsp_ test without native RSP also matches the Cargo filter.
-          grep -Fxq 'test rsp_block_stats_are_opt_in_and_report_generated_execution ... ok' "$RUNNER_TEMP/native-rsp.log"
+        run: cargo xtask ci verify interpreter
 
       - name: Run the libretro core and renderer checks
         # Here, not with the other rendered checks, to balance the jobs.
@@ -258,175 +251,13 @@ jobs:
       - name: Set up the native build
         uses: ./.github/actions/native-setup
       - name: Play a network room between two processes
-        shell: bash
-        run: |
-          cargo test --locked -p pinch64-headless --features room --test cartridge_run room:: | tee "$RUNNER_TEMP/headless-room.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/headless-room.log"
+        run: cargo xtask ci verify room
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Check headless selection, interpreters, fast CPU, plan compilation and loaded functions
         shell: bash
         run: |
-          cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
-          cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml --lib | tee "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test rsp::ffi::checks_every_context_field_against_c ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test native::tests::a_transfer_at_the_split_keeps_its_slot ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test native::tests::whole_functions_match_the_interpreter_at_retirement ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test compile::tests::refuse_incomplete_or_changed_builds_before_loading ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test compile::tests::refuse_substitution_even_with_consistent_disk_hashes ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test compile::tests::missing_export_refuses_the_whole_set ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test compile::tests::refuse_a_resident_image_even_for_the_same_plan ... ok' "$RUNNER_TEMP/context.log"
-          grep -Fxq 'test ffi::loader::tests::fresh_libraries_keep_their_own_symbols_and_code ... ok' "$RUNNER_TEMP/context.log"
-          cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid -- --show-output | tee "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::m0_matches_the_reference_after_every_word_and_as_one_burst ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::timing::m0_charges_the_same_time_across_request_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::a_part_must_still_match_on_both_pages ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::overlays_and_interior_entries_recheck_the_whole_part ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::relocations_keep_fixed_bits_and_unknown_words_take_live_steps ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::a_physical_code_store_leaves_the_block_or_slot_before_the_next_word ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::pending_slots_and_publication_do_not_replay_the_link ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::a_budget_or_single_step_can_stop_between_forms_of_a_function ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::mixed_bursts_match_the_interpreter_at_every_budget_cut ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::fallback_keeps_only_the_unknown_load_at_every_budget_cut ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::fallback_output_preserves_dispatch_and_the_fetch_before_a_slot_store ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cpu_tests::dispatch::single_fallback_retirements_keep_a_pending_slot_separate ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test kernel_tests::loaded::dispatch_observes_each_word_before_reference_fallback ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test kernel_tests::cached_store_reaches_the_burst_and_random_sees_the_branch_once ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test kernel_tests::cross_build_restore_cannot_mix_the_two_machines ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test kernel_tests::word_and_hilo_boundaries_match_exact_or_explicitly_step ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test kernel_tests::loaded::interpreter_and_loaded_functions_observe_each_word ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'negative control: loaded SRL retired, rejected in place of SRA' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::a_request_at_reset_waits_for_the_ipl3_loader_in_ram ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::exact_boot_hands_the_live_cartridge_to_c_and_back_for_a_slot ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::cutting_at_the_refused_slot_preserves_the_branch_and_cartridge_state ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::a_request_in_a_live_slot_waits_for_the_resume_pc ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::a_dirty_exact_store_reaches_the_first_c_load ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::a_conflicting_request_or_diagnostic_returns_the_original_machine ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::mi_registers_stay_on_the_bus_between_c_bursts ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::translations_and_store_permissions_follow_live_tlb_writes ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::cartridge_cop1_fallback_keeps_the_interpreter_inexact_contract ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::repeated_calls_and_device_reads_partition_the_live_position ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::a_reference_store_counts_before_it_replaces_the_function ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::changing_code_in_a_compiled_delay_slot_rechecks_the_target ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::a_checkpoint_carries_the_guest_slot_but_no_host_build_or_share ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::a_guest_kernel_keeps_the_same_clock_answers_and_recording ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::nonidentity_rdram_routing_pauses_the_build_and_its_coverage ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::an_omitted_callee_returns_to_generated_code_with_or_without_an_interrupt ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::an_omitted_callee_can_replace_a_previously_generated_target ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::an_unsupported_word_in_an_omitted_callee_stops_before_return ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::a_full_table_keeps_counting_known_words_and_reports_each_drop ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::a_pending_reference_slot_before_takeover_is_outside_the_record ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::a_store_counts_its_own_old_word_then_the_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::annulled_slots_and_faults_add_no_fallback_words ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::capture_preserves_generated_calls_and_the_ordered_bus ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::functions::fallback::record::recording_belongs_to_one_installation_and_is_never_restored ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::replay::single_cuts_can_force_every_prepared_word_through_the_interpreter ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::replay::rewind_counts_both_executions_and_ignores_the_unrecorded_prefix ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::replay::a_compiled_replay_checks_the_receipt_and_the_exact_end ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::replay::a_recorded_dma_replaces_the_live_function_before_its_next_word ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::a_deferred_code_page_excludes_reference_coverage_until_publication ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::a_semaphore_read_in_the_slot_keeps_the_link_and_target ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::a_refused_jump_in_either_slot_stays_at_the_fault ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::dpc_read_and_break_interrupt_stay_with_devices ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::dma_replaces_the_next_instruction_and_publishes_its_result ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::single_step_halts_before_resuming_interpretation ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::vector_flags_and_divider_halves_cross_reference_steps ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::a_task_started_before_takeover_finishes_without_restarting ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::sp_pc_samples_track_whole_words_across_cpu_cuts ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::regions::a_compiled_call_resumes_at_the_device_slot_across_restore ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::regions::a_rejected_reset_or_restore_keeps_code_but_a_new_boot_drops_it ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::regions::current_poll_laps_charge_only_the_words_that_ran ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::regions::delayed_code_after_restore_needs_the_same_image_even_at_the_same_pc ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::rsp::regions::early_late_withdrawn_and_absent_code_keep_the_same_clock ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::deferred_load_in_a_call_slot_resumes_once ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::rejected_completion_preserves_the_capture_and_input ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::rsp_dma_waits_for_the_draw_and_retries_in_place ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::an_rsp_draw_and_a_cpu_draw_get_distinct_captures ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::the_cpu_store_counts_once_on_both_sides_of_a_drawing ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::a_texture_load_allows_a_read_but_blocks_an_overwrite ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::an_incomplete_capture_cannot_be_completed_or_drained_away ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::a_host_flush_keeps_both_passes_and_the_guest_drawing_cost ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::without_a_renderer_the_end_store_is_still_refused ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::restoring_a_call_slot_keeps_the_link_and_hot_data_line ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::restoring_exact_boot_and_reset_each_wait_for_the_loader ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::rewinding_a_tlb_write_discards_the_later_translation ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::an_active_restore_counts_possible_inexact_until_the_next_write ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::a_running_rsp_resumes_in_the_slot_with_the_readers_interpreter ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::the_checkpoint_requires_the_diagnostic_tag_and_exact_build ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::restore::rejected_inputs_keep_both_machines_and_the_pending_branch ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::checkpoints_cannot_discard_a_deferred_or_pending_draw ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::a_completed_draw_restores_tmem_and_the_remaining_tick ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::a_timer_match_keeps_caller_stops_ahead_of_delivery ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::an_idle_wait_reaches_the_timer_edge_before_reporting_an_inner_event ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::a_timer_at_a_call_distinguishes_a_c_slot_from_a_reference_slot ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::unmasking_a_latched_timer_allows_one_instruction_after_restore ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::an_sp_interrupt_precedes_the_device_read_that_discovers_it ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::unmasking_mi_ends_the_slice_without_a_cop0_delay ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::a_busy_cpu_samples_sp_at_the_next_video_line_or_slice_limit ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::position::a_slot_before_takeover_and_an_annulled_slot_count_nothing ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::position::a_slot_fault_and_nested_syscalls_share_one_retirement_count ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::position::a_fetch_miss_follows_the_retired_jump_and_its_slot ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::position::execution_exceptions_leave_the_faulting_word_out ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::position::only_an_immediate_watch_faults_the_store ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::checkpoint::takeover_and_a_restored_call_slot_bound_the_comparison ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::checkpoint::a_tlb_remap_and_a_slot_fault_have_separate_evidence ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::checkpoint::a_count_write_and_load_link_survive_a_pause ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::checkpoint::chip_selection_changes_the_bus_address_but_keeps_the_backing_offset ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::checkpoint::active_fields_match_across_request_sizes_and_rewind ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::a_remapped_unaligned_pair_checks_only_the_transferred_lanes ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::an_overwritten_dma_is_visible_before_the_first_cpu_access ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::cartridge_and_pif_transfers_precede_the_next_processor_read ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::commands_and_replies_are_ordered_by_retirement ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::a_restored_segment_must_name_the_same_timing_even_after_rehashing ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::failed_writes_or_flush_never_give_an_identity_or_perturb_the_guest ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::frame_checks_and_eof_are_independent_of_the_external_digest ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::internally_complete_alternatives_are_not_the_same_recording ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::replay_executes_both_paths_across_a_checkpoint_or_restart ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::identity::reset_and_rewinding_to_exact_start_only_at_takeover ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::mi_modes_can_retire_an_apparent_idle_loop ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::partial_and_linked_device_accesses_keep_the_original_lanes ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::random_and_handler_inputs_follow_retirements_and_faults ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::remap_records_fetches_and_separates_bus_and_backing_addresses ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::repeat_separates_the_store_operand_from_the_bytes_delivered ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::a_refused_transfer_can_latch_a_watch_before_restore ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::sustained_reference_stores_keep_the_bytes_across_restore ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::bus::the_first_tlb_shutdown_keeps_only_completed_fetches ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::bus_distinguishes_a_latched_watch_from_the_completed_retry ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::bus_records_a_retired_submission_and_a_retried_external_fetch_once ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::bus_inputs_precede_cop0_effects_and_the_timer_vector ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::bus_orders_the_sp_interrupt_before_the_semaphore_read ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::events::fallback_record_separates_idle_time_from_budget_and_retirements ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test cartridge_tests::draw::a_blocked_reference_load_counts_once_after_the_draw ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::reference::live_words_match_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::a_live_slot_survives_a_refused_word_and_imem_replacement ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::reference::prepared_words_match_each_budget_and_the_reference ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::a_call_with_an_uncovered_slot_keeps_the_original_decision_and_link ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::a_loop_spends_whole_blocks_and_interprets_each_short_tail ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::a_mid_block_device_exit_publishes_only_the_retired_prefix ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::an_entry_in_a_slot_also_runs_outside_the_call ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::each_poll_uses_the_current_sp_input_or_leaves_the_read_pending ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::malformed_entries_and_invalid_state_do_no_work ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::pending_slots_and_changed_imem_cannot_enter_stale_code ... ok' "$RUNNER_TEMP/hybrid.log"
-          grep -Fxq 'test rsp_tests::regions::register_jumps_use_the_old_target_and_preserve_a_refused_slot ... ok' "$RUNNER_TEMP/hybrid.log"
-          cargo test --locked --manifest-path research/pinch64-hybrid/Cargo.toml -p pinch64-hybrid-machine --lib -- word_tests:: checkpoint::tests:: bus::stream::tests:: fallback::tests:: --show-output | tee "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test word_tests::fast_burst_observes_each_word ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test fallback::tests::a_high_pc_and_an_unseen_step_never_alias_a_known_pair ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test fallback::tests::a_wrong_path_or_wrapped_total_cannot_balance_the_record ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test checkpoint::tests::position_alone_can_diverge ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test checkpoint::tests::sampled_lines_and_time_leave_software_interrupts_and_pending_watch_visible ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test checkpoint::tests::raw_registers_survive_at_full_width ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test checkpoint::tests::absent_entries_and_both_wired_stages_are_distinct ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test checkpoint::tests::every_page_counts_in_both_directions ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::live_slot_and_last_installed_page_survive_the_wire ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::a_later_clock_and_an_external_line_preserve_the_software_request ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::a_wrong_device_command_fails_at_the_access ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::both_engines_report_the_first_wrong_store_or_register_after_a_burst ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::check_every_boundary_even_when_a_page_returns_to_its_start ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::fault_and_retirement_are_not_interchangeable ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::first_bad_checkpoint_names_cpu_tlb_and_backing_pages ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::idle_without_an_external_reason_cannot_pay_retirements ... ok' "$RUNNER_TEMP/fast-words.log"
-          grep -Fxq 'test bus::stream::tests::replay::random_and_the_full_cop0_source_come_from_the_cpu ... ok' "$RUNNER_TEMP/fast-words.log"
+          cargo xtask ci verify hybrid
           cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
           python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
           python3 -I -B research/pinch64-hybrid/tools/check_native_run.py target/debug/pinch64-hybrid -v 2>&1 | tee "$RUNNER_TEMP/cartridge.log"
@@ -451,30 +282,7 @@ jobs:
       - name: Run the workspace tests
         # Keep the player in the workspace graph. Ask Cargo whether selecting
         # just its library reuses the test executable we ran, without Slint.
-        shell: bash
-        run: |
-          workspace=(--workspace --exclude pinch64-rdp --exclude pinch64-slint)
-          service=(-p pinch64-player --lib)
-          PINCH64_PARALLEL_ROOM_TESTS=1 cargo test --locked "${workspace[@]}"
-          player_test() {
-            cargo test --locked "$@" --no-run --message-format=json-render-diagnostics |
-              jq -ser '
-                [.[] | select(.reason == "compiler-artifact" and .profile.test and
-                              .target.name == "pinch64_player" and .target.kind == ["lib"])]
-                | if length != 1 or (.[0].executable | type) != "string" then
-                    error("Expected one player library test executable")
-                  elif .[0].fresh == true then .[0].executable else "" end'
-          }
-          combined="$(player_test "${workspace[@]}")"
-          standalone="$(player_test "${service[@]}")"
-          if [[ -n "$combined" && "$combined" == "$standalone" ]]; then
-            echo "Workspace ran the standalone player tests at $standalone"
-          else
-            cargo test --locked "${service[@]}"
-          fi
-          # Save states, Continue, rewind, saves and reset again on the accurate engine.
-          PINCH64_ENGINE=accurate cargo test --locked "${service[@]}" -- player::progress_tests
-          cargo test --locked -p pinch64-slint
+        run: cargo xtask ci verify workspace
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty
         # 1 MiB tmpfs.
@@ -484,10 +292,7 @@ jobs:
           mkdir "$small"
           sudo mount -t tmpfs -o "size=1m,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
           trap 'sudo umount "$small"' EXIT
-          name=player::room_tests::a_room_stays_open_if_a_full_disk_is_found_as_it_ends
-          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-player --lib "$name" -- --ignored --exact \
-            | tee "$RUNNER_TEMP/small-room.log"
-          grep -Fx "test $name ... ok" "$RUNNER_TEMP/small-room.log"
+          PINCH64_SMALL_TMPFS="$small" cargo xtask ci verify room-full-disk
       - name: Show the effective SDL configuration
         shell: bash
         run: |
@@ -518,59 +323,18 @@ jobs:
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
         # Each fixture prints the executing device; lavapipe is a CPU
         # implementation. It imports RDRAM, so this step covers that path.
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/rdp-imported.log"
-          cargo test --locked -p pinch64-rdp -- --nocapture 2>&1 | tee "$log"
-          grep -q "RDRAM imported" "$log"
+        run: cargo xtask ci verify rdp-import
       - name: Run the paraLLEl-RDP fixtures with mirrored RDRAM
         # Forces upstream's fallback for drivers without VK_EXT_external_memory_host.
         env:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
       - name: Qualify Vulkan dispatch across two live instances
-        shell: bash
-        run: |
-          dispatch_dir="$(mktemp -d)"
-          trap 'rm -rf "$dispatch_dir"' EXIT
-          loader="$dispatch_dir/loader.so"
-          c++ -std=c++17 -Wall -Wextra -Werror -fPIC -shared -pthread \
-            -Ithird_party/parallel-rdp-standalone/vulkan-headers/include \
-            crates/pinch64-rdp/tests/support/vulkan-instance-loader.cpp -ldl -o "$loader"
-          GRANITE_VULKAN_LIBRARY="$loader" cargo test --locked -p pinch64-rdp \
-            --test vi_scanout independent_vulkan_contexts -- --test-threads=1 --nocapture \
-            2>&1 | tee "$dispatch_dir/test.log"
-          # Granite falls back to the system loader if the scoped loader cannot open.
-          for slot in 0 1; do
-            grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
-              "$dispatch_dir/test.log"
-          done
+        run: cargo xtask ci verify rdp-dispatch
       - name: Select past a refused Vulkan device
-        shell: bash
-        run: |
-          # Two manifests for the same driver give the loader two devices.
-          icd_dir="$(mktemp -d)"
-          trap 'rm -rf "$icd_dir"' EXIT
-          # Mesa names the manifest per architecture on some releases.
-          icd="/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json"
-          if [[ ! -f "$icd" ]]; then icd=/usr/share/vulkan/icd.d/lvp_icd.json; fi
-          cp "$icd" "$icd_dir/first.json"
-          cp "$icd" "$icd_dir/second.json"
-          export VK_DRIVER_FILES="$icd_dir/first.json:$icd_dir/second.json"
-          export PINCH64_REQUIRE_TWO_DEVICES=1
-          cargo test --locked -p pinch64-rdp --test device_selection
-          # The override names the only candidate, so selection cannot fall back.
-          GRANITE_VULKAN_DEVICE_INDEX=1 \
-            cargo test --locked -p pinch64-rdp --test device_selection -- --ignored
+        run: cargo xtask ci verify rdp-selection
       - name: Run the host cartridge sessions with paraLLEl-RDP
-        shell: bash
-        run: |
-          cargo test --locked -p pinch64-core --features rdp-output-window --lib
-          log="$RUNNER_TEMP/host-imported.log"
-          cargo test --locked -p pinch64-host --features rdp -- --nocapture 2>&1 | tee "$log"
-          # The mirrored step below covers the fallback; this one imports.
-          grep -q "RDRAM imported" "$log"
-          if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
+        run: cargo xtask ci verify host-import
       - name: Fill a small disk under the profile save writer
         # Real ENOSPC while staging a save and while retaining its previous
         # generation. The test needs a dedicated, empty 256 KiB tmpfs.
@@ -585,39 +349,14 @@ jobs:
         # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
         # scanout, restore and frontend devices, through upstream's fallback
         # for drivers without host import.
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/host-mirrored.log"
-          host=(cargo test --locked -p pinch64-host --features rdp)
-          {
-            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --lib -- render:: cartridge::restore_tests cartridge::frontend_tests --nocapture
-            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --test cartridge -- rendered:: --nocapture
-          } 2>&1 | tee "$log"
-          grep -q "RDRAM mirrored" "$log"
-          if grep -q "RDRAM imported" "$log"; then exit 1; fi
-          # Immediate publication with mirrored RDRAM (about 10 s).
-          log="$RUNNER_TEMP/host-mirrored-immediate.log"
-          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${host[@]}" --test cartridge -- rendered:: --nocapture 2>&1 | tee "$log"
-          grep -q "RDRAM mirrored" "$log"
-          if grep -q "RDRAM imported" "$log"; then exit 1; fi
+        run: cargo xtask ci verify host-mirror
       - name: Run desktop cartridges with paraLLEl-RDP
         run: cargo test --locked -p pinch64-desktop --features rdp --test cartridge --test control -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
         run: cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
       - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
         # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
-        shell: bash
-        run: |
-          # The filter selects the authored scene, the libdragon scene and CVR1.
-          scenes=(cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- scene coverage_restore --nocapture)
-          log="$RUNNER_TEMP/mirrored.log"
-          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee "$log"
-          test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
-          if grep -q "RDRAM imported" "$log"; then exit 1; fi
-          PINCH64_RDP_DEFER=0 "${scenes[@]}"
-          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${scenes[@]}" 2>&1 | tee "$log"
-          test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
-          if grep -q "RDRAM imported" "$log"; then exit 1; fi
+        run: cargo xtask ci verify scenes
 
   arm64:
     name: Arm64 native checks
@@ -648,31 +387,15 @@ jobs:
           cargo test --locked -p pinch64-native
       - name: Run generated CPU functions on Arm64
         # Compile just the emitter and its tests. The research RSP needs x86.
-        shell: bash
-        working-directory: research/pinch64-hybrid/src
-        run: |
-          printf '%s\n' 'mod native;' 'mod region;' |
-            rustc --edition 2024 --test - -o "$RUNNER_TEMP/functions"
-          "$RUNNER_TEMP/functions" --exact native::tests::whole_functions_match_the_interpreter_at_retirement |
-            tee "$RUNNER_TEMP/functions.log"
-          grep -Fxq 'test native::tests::whole_functions_match_the_interpreter_at_retirement ... ok' "$RUNNER_TEMP/functions.log"
+        run: cargo xtask ci verify arm-functions
       - name: Run the long CPU and RSP comparisons on Arm64
         # Ignored elsewhere for time. Here it uses the job's spare minutes.
         # Fail if a rename leaves the name matching nothing, and keep its
         # reach counts in the log.
-        shell: bash
         env:
           # About four minutes. The ordinary test runs 48.
           PINCH64_RESIDENT_CASES: "250"
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/long-sweeps.log"
-          cargo test --locked -p pinch64-core --features native-rsp --lib -- \
-            --ignored --exact --nocapture \
-            rsp::blocks::tests::compiled_blocks_match_the_interpreter_on_many_seeds \
-            reference::resident::tests::generated::every_family_matches_stepped_execution_on_many_cases \
-            2>&1 | tee "$log"
-          grep -q "^test result: ok\. 2 passed" "$log"
+        run: cargo xtask ci verify arm-sweeps
 
   windows:
     name: Windows Slint checks
@@ -695,20 +418,7 @@ jobs:
           CARGO_PROFILE_TEST_OPT_LEVEL: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           SLINT_EMIT_DEBUG_INFO: "1"
-        run: |
-          cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @(
-            'surface_tests::desktop_controls_on_the_semantic_backend'
-            'surface_tests::visibility_tests::compact_games_folder_reveals_each_action'
-            'app::drop_site::ole::tests::move_only_never_opens_and_copy_is_the_only_success_reply'
-            'app::drop_site::ole::tests::replacing_the_target_keeps_legacy_file_drops_off_across_style_changes'
-            'open_with::windows::tests::windows_lists_it_and_keeps_the_default'
-            'app::room::tests::closing_a_room_waits_for_a_save_or_confirmation'
-          )) {
-            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
-          }
+        run: cargo xtask ci verify windows-slint
       - name: Open and close the Windows development player and reject a bad shortcut
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"

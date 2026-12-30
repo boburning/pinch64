@@ -11,6 +11,8 @@ on:
     paths:
       - ".github/workflows/windows-session.yml"
       - ".github/workflows/windows-service.yml"
+      - "crates/pinch64-ci/src/verify/mod.rs"
+      - "crates/pinch64-ci/src/verify/windows.rs"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"
@@ -46,19 +48,7 @@ jobs:
       - name: Record CMake for the bundled SDL build
         run: cmake --version
       - name: Exercise generated RSP execution and host storage
-        run: |
-          cargo test --locked -p pinch64-core -p pinch64-host `
-            --features 'pinch64-core/native-rsp,pinch64-host/native-rsp' `
-            --lib -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @(
-            'storage::tests::a_reader_without_delete_sharing_holds_the_previous_save'
-            'storage::tests::publication_reservation_preserves_existing_names_and_excludes_imports'
-            'storage::tests::exit_during_first_publication'
-          )) {
-            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
-          }
+        run: cargo xtask ci verify windows-storage
       - name: Save disk and card writes for a libretro frontend
         run: >-
           cargo test --locked -p pinch64-libretro
@@ -72,18 +62,8 @@ jobs:
           cargo test --locked -p pinch64-desktop
           --test cartridge --test control
       - name: Exercise overlapping SDL save writers
-        run: |
-          $case = 'cartridge::tests::overlapping_save_writers_preserve_the_first_publication'
-          cargo test --locked -p pinch64-desktop --bin pinch64-desktop -- --exact $case --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
+        run: cargo xtask ci verify windows-writers
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software
-        run: |
-          $case = 'a_contested_save_rechecks_the_winning_bytes_before_retrying'
-          cargo test --locked -p pinch64-desktop --test control -- --ignored --exact $case --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
+        run: cargo xtask ci verify windows-link

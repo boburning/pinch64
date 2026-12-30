@@ -1293,6 +1293,18 @@ commands, inputs and check selection. It runs for PRs, `main` pushes and
 manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
 checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
+
+Run `cargo xtask ci verify --help` to list steps that require more than
+a process exit status. For example, `cargo xtask ci verify hybrid` runs
+the seed case and the CPU, RSP and machine suites with their
+[required names](../crates/pinch64-ci/src/verify/) and the wrong-instruction
+negative control. When a test moves, update those lists with the replacement
+evidence. Keep the same step names in the workflows that consume them.
+`rdp-selection` accepts one lavapipe manifest via `VK_DRIVER_FILES` or uses
+the system install. The workflow owns the isolated tmpfs for
+`room-full-disk`. Run that step only with a dedicated, empty 1 MiB test
+filesystem mounted at `PINCH64_SMALL_TMPFS`.
+
 The Linux x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's CPU and generated RSP code comparisons, their long ignored sweeps,
