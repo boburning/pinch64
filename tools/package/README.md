@@ -226,9 +226,6 @@ player's crate features. It does **not** prove that:
 - the instrumented build and training work and give a reproducible profile
 - the profile-guided player builds and passes the tests
 
-The Windows core's workflow still rebuilds and compares the core on a pull
-request, but without `--pgo`. The features are checked there too.
-
 A manual run, a `player-candidate-*` tag and every
 [preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
 failure there stops the preview, and the run says what PRs skip. Before
