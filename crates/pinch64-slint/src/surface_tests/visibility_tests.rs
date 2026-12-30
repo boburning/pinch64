@@ -1728,6 +1728,9 @@ fn a_large_warning_leaves_both_answers_in_sight() {
         }
         let warning = safe.accessible_description().unwrap();
         assert_eq!(action.accessible_description().unwrap(), warning);
+        if matches!(question, PictureDamaged | PictureNewer | PictureDelete) {
+            assert!(warning.contains("Wider 3D view, saves and other games don’t change."));
+        }
         let text = ElementHandle::find_by_accessible_label(&ui, &warning)
             .next()
             .unwrap();
@@ -4686,6 +4689,68 @@ fn larger_text_can_read_the_flashing_warning_and_act() {
 }
 
 #[test]
+fn the_wider_view_names_its_scope_before_the_explanation_is_visible() {
+    testing_backend();
+    for (width, height, text) in [(420., 400., 28.), (1060., 690., 14.)] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(text);
+        ui.set_screen(Screen {
+            paused: true,
+            can_resume: true,
+            display_editable: true,
+            picture_scope: crate::PictureScope::OwnKept,
+            wider_view_editable: true,
+            wider_view: crate::WiderView::Off,
+            ..Default::default()
+        });
+        ui.set_progress(ProgressView {
+            settings: crate::SettingsPage::Picture,
+            focus: Intent::PictureScope,
+            ready: true,
+            ..Default::default()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_request(move |intent| seen.borrow_mut().push(intent));
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        // Pass Delete and the six settings shared between scopes.
+        for _ in 0..8 {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+        }
+        draw(&ui);
+        let label = "Wider 3D view for this game only · Off";
+        within_scroll(&ui, "SessionPanel", label);
+        if width == 420. {
+            capture(&ui, "picture-wider-scope");
+        } else {
+            // The explanation of stretching fits with the action here.
+            let row = button(&ui, label);
+            let why = row.accessible_description().unwrap();
+            assert!(why.contains("look stretched"));
+            let note = ElementHandle::find_by_accessible_label(&ui, &why)
+                .next()
+                .expect("visible before activating");
+            let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                .next()
+                .unwrap();
+            assert!(note.absolute_position().y >= row.absolute_position().y + row.size().height);
+            assert!(
+                note.absolute_position().y + note.size().height
+                    <= list.absolute_position().y + list.size().height + 1.
+            );
+            capture(&ui, "picture-wider-caution");
+        }
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::PictureWider]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -4880,7 +4945,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             // The row explains itself to a screen reader too.
             let why = row.accessible_description().unwrap_or_default();
             let expected = match picture_scope {
-                Scope::OwnKept => "below are for every game. This game’s own are kept",
+                Scope::OwnKept => "Your choices for this game are saved",
                 Scope::Damaged => "are damaged",
                 Scope::Newer => "A newer version",
                 Scope::Unreadable => "couldn’t open",
@@ -4899,6 +4964,12 @@ fn repeated_setting_changes_stay_on_their_row() {
             }
             if label.starts_with("Picture settings") {
                 assert!(why.contains(expected) && why.is_empty() == expected.is_empty());
+                if matches!(
+                    picture_scope,
+                    Scope::Damaged | Scope::Newer | Scope::Unreadable
+                ) {
+                    assert!(why.contains("settings for every game apply here and are read-only"));
+                }
                 if !why.is_empty() {
                     let text = ElementHandle::find_by_accessible_label(&ui, &why).next();
                     assert!(text.is_some(), "{why}");
@@ -5135,9 +5206,8 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
-        let label = format!("Wider 3D view · {value}");
-        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
-        let row = row.unwrap_or_else(|| panic!("{label}"));
+        let label = format!("Wider 3D view for this game only · {value}");
+        let row = button(&ui, &label);
         assert_eq!(row.accessible_enabled(), Some(editable));
         let told = row.accessible_description().unwrap();
         assert!(told.contains(cause), "{told}");
