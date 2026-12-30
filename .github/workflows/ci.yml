@@ -482,6 +482,9 @@ jobs:
           fi
           # Save states, Continue, rewind, saves and reset again on the accurate engine.
           PINCH64_ENGINE=accurate cargo test --locked "${service[@]}" -- player::progress_tests
+          # A room on the engine that only a developer can choose for it.
+          PINCH64_ENGINE=fast cargo test --locked "${service[@]}" -- \
+            a_room_runs_on_the_exact_engine each_player_draws_the_game
           cargo test --locked -p pinch64-slint
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty

@@ -267,6 +267,7 @@ pub(super) struct Request {
 /// The machine this player brings to a room.
 struct Machine {
     session: CartridgeSession,
+    engine: EngineChoice,
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
@@ -369,7 +370,8 @@ impl Machine {
             report_error!("open game: {error}");
             Problem::Boot
         })?;
-        session.set_engine(EngineChoice::for_room().engine());
+        let engine = EngineChoice::at_launch().in_room();
+        session.set_engine(engine.engine());
         session.set_cheats(cheats);
         let mut together = [kept_save, kept_pak];
         for (together, bytes) in together.iter_mut().zip(media(&session)) {
@@ -397,6 +399,7 @@ impl Machine {
         }
         Ok(Self {
             session,
+            engine,
             cartridge,
             patch,
             starts,
@@ -840,13 +843,11 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
-            engine: Some(EngineChoice::for_room())
-                .filter(|chosen| matches!(chosen, EngineChoice::Forced(_)))
-                .map(|chosen| EngineUse {
-                    chosen,
-                    running: session.engine(),
-                    last_restore: None,
-                }),
+            engine: matches!(machine.engine, EngineChoice::Forced(_)).then(|| EngineUse {
+                chosen: machine.engine,
+                running: session.engine(),
+                last_restore: None,
+            }),
             game_buttons: own.buttons,
             game_display: own.display,
             room: Some(view),
@@ -1582,10 +1583,14 @@ mod tests {
     fn a_room_runs_on_the_exact_engine_unless_a_developer_forces_the_other() {
         let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
-        let chosen = EngineChoice::for_room().engine();
-        if std::env::var_os("PINCH64_ENGINE").is_none() {
-            assert_eq!(chosen, Engine::Exact);
+        for engine in [Engine::Exact, Engine::Fast] {
+            let default = EngineChoice::Default(engine).in_room();
+            assert_eq!(default, EngineChoice::Default(Engine::Exact));
+            let forced = EngineChoice::Forced(engine);
+            assert_eq!(forced.in_room(), forced);
         }
+        assert_eq!(machine.engine, EngineChoice::at_launch().in_room());
+        let chosen = machine.engine.engine();
         for _ in 0..3 {
             machine.run(Default::default(), 0);
         }

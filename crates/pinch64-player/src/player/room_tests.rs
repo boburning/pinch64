@@ -265,7 +265,7 @@ fn assert_plain_runs_match(
         let save = save.map(Box::from);
         let mut plain = CartridgeSession::boot_with_accessory(bytes, save, hardware, None).unwrap();
         plain.set_cheats(Some(Cheats::parse(cheats, 8 << 20).unwrap()));
-        plain.set_engine(EngineChoice::for_room().engine());
+        plain.set_engine(EngineChoice::at_launch().in_room().engine());
         plain
     };
     let mut plain = boot();
@@ -492,7 +492,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     let view = host.observe(false);
     assert_eq!((view.display, view.own_display), (shared, Some(false)));
     // The report names an engine that a developer forced. Players have no choice.
-    let chosen = EngineChoice::for_room();
+    let chosen = EngineChoice::at_launch().in_room();
     let forced = matches!(chosen, EngineChoice::Forced(_));
     let engine = view.engine.map(|engine| (engine.chosen, engine.running));
     assert_eq!(engine, forced.then_some((chosen, chosen.engine())));
@@ -1338,7 +1338,7 @@ fn plain_paks(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> V
     let bytes = std::fs::read(game).unwrap();
     let mut plain =
         CartridgeSession::boot_with_accessory(bytes, None, hardware, Some(pak)).unwrap();
-    plain.set_engine(EngineChoice::for_room().engine());
+    plain.set_engine(EngineChoice::at_launch().in_room().engine());
     let mut paks = vec![plain.controller_pak().unwrap().to_vec()];
     for (ports, state) in trace {
         plain.run_field_with_ports(*ports);

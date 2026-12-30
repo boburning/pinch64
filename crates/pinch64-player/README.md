@@ -554,9 +554,10 @@ chooser. The report stays local. Review it before sharing.
   `cpu_engine` and `rsp_engine` separately from graphics. The first is
   `exact`, or `fast` while the [fast engine](../../docs/ARCHITECTURE.md#fast-engine)
   runs the game. `timing_reason` says why: `default` is the player's own
-  choice, `developer` a forced one (see below), `room` a game with other
-  players, and `not_switched` a game that has yet to reach the chosen
-  engine, at its start or after loading a state from the other one.
+  choice, `developer` a forced one (see below), in a room too, `room` a
+  game with other players and no forced engine, and `not_switched` a game
+  that has yet to reach the chosen engine, at its start or after loading a
+  state from the other one.
   Both engines interpret the CPU, so `cpu_engine` is always `reference`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
@@ -851,7 +852,8 @@ it refuses to start, because the contract names the timing. The player writes
 a line to standard error when a game changes engines. The variable also
 decides the engine of the progress tests:
 `PINCH64_ENGINE=accurate cargo test -p pinch64-player --lib -- player::progress_tests`,
-and of the room tests: `-- player::room`.
+and of the room tests: `-- player::room`. CI runs two of those on the fast
+engine too.
 
 ### Audio delivery
 

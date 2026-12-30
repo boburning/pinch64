@@ -349,6 +349,11 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
                 "format": "pinch64-cartridge-room",
                 "version": 1,
                 "cartridge_sha256": lower_hex(&session.cartridge_sha256()),
+                "engine": match session.engine() {
+                    Engine::Exact => "reference",
+                    Engine::Fast => "fast",
+                },
+                "timing": {"requested": session.requested_engine().timing_profile()},
                 "role": if args.join.is_some() { "guest" } else { "host" },
                 "ports": (1..=4).filter(|port| ours[port - 1]).collect::<Vec<_>>(),
                 "input_delay": offer.delay(),

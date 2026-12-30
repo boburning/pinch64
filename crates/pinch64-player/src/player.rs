@@ -944,11 +944,12 @@ impl EngineChoice {
         forced.map_or(Self::DEFAULT, |name| Self::named(&name.to_string_lossy()))
     }
 
-    /// A room runs the exact engine unless a developer forces the fast one.
-    /// The contract names it, so players with different ones don't start.
-    fn for_room() -> Self {
-        match Self::at_launch() {
-            forced @ Self::Forced(_) => forced,
+    /// The same for a room, which runs the exact engine unless a developer
+    /// forces the fast one. The contract names it, so players with different
+    /// ones don't start.
+    fn in_room(self) -> Self {
+        match self {
+            Self::Forced(_) => self,
             Self::Default(_) => Self::Default(Engine::Exact),
         }
     }
