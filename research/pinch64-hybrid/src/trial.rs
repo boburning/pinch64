@@ -4,13 +4,14 @@
 //! for each process. No input path selects an existing shared library.
 
 mod fallback;
+mod launch;
 
-use super::{Cartridge, Fallback, compile};
+use super::{Cartridge, Fallback, Launch, compile};
 use pinch64_host::CARTRIDGE_FIELD_BUDGET;
 use pinch64_hybrid::{rsp, thread_cpu_time};
 use pinch64_hybrid_machine::{
     BusIdentity, BusTiming, CARTRIDGE_ROM_MAX_BYTES, CartridgeCpu, CartridgeImage, ExecutionExit,
-    Machine, RdpCompletion, RdpOutput,
+    RdpCompletion, RdpOutput,
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -35,6 +36,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             plan,
             record,
             discard_draws,
+            launch,
             fallback,
             rom,
         } => run(
@@ -43,6 +45,7 @@ pub(super) fn execute(action: Cartridge) -> Result<Value, Error> {
             plan.as_deref(),
             record.as_deref(),
             discard_draws,
+            &launch,
             &fallback,
         ),
         Cartridge::BusReplay {
@@ -95,7 +98,7 @@ fn prepare(path: &Path) -> Result<Arc<compile::Prepared>, Error> {
 }
 
 /// Stop when this many requests ended before the CPU took over.
-const MAX_BOOT_REQUESTS: u32 = 600;
+const MAX_BOOT_REQUESTS: u64 = 600;
 
 fn private_file(path: &Path) -> std::io::Result<File> {
     File::options()
@@ -119,6 +122,7 @@ fn run(
     plan: Option<&Path>,
     record: Option<&Path>,
     discard_draws: bool,
+    launch: &Launch,
     fallback: &Fallback,
 ) -> Result<Value, Error> {
     if fallback.fallback_record.is_some() && !rom.is_file() {
@@ -130,7 +134,14 @@ fn run(
         .read_to_end(&mut bytes)?;
     let image = CartridgeImage::from_bytes(bytes)?;
     let digest = image.sha256();
-    let mut boot = Machine::start_cartridge_ipl3(image)?;
+    let (mut boot, input) = launch::start(image, launch, fields).map_err(|error| -> Error {
+        if fallback.fallback_record.is_some() {
+            // The reason can quote the script or name the private inputs.
+            "cannot launch the fallback run".into()
+        } else {
+            error
+        }
+    })?;
     if discard_draws && !boot.set_rdp_output(RdpOutput::Host) {
         return Err("cannot take the cartridge's drawing commands".into());
     }
@@ -157,12 +168,14 @@ fn run(
     }
 
     let mut stops = Vec::new();
-    let mut boot_requests = 0;
+    let mut requests = 0;
     let mut prepared = None;
     // Exclude plan compilation, the final digest and file close. This
     // measurement never enters a guest result or a timing decision.
     let mut start = thread_cpu_time();
     while stops.len() < fields as usize {
+        input.hold(&mut cpu, requests)?;
+        requests += 1;
         let event = next_field(&mut cpu, &mut prepared).map_err(|error| -> Error {
             if capture.is_some() {
                 // A stop can include the private instruction or address.
@@ -174,8 +187,7 @@ fn run(
         if cpu.takeover().is_none() {
             // A commercial boot can cross fields before its program starts.
             // The run counts fields from takeover, so go on without one.
-            boot_requests += 1;
-            if boot_requests == MAX_BOOT_REQUESTS {
+            if requests == MAX_BOOT_REQUESTS {
                 return Err("no takeover within the boot's requests".into());
             }
             start = thread_cpu_time();
@@ -217,6 +229,9 @@ fn run(
         "share": share,
         "thread_cpu_ns": elapsed.map(|time| time.as_nanos()),
     });
+    if let Some(launch) = input.report() {
+        result["report"]["launch"] = launch;
+    }
     if discard_draws {
         result["report"]["draws_discarded"] = json!(true);
     }

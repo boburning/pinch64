@@ -1929,6 +1929,15 @@ in its guest time without changing memory. The report then has
 `draws_discarded`. A game that reads its own pictures can take another
 path than it does with a renderer.
 
+`--input SCRIPT`, `--save FILE` and `--expansion-pak` play the cartridge
+as the same options of `pinch64 cartridge run` do. The script counts
+requests from power-on, so it keeps its place although `--fields` counts
+from takeover. An `end` line must cover the boot too. The save is not
+written back. The report's `launch` holds
+the digests of both files and the memory choice. No accessory is
+supported, and a cartridge with a clock refuses a script that declares
+its start.
+
 Compare the complete `report` objects, including the final machine
 digest. Each entry in `fields` is one bounded request. A commercial boot
 can pass VI fields before takeover, and `--fields` doesn't count those.

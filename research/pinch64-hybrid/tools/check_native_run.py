@@ -33,6 +33,24 @@ def guest():
     return words + ROM["rsp_compute"]()
 
 
+def console():
+    # Leave the controller's answer in s1, bytes 1 to 4 of the EEPROM's
+    # first block in s2 and a word stored above 4 MiB in s3, forever.
+    si = [0xFF010401, 0xFFFFFFFF, 0x00000002, 0x080400FF, 0xFFFFFFFF, 0xFFFFFFFE]
+    si += [0] * 9 + [1]
+    lui, ori, lw, sw, store = (ROM[k] for k in ("lui", "ori", "lw", "sw", "store"))
+    wait = [lw(12, 0x18, 13), ROM["andi"](12, 12, 3), ROM["bne"](12, 0, -3), 0]
+    code = ROM["program_vi"]() + [lui(15, 0xA050)] + store(15, 0, 0x5A5A1234) + [lw(19, 0, 15)]
+    code += [lui(13, 0xA480), lui(14, 0xA010), lui(11, 0x0010), lui(10, 0x1FC0), ori(10, 10, 0x7C0)]
+    top = len(code)
+    for i, word in enumerate(si):
+        code += store(14, 4 * i, word)
+    code += [sw(11, 0, 13), sw(10, 0x10, 13)] + wait  # write PIF RAM
+    code += [sw(11, 0, 13), sw(10, 0x04, 13)] + wait  # read it back
+    code += [lw(17, 4, 14), lw(18, 16, 14)]
+    return code + ROM["branch_back"](code, top)
+
+
 class CartridgeRun(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -250,6 +268,54 @@ class CartridgeRun(unittest.TestCase):
         self.assertEqual(replay["checkpoints"], 4)
         self.assertEqual(replay["interpreted"] + replay["stepped"],
                          report["fields"][-1]["at"]["retired"])
+
+    def test_the_run_holds_the_input_and_boots_with_the_save_and_memory(self):
+        words = console()
+        cart = bytearray(ROM["image"](words))
+        cart[0x3C:0x40] = b"ED\0\x10"  # homebrew header: 4 Kbit EEPROM
+        self.cart.write_bytes(cart)
+        self.plan.write_text("80000400 " + ",".join(f"{w:08x}" for w in words) + "\n")
+        save, script = self.root / "save", self.root / "script"
+        save.write_bytes(bytes(range(1, 9)) + bytes(504))
+        script.write_text("0 0x0 0 0\n12 0x8000 5 -3\n")
+        extra = ("--input", script, "--save", save, "--expansion-pak")
+        def run(fields, *args):
+            report = self.invoke("run", "--fields", str(fields), *args, self.cart)["report"]
+            return report, [w & 0xFFFFFFFF for w in report["cpu"]["gpr"][17:20]]
+
+        report, bare = run(2)
+        self.assertNotIn("launch", report)
+        self.assertEqual(bare[0], 0)  # controller 1, neutral
+        self.assertNotEqual(bare[2], 0x5A5A1234)
+        self.assertEqual(run(2, *extra)[1], [0, 0x02030405, 0x5A5A1234])
+        report, held = run(20, *extra, "--record", self.record)
+        self.assertEqual(held, [0x800005FD, 0x02030405, 0x5A5A1234])
+        self.assertEqual(report["launch"], {
+            "save_sha256": hashlib.sha256(save.read_bytes()).hexdigest(),
+            "input_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+            "expansion_pak": True})
+        self.assertEqual(run(20, *extra, "--plan", self.plan)[0], report)
+        replay = self.invoke("bus-replay", "--identity", self.identity, self.bus)
+        self.assertEqual(replay["checkpoints"], 20)
+
+        # The guest reads the state of request 12 during the thirteenth.
+        self.assertEqual(run(12, *extra)[1][0], 0)
+        self.assertEqual(run(13, *extra)[1][0], 0x800005FD)
+
+        refuse = ("run", "--fields", "20", *extra, self.cart)
+        for text, reason in (("0 0x0 0 0\nend 5\n", "ends before the run"),
+                             (f"program {'0' * 64}\n", "is for program"),
+                             ("start boot\n", "this run"),
+                             ("0 0x0\n", "line 1")):
+            script.write_text(text)
+            self.assertIn(reason, self.invoke(*refuse, status=1))
+        cart[0x3F] |= 1  # with a clock
+        self.cart.write_bytes(cart)
+        script.write_text("start boot\n")
+        self.assertIn("clock", self.invoke(*refuse, status=1))
+        save.write_bytes(bytes(511))
+        self.assertIn("save", self.invoke("run", "--fields", "2", "--save", save, self.cart,
+                                          status=1).lower())
 
     def test_stop_during_live_execution_gives_no_receipt(self):
         self.cart.write_bytes(ROM["image"]([0xBD120000] + [0] * 15))

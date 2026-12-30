@@ -60,6 +60,8 @@ enum Cartridge {
         #[arg(long)]
         discard_draws: bool,
         #[command(flatten)]
+        launch: Launch,
+        #[command(flatten)]
         fallback: Fallback,
         rom: PathBuf,
     },
@@ -73,6 +75,23 @@ enum Cartridge {
         plan: Option<PathBuf>,
         log: PathBuf,
     },
+}
+
+/// What a player adds to the cartridge. The report names all of it.
+#[derive(clap::Args)]
+struct Launch {
+    /// Hold this per-field controller script, as `pinch64 cartridge run
+    /// --input` does. Its field 0 is the first request from power-on, so it
+    /// also counts the requests before takeover. Without it controller 1
+    /// stays neutral.
+    #[arg(long, value_name = "SCRIPT")]
+    input: Option<PathBuf>,
+    /// Boot with these save bytes. The file is not written.
+    #[arg(long, value_name = "FILE")]
+    save: Option<PathBuf>,
+    /// Install the Expansion Pak.
+    #[arg(long)]
+    expansion_pak: bool,
 }
 
 #[derive(clap::Args)]
