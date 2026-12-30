@@ -72,7 +72,7 @@ export component PictureRows inherits VerticalLayout {
         : "";
     private property <string> note: root.scoped && root.screen.picture-scope == PictureScope.own-kept
         ? @tr("The settings below are for every game. This game’s own are kept: choose Picture settings to use them again.") : root.problem;
-    private property <string> flashing-note: @tr("The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you.");
+    private property <string> flashing-note: @tr("The first flashes, small flashes and alternating patterns can remain. If flashing can harm you, relying on this option is unsafe.");
     // When the warning and its action cannot fit together, the
     // vertical arrows can read it from either side before moving on.
     private property <length> tall-warning: limits.height + root.spacing + soften.height > root.viewport.height

@@ -4632,7 +4632,7 @@ fn repeated_setting_changes_stay_on_their_row() {
             if label.starts_with("Soften flashing") {
                 assert_eq!(
                     why,
-                    "The first flashes, small flashes and alternating patterns can remain. Do not rely on this option if flashing can harm you."
+                    "The first flashes, small flashes and alternating patterns can remain. If flashing can harm you, relying on this option is unsafe."
                 );
                 assert!(
                     ElementHandle::find_by_accessible_label(&ui, &why)
