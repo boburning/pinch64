@@ -3244,7 +3244,8 @@ Git, issues and logs. JSON `rsp_spans_out` gives `spans` and `written`. A
 later run with `--rsp-prepare FILE` (repeatable) compiles initial plans for
 those sequences before the first request. A block whose covered words equal
 one uses that plan once instead of compiling, after the same live IMEM,
-entry pipeline and clock checks. JSON `rsp_prepare` gives `status`. When it
+entry pipeline and clock checks. The fast engine compiles, records and uses
+plans only after a block's 1,024th start. JSON `rsp_prepare` gives `status`. When it
 is `prepared`, it also gives the `spans` offered (repeats of a waiting plan
 count once), the plans `compiled`, the spans `refused` (linking, too short
 or long for a block, words a block cannot cover, or past 4,096 waiting

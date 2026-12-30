@@ -59,9 +59,9 @@ const MAX_ENTRIES: usize = 4096;
 const PROMOTION_RUNS: u16 = 2048;
 /// Starts of a block that the fast engine interprets before it compiles the
 /// block. New microcode brings over a hundred blocks at once, and compiling
-/// them all at first sight takes longer than a video field. So many
-/// interpreted starts cost less than one compilation, and many blocks never
-/// get there.
+/// them all at first sight can take longer than a video field. Starts of a
+/// typical block cost less than its compilation up to here, and many blocks
+/// never get there. A prepared plan waits as long.
 const COLD_STARTS: u16 = 1024;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
@@ -217,8 +217,8 @@ enum Exit {
     Register,
 }
 
-/// A block's timing from one entry pipeline. Code is compiled the first
-/// time the block fits in a window.
+/// A block's timing from one entry pipeline. With the pipeline model, code
+/// is compiled the first time the block fits in a window.
 ///
 /// The fast engine has no pipeline. There a word takes one clock, blocks are
 /// compiled for entry and exit with an empty one, and only after

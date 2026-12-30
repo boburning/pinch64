@@ -442,12 +442,18 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
     for seed in 0..seeds {
         compare_cold_and_hot(seed, &mut blocks);
         compare_untimed(seed, &mut untimed);
+        end_cold_starts(&mut untimed);
+        compare_untimed(seed, &mut untimed);
         for code in untimed.code.iter_mut().flatten() {
             code.until_promotion = code.until_promotion.min(1);
         }
         compare_untimed(seed, &mut untimed);
     }
-    eprintln!("{:?}\n{:?}", blocks.stats(), untimed.stats());
+    let (blocks, untimed) = (blocks.stats(), untimed.stats());
+    eprintln!("{blocks:?}\n{untimed:?}");
+    // Interpreted blocks would agree with the interpreter without a test.
+    assert!(blocks.compiled > seeds && untimed.compiled > seeds);
+    assert!(!VECTOR_ARITHMETIC || untimed.promotions > seeds);
 }
 
 #[test]
@@ -632,7 +638,7 @@ fn the_fast_engine_compiles_a_block_only_after_its_cold_starts() {
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 1, 1));
     assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 1);
 
-    // The pipeline model's blocks start compiled.
+    // The pipeline model compiles a block at its first start.
     let mut blocks = enabled();
     let clocks = 8;
     assert!(start.clone().try_block(&mut blocks, clocks).is_some());
