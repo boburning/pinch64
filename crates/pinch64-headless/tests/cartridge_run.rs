@@ -4781,6 +4781,55 @@ fn a_replay_boots_the_clock_its_recording_names() {
     );
 }
 
+#[test]
+fn a_movie_keeps_the_partial_second_before_a_clock_rollover() {
+    let scratch = Scratch::new("movie-clock");
+    let rom = scratch.file("clock.z64", &clock_image());
+    // One tick before 15:04:06. By the first Joybus read, seconds must be 06.
+    let start = format!(
+        "start boot clock {}0504951300122601 ticks 93749999",
+        "00".repeat(16)
+    );
+    let input = scratch.file("clock.script", format!("{start}\n").as_bytes());
+    let path = scratch.0.join("clock.movie");
+    let movie = path.to_str().unwrap();
+    let range = format!("{:#x}:9", CLOCK_REPLY + 8);
+    let (output, recorded) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--input",
+            input.to_str().unwrap(),
+            "--movie-out",
+            movie,
+            "--memory",
+            &range,
+        ],
+    );
+    assert!(output.status.success(), "{recorded}");
+    assert_eq!(
+        recorded["memory"][0]["sha256"],
+        sha256_hex(&[0x06, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01, 0x00])
+    );
+    let text = std::fs::read_to_string(movie).unwrap();
+    assert!(text.lines().any(|line| line == start));
+    let (output, replay) = run_json(&rom, &["--movie", movie]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 2);
+    assert!(recorded["state_digest"].is_string());
+    assert_eq!(replay["state_digest"], recorded["state_digest"]);
+
+    let rounded = scratch.file(
+        "rounded.movie",
+        text.replace(" ticks 93749999", "").as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", rounded.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert_eq!(replay["movie"]["divergence"]["request"], 0, "{replay}");
+}
+
 fn hex_u32(value: &Value) -> u32 {
     u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
 }

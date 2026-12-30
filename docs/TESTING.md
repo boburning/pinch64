@@ -1041,7 +1041,10 @@ parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
 cartridge or whose `start` line is not `start boot` with this run's `--save`
 contents and per-port Pak identities. A cartridge clock starts at 2000-01-01 00:00:00 in
-guest time; a script's `clock` part replaces it before the first request. A
+guest time. A script or movie replaces it before the first request with
+`clock HEX` and, for a partial second, `ticks N` immediately after the hex
+digits. N is decimal from 1 through 93749999 without leading zeros.
+Omit the pair for zero. Older readers reject starts containing ticks. A
 `start boot` line without one is refused for a cartridge with a clock, and one
 with a clock for a cartridge without. It also refuses one that ends before the last
 request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,

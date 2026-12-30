@@ -6217,7 +6217,9 @@ attempt. A final failure can appear only on standard error. At startup a
 failure to lock or read the clock file can prevent opening the game.
 A wrong-length file stays unused in the player. The desktop adapter refuses one.
 
-A recording's boot start names the clock's blocks (`clock HEX`), and a
+A recording's boot start names the clock's blocks (`clock HEX`). When a
+reset carries a partial second, `ticks N` follows the blocks with the
+elapsed guest ticks. Omitting it means zero, as in older recordings. A
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a
 clock at the default, in guest time only. Command timing is not
