@@ -1533,6 +1533,14 @@
             <sha256 value="db78df08283591cb67c8b9d2796109eb52b6088d4dfe102b545f20118249713f" origin="SHA-256 matched the Google Cloud Maven Central mirror"/>
          </artifact>
       </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-stdlib" version="2.2.20">
+         <artifact name="kotlin-stdlib-2.2.20.jar">
+            <sha256 value="8836ccffd3585fadda9901244b20d42901d2f3cd581058d8434e2ffabcf3a3e7" origin="Maven Central published Gradle module SHA-256"/>
+         </artifact>
+         <artifact name="kotlin-stdlib-2.2.20.module">
+            <sha256 value="c918f5214d021a72e3767f2756e97d103a526e04f1423da3663efdfb5847db95" origin="SHA-256 matched the Google Cloud Maven Central mirror"/>
+         </artifact>
+      </component>
       <component group="org.jetbrains.kotlin" name="kotlin-stdlib" version="2.4.21">
          <artifact name="kotlin-stdlib-2.4.21.jar">
             <sha256 value="bd8250210584cb659847dce9cda660f8e9906e5def7fbebcea93dc6dcb6a88a3" origin="Maven Central published Gradle module SHA-256"/>
@@ -1589,12 +1597,17 @@
             <sha256 value="5d364eec2d4af72fac5e6fec3acb5f975d64a629703277754435400dbbc3bf4d" origin="SHA-256 matched the Google Cloud Maven Central mirror"/>
          </artifact>
       </component>
-      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-android" version="1.9.0">
-         <artifact name="kotlinx-coroutines-android-1.9.0.jar">
-            <sha256 value="bd783acd2f9738845d58380f46f45b5cde95d0cb03027d56725338b26bfc4d72" origin="Maven Central published SHA256"/>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-android" version="1.11.0">
+         <artifact name="kotlinx-coroutines-android-1.11.0.jar">
+            <sha256 value="c2cb206d27017c7d1bf5ff179787397543d13748dbabb0d7237e1585e0b29044" origin="Maven Central published SHA256"/>
          </artifact>
-         <artifact name="kotlinx-coroutines-android-1.9.0.module">
-            <sha256 value="7df1e04d77f0cc411890d999a9449b0e3bcd4f159a46c3060b110204ca607d43" origin="Maven Central published SHA256"/>
+         <artifact name="kotlinx-coroutines-android-1.11.0.module">
+            <sha256 value="7b7d1dddf188817deaad738e92e11faa5abdf937c87120cdf036102566ad4be3" origin="Maven Central published SHA256"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-bom" version="1.11.0">
+         <artifact name="kotlinx-coroutines-bom-1.11.0.pom">
+            <sha256 value="f65860bce58a2bfadf05fdc516d38333421f0e387fef87e24449c0394c80d254" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
       <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-bom" version="1.8.0">
@@ -1607,9 +1620,22 @@
             <sha256 value="bea5511e9001f2c593ab5080df131b219ab5e2085cc5979ce583eacd4946fd78" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-core" version="1.11.0">
+         <artifact name="kotlinx-coroutines-core-1.11.0.module">
+            <sha256 value="1e19785d34728b7525d7a77ff32ead4547d51cc7a45d4ac44d4de608169b0c0d" origin="Maven Central published SHA256"/>
+         </artifact>
+      </component>
       <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-core" version="1.9.0">
          <artifact name="kotlinx-coroutines-core-1.9.0.module">
             <sha256 value="ad534034a953b4e12cbeeb874c66adf8b1ca14df15fe0d2e6547aa34e86dfeca" origin="Maven Central published SHA256"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-core-jvm" version="1.11.0">
+         <artifact name="kotlinx-coroutines-core-jvm-1.11.0.jar">
+            <sha256 value="d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa" origin="Maven Central published SHA256"/>
+         </artifact>
+         <artifact name="kotlinx-coroutines-core-jvm-1.11.0.module">
+            <sha256 value="5b255653ad6b1f21e0c46108605f129e3aa56ed9414849cc9f5b436441517528" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
       <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-core-jvm" version="1.8.0">
@@ -1628,17 +1654,17 @@
             <sha256 value="b321a899e40d3ce345707aa2cfda9983ad0dcc69fea74a9b8bf906a16c1cf8a9" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
-      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-test" version="1.9.0">
-         <artifact name="kotlinx-coroutines-test-1.9.0.module">
-            <sha256 value="3a5f38700b2a4eb290e3507a0e3e4f9cc0bd63e70cca7f15e911dbf37c4f44ca" origin="Maven Central published SHA256"/>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-test" version="1.11.0">
+         <artifact name="kotlinx-coroutines-test-1.11.0.module">
+            <sha256 value="ba1e78c5397aa934a74b9e799d290e6b769f604daadb30640f91ae6fcaf81d6d" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
-      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-test-jvm" version="1.9.0">
-         <artifact name="kotlinx-coroutines-test-jvm-1.9.0.jar">
-            <sha256 value="68b87fa90db3dab1e794ff6078364087c07f87e5e4a4d0c8d3272a222ee8fe7e" origin="Maven Central published SHA256"/>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-test-jvm" version="1.11.0">
+         <artifact name="kotlinx-coroutines-test-jvm-1.11.0.jar">
+            <sha256 value="d4f7ee71da708af4719dceb6d3200c8f9dc5146ea1a812cb628ed53c64196f96" origin="Maven Central published SHA256"/>
          </artifact>
-         <artifact name="kotlinx-coroutines-test-jvm-1.9.0.module">
-            <sha256 value="e2364beb540720b3c117957853379d4ae222058ad88f73a2ac73026c836f839f" origin="Maven Central published SHA256"/>
+         <artifact name="kotlinx-coroutines-test-jvm-1.11.0.module">
+            <sha256 value="83553592a446adf922dc66afb7565a3b00c52958708c210c284e7761d31d0f86" origin="Maven Central published SHA256"/>
          </artifact>
       </component>
       <component group="org.jetbrains.kotlinx" name="kotlinx-serialization-bom" version="1.7.3">
