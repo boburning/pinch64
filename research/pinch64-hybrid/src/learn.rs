@@ -102,12 +102,11 @@ impl Learner {
             }
         }
         let live = |pc: u32| match pc >> 29 {
-            4 => {
+            5 if pc >= crate::native::KSEG1_RAM_END => None,
+            4 | 5 => {
                 let at = (pc & 0x1fff_ffff) as usize;
                 Some(u32::from_be_bytes(*rdram.get(at..)?.first_chunk()?))
             }
-            // The compiler leaves KSEG1 to the interpreter.
-            5 => None,
             _ => mapped.get(&pc).map(|&(_, word)| word),
         };
         let seeds: BTreeMap<_, _> = heat

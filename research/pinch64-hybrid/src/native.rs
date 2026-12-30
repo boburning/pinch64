@@ -14,6 +14,10 @@
 //! machine whenever it leaves, and a call or return leaves it. See
 //! `csrc/native.h` for its two forms of each word.
 
+#[path = "../../../crates/pinch64-program/src/native_span.rs"]
+mod native_span;
+pub(crate) use native_span::{Fetch, KSEG1_RAM_END};
+
 use crate::region::{
     self, CACHE, COP0, Kind, LINE, MAX_BLOCK, PAGE, accesses, branch_target, jump_target, kind,
     most,
@@ -95,17 +99,12 @@ impl Function {
         self.words.len()
     }
 
-    pub(crate) fn in_kseg0(&self) -> bool {
-        self.start >> 29 == 4 && u64::from(self.start) + 4 * self.len() as u64 <= 0xa000_0000
+    pub(crate) fn fetch(&self) -> Result<Fetch, &'static str> {
+        native_span::fetch(self.start, u64::from(self.start) + 4 * self.len() as u64)
     }
 
-    /// Wholly within addresses that go through the TLB: KUSEG, or KSSEG
-    /// and KSEG3 above the direct segments. A function that ends KUSEG is
-    /// left out: the next PC is no sign-extended address, so it must fault,
-    /// and generated code only keeps the low half of a sequential PC.
     pub(crate) fn mapped(&self) -> bool {
-        let end = u64::from(self.start) + 4 * self.len() as u64;
-        end < 0x8000_0000 || self.start >= 0xc000_0000
+        self.fetch() == Ok(Fetch::Mapped)
     }
 
     pub(crate) fn contains(&self, pc: u32) -> bool {
@@ -125,9 +124,9 @@ impl Function {
         self.start / PAGE as u32
     }
 
-    /// Physical byte range of a whole KSEG0 part.
+    /// Physical byte range of a whole direct part.
     pub(crate) fn physical(&self) -> std::ops::Range<usize> {
-        assert!(self.in_kseg0());
+        assert_eq!(self.fetch(), Ok(Fetch::Direct));
         let start = (self.start & 0x1fff_ffff) as usize;
         start..start + 4 * self.len()
     }

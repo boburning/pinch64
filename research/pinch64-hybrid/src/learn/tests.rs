@@ -139,19 +139,24 @@ fn at_mapped_addresses_only_what_ran_is_known() {
         (0x10_000c, add(3)),
     ];
     for field in [1, 2] {
-        // KSEG1 stays interpreted. RDRAM holds the word there too.
+        // KSEG1 uses live RDRAM, unlike the sampled TLB pages.
         let uncached = (0xa000_1000, add(1));
         learner.sample(
             field,
             words.into_iter().chain([uncached]).map(|pair| (pair, 5)),
         );
     }
-    let lessons = learner.choose(&memory(&[add(1)]), 1, 100);
+    let lessons = learner.choose(&memory(&[add(1), JR_RA, NOP]), 1, 100);
     assert_eq!(lessons.len(), 1);
     let plan: std::collections::BTreeSet<_> = lessons[0].plan.lines().collect();
     assert_eq!(
         plan,
-        ["00100000 24420001,24420002", "0010000c 24420003"].into()
+        [
+            "00100000 24420001,24420002",
+            "0010000c 24420003",
+            "a0001000 24420001,03e00008,00000000"
+        ]
+        .into()
     );
 }
 
@@ -221,9 +226,9 @@ fn the_compiler_takes_every_line_at_the_edges_of_memory() {
             .collect();
         for line in plan.lines() {
             let function = Function::from_line(line).unwrap();
-            assert!(function.in_kseg0() || function.mapped(), "{line}");
+            assert!(function.fetch().is_ok(), "{line}");
         }
-        assert_eq!(plan.lines().count(), 6, "{plan}");
+        assert_eq!(plan.lines().count(), 7, "{plan}");
     }
 }
 

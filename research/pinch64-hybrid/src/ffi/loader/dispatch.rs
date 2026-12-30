@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-const KSEG0: u32 = 0x8000_0000;
+const PHYSICAL: u32 = 0x1fff_ffff;
 const NEXT: i32 = 4;
 const QUANTUM: i32 = 1;
 
@@ -60,8 +60,8 @@ impl Index {
         if pc != low as i32 as u64 || !low.is_multiple_of(4) {
             return None;
         }
-        let parts = if low >> 29 == KSEG0 >> 29 {
-            self.by_page.get((low - KSEG0) as usize / PAGE)
+        let parts = if matches!(low >> 29, 4 | 5) {
+            self.by_page.get((low & PHYSICAL) as usize / PAGE)
         } else {
             self.mapped.get(&(low / PAGE as u32))
         };
@@ -110,7 +110,7 @@ impl Index {
             // SAFETY: Only whole parts in installed RAM enter the index.
             // All their page numbers fit the private map. Do not lift a
             // deferred read or publish on a speculative fetch.
-            if !unsafe { mapped(c, span.start / PAGE, span.end.div_ceil(PAGE)) } {
+            if !unsafe { direct_pages(c, span.start / PAGE, span.end.div_ceil(PAGE)) } {
                 return false;
             }
             // SAFETY: These bytes are in RAM. No call to C or callback
@@ -151,9 +151,12 @@ impl Index {
 
 // SAFETY: first..end are installed physical page numbers. c owns the same
 // map and callbacks as the C interpreter. A read grant alone is insufficient.
-unsafe fn mapped(c: &mut Ctx, first: usize, end: usize) -> bool {
+unsafe fn direct_pages(c: &mut Ctx, first: usize, end: usize) -> bool {
+    // Physical aliases share code-store flags, but each grant belongs
+    // to the virtual segment through which the CPU is fetching.
+    let segment = c.pc as u32 & !PHYSICAL;
     for page in first..end {
-        let va = KSEG0 + (page * PAGE) as u32;
+        let va = segment + (page * PAGE) as u32;
         // SAFETY: As for this function.
         let entry = unsafe { translation(c, va) };
         if entry & (0xffff_f000 | NO_READ) != (page * PAGE) as u32 {
