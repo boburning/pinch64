@@ -102,8 +102,9 @@ internal class CartridgeExtent(
  * Late or duplicate Android callbacks must not replace a more recent choice.
  */
 internal class DocumentChoice(
-    // A confirmed Forget can complete on the IO thread after replacement.
-    private val played: AtomicReference<GameFile?> = AtomicReference(),
+    // Successive activities share the offer from one clean End. A confirmed
+    // Forget can still revoke that offer on the IO thread after replacement.
+    private var played: AtomicReference<GameFile?> = AtomicReference(),
 ) {
     private enum class Phase { Queued, Picker, Reading }
 
@@ -177,13 +178,16 @@ internal class DocumentChoice(
     @Synchronized
     fun gameClosed(eligible: Boolean) {
         if (closed || pending != 0) return
-        played.set(if (eligible) candidate else null)
+        // Even the same URI and contents can be selected and played again.
+        // Give this End its own offer, out of reach of earlier activities.
+        played = AtomicReference(if (eligible) candidate else null)
         candidate = null
     }
 
     @Synchronized
     fun lastPlayed(): GameFile? = if (closed) null else played.get()
 
+    @Synchronized
     fun forget(file: GameFile) {
         played.updateAndGet { if (it == file) null else it }
     }
