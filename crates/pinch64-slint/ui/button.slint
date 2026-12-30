@@ -8,6 +8,10 @@ import { Theme } from "theme.slint";
 export global Activation {
     in-out property <int> generation;
     in-out property <bool> window-active: true;
+    // The window's text size, for buttons to follow. A button must not use
+    // "rem" for this: Slint looks up the window for it, and stops the program
+    // when a click has already taken the button out of its list.
+    in-out property <length> text-size;
 }
 
 export struct ActionViewport {
@@ -433,7 +437,7 @@ export component WrappedButton inherits Button {
     height: root.wrapped-height;
     horizontal-stretch: 1;
     // Larger text moves every row of a list.
-    private property <length> text-size: 1rem;
+    private property <length> text-size: Activation.text-size;
     changed text-size => {
         if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
     }
