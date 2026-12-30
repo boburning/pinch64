@@ -1744,15 +1744,18 @@ codex exec resume --json UUID - <FOLLOW_UP >>LOG
 - **Brief it fully.** Codex does not inherit the caller's memory. Name the
   issue, base commit, limits and where the task ends, and tell it to read
   `AGENTS.md`. A Cloud checkout can be behind `main`. Leave the model at its
-  default. Leave out private inputs and secrets, and keep the brief and log
-  outside the checkout.
+  default. Leave out private inputs and secrets, and keep the brief, log and
+  result outside the checkout.
 - **Let it finish.** A Cloud task can run from the claim to the merge. Tell it
-  to start its own fresh subagent for the [independent review](#independent-review)
-  at the effort the risk calls for, then repair, wait for CI and
-  [merge](#ci-and-merge-contract). If it can't get a qualifying review it
-  leaves the merge pending and reports.
+  to give the [independent review](#independent-review) to its own subagent,
+  started without its history (`fork_turns` set to `none`) and with the effort
+  the risk calls for set explicitly. That reviewer needs the exact commit, base
+  and acceptance criteria. The task then repairs, has material changes
+  reassessed, waits for CI and [merges](#ci-and-merge-contract). Without a
+  qualifying review it leaves the merge pending and reports.
 - **Say what it may ask for.** An automatic reviewer decides requests for
-  access beyond the sandbox, and a refusal stands. Cloud threads start
+  access beyond the sandbox, and a refusal stands and
+  is reported. Cloud threads start
   read-only, so allow requests for the checkout, its build folders and its
   own issue, branch and pull request. Told not to ask, Codex can't edit or
   build there.
@@ -1762,7 +1765,7 @@ codex exec resume --json UUID - <FOLLOW_UP >>LOG
   running. An interrupt (Ctrl-C or `SIGINT`) stops it.
 - **Select the environment by ID.** `--env` refuses a name. Take the ID from
   the private project notes and keep it out of the repository. Without `--env`
-  Cloud uses the repository in `origin`, which may lack the toolchain.
+  Cloud picks a default environment for `origin`, which may lack the toolchain.
   `--cloud` refuses local permission and worktree flags, and a resumed thread
   keeps its environment.
 - **Signing in** takes a person: `codex login --device-auth`. The sign-in stays
