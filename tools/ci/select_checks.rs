@@ -84,9 +84,6 @@ fn dependency_input(path: &[u8]) -> bool {
         Some(b"Cargo.lock" | b"Cargo.toml")
     ) || path.starts_with(b".cargo/")
         || path.starts_with(b".github/actions/cargo-deny/")
-        || path.starts_with(b"crates/pinch64-ci/")
-        || path.starts_with(b"crates/pinch64-xtask/")
-        || path.starts_with(b"crates/pinch64-repo/")
         || path.starts_with(b"crates/pinch64-package/src/advisories/")
         || path.starts_with(b"crates/pinch64-package/src/inputs/")
         || matches!(
@@ -94,6 +91,11 @@ fn dependency_input(path: &[u8]) -> bool {
             b"deny.toml"
                 | b".github/workflows/advisories.yml"
                 | b"tools/ci/select_checks.rs"
+                | b"crates/pinch64-ci/src/github.rs"
+                | b"crates/pinch64-ci/src/lib.rs"
+                | b"crates/pinch64-xtask/src/main.rs"
+                | b"crates/pinch64-repo/src/main.rs"
+                | b"crates/pinch64-repo/src/setup.rs"
                 | b"tools/ci/aux-tools.toml"
                 | b"crates/pinch64-package/src/main.rs"
                 | b"crates/pinch64-package/src/lib.rs"
@@ -149,8 +151,19 @@ fn verified_parent(head: &str, parent: &str) -> Option<bool> {
     }
     // Only trusted main, and only a single eligible prose commit, reaches
     // the same exact run + Required job check used by preview qualification.
-    let result = Command::new("cargo")
-        .args(["xtask", "ci", "required-state", parent])
+    // A cold rustup, Cargo cache, compiler or network stall must not use
+    // the entire five-minute scope job. GNU timeout kills the process
+    // group, leaving room to emit the conservative selection on Ubuntu.
+    let result = Command::new("timeout")
+        .args([
+            "--kill-after=5s",
+            "120s",
+            "cargo",
+            "xtask",
+            "ci",
+            "required-state",
+            parent,
+        ])
         .output()
         .ok()?;
     Some(result.status.success() && result.stdout == b"success\n")

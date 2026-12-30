@@ -9,6 +9,10 @@ on:
       - ".github/workflows/windows-session.yml"
       - ".github/workflows/windows-service.yml"
       - "crates/pinch64-ci/src/verify/mod.rs"
+      - "crates/pinch64-ci/src/main.rs"
+      - "crates/pinch64-ci/src/lib.rs"
+      - "crates/pinch64-ci/src/libtest.rs"
+      - "crates/pinch64-xtask/src/main.rs"
       - "crates/pinch64-ci/src/verify/windows.rs"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"

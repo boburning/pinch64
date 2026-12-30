@@ -1374,8 +1374,9 @@ selector checks the event with `jq`. Only an eligible push on trusted `main`
 can invoke `cargo xtask ci required-state <parent>` with read-only Actions
 access. This [shared check](../crates/pinch64-ci/src/lib.rs) requires a
 successful `main` push and matching `Required` job for that
-exact parent. A missing, ambiguous, unfinished, canceled or failed result
-runs the full suite. Consecutive qualifying edits can carry forward verified
+exact parent. The runner limits this lookup, including Cargo startup, to
+120 seconds within the existing five-minute job. Timeout, missing tools or
+missing, ambiguous, unfinished, canceled or failed evidence run the full suite. Consecutive qualifying edits can carry forward verified
 native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 

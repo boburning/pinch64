@@ -71,6 +71,9 @@ fn allow_only_regular_prose_or_one_edited_inventory() {
 #[test]
 fn unrelated_or_mixed_changes_stay_full_without_a_date_dependent_lookup() {
     for path in [
+        "crates/pinch64-ci/src/metrics/contract.rs",
+        "crates/pinch64-ci/tests/selection.rs",
+        "crates/pinch64-repo/src/skills/mod.rs",
         "crates/core.rs",
         "crates/pinch64-rdp/build.rs",
         "tools/bench/README.md",
@@ -161,9 +164,11 @@ fn every_monitor_input_is_guarded_in_required_and_vice_versa() {
         }
     }
     for required in [
-        "crates/pinch64-ci/**",
-        "crates/pinch64-xtask/**",
-        "crates/pinch64-repo/**",
+        "crates/pinch64-ci/src/github.rs",
+        "crates/pinch64-ci/src/lib.rs",
+        "crates/pinch64-xtask/src/main.rs",
+        "crates/pinch64-repo/src/main.rs",
+        "crates/pinch64-repo/src/setup.rs",
         "tools/ci/aux-tools.toml",
         "crates/pinch64-package/src/main.rs",
         "crates/pinch64-package/src/lib.rs",
@@ -503,6 +508,18 @@ mod runner {
         ] {
             assert_eq!(attempt(&event, &[("GITHUB_EVENT_NAME", kind)], false), ALL);
         }
+        // A provisioning or compilation timeout must not consume the job.
+        repo.tool(
+            "timeout",
+            r#"
+test "$1" = "--kill-after=5s" || exit 2
+test "$2" = "120s" || exit 2
+test "$3" = cargo || exit 2
+echo success
+exit 124
+"#,
+        );
+        assert_eq!(attempt(&event, &[], false), NATIVE);
         repo.write("crates/core.rs", "untested");
         repo.commit();
         repo.write("README.md", "new prose");
