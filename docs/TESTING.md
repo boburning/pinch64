@@ -4245,7 +4245,7 @@ real connections.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
-players in real time over loopback, without a renderer. Both must record the
+players in real time over loopback, all but one without a renderer. Both must record the
 same controllers for every request, also from a second gamepad on one of
 them, and the same machine after every sixteenth, and a separate machine given those controllers must match. One
 test changes the buttons that a single machine sees, and both players must
