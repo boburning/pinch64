@@ -374,7 +374,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn refuse_aliases_and_a_replaced_mount_lock() {
+    fn refuse_symbolic_links_and_a_replaced_mount_lock() {
         let dir = tempfile::tempdir().unwrap();
         let open = || GameCard::open(dir.path(), [2; 32]);
         let (mut card, mut bytes) = open().unwrap();
@@ -390,7 +390,7 @@ mod tests {
         fs::rename(held, &lock).unwrap();
         assert!(!card.commit(&bytes, true).unwrap());
         drop(card);
-        fs::hard_link(&path, path.with_extension("sav")).unwrap();
+        std::os::unix::fs::symlink(&path, path.with_extension("sav")).unwrap();
         assert!(open().is_err());
         fs::remove_file(path.with_extension("sav")).unwrap();
         let owner = path.with_extension("owner");
@@ -399,6 +399,26 @@ mod tests {
         std::os::unix::fs::symlink(other, owner).unwrap();
         assert!(open().is_err());
         assert_eq!(fs::read(path).unwrap(), bytes.as_slice());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        target_os = "android",
+        ignore = "requires a directory that permits hard links"
+    )]
+    fn refuse_a_hard_link_between_the_card_and_cartridge_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || GameCard::open(dir.path(), [3; 32]);
+        let (card, bytes) = open().unwrap();
+        let path = card.file.path.clone();
+        drop(card);
+        let save = path.with_extension("sav");
+        fs::hard_link(&path, &save).unwrap();
+        assert!(open().is_err());
+        assert_eq!(fs::read(&save).unwrap(), bytes.as_slice());
+        fs::remove_file(save).unwrap();
+        assert_eq!(open().unwrap().1, bytes);
     }
 
     #[test]

@@ -466,6 +466,14 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
     - rejected states;
     - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
+  - `cargo test --locked -p pinch64-android --features game --lib` also
+    checks the cartridge adapter. Use a working Vulkan driver. On Linux
+    the suite requires a temporary directory that allows hard links.
+    Android can deny hard links even between two private test files.
+    On that target only, the hard-link alias case is opt-in. Run it with
+    `--ignored refuse_a_hard_link_between_the_card_and_cartridge_save`
+    on a supporting filesystem. Report missing coverage. The symbolic
+    link, replaced lock and save publication checks run independently.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;
