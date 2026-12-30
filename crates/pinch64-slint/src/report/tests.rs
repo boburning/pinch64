@@ -291,6 +291,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         let session = &capture(&view)["session"];
         assert_eq!(session["timing_contract"], contract);
         assert_eq!(session["timing_reason"], reason);
+        assert_eq!(session["room"], false);
         let timing = &session["timing"];
         assert_eq!(timing["running"]["name"], contract);
         assert_eq!(timing.get("last_restore"), Some(&Value::Null));

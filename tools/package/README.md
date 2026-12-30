@@ -94,8 +94,8 @@ On Ubuntu 24.04 with the standard `ubuntu.sources` file, install
 bash .github/actions/native-setup/ubuntu.sh player
 ```
 
-The production player runs games on the fast engine and rooms on the exact
-one, both with native RSP. In `MANIFEST.json`, `"cpu": "reference"` says that
+The production player runs games on the fast engine, in rooms too, with
+native RSP. In `MANIFEST.json`, `"cpu": "reference"` says that
 the CPU is interpreted. Its Slint
 interface uses Winit with FemtoVG and WGPU by default. Software UI startup
 is available separately. The guest still uses the Vulkan renderer.
@@ -142,8 +142,8 @@ cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source 
   on the benchmark images that [`pinch64-fixtures`](../../crates/pinch64-fixtures)
   generates, 45 fields each, and on the [training
   scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
-  for 300 fields, each once on the fast engine and once on the exact one,
-  which rooms use. The scene has to report the engine. It draws, lights and mixes as a 3D game does; the
+  for 300 fields, each once on the fast engine and once on the exact one.
+  The scene has to report the engine. It draws, lights and mixes as a 3D game does; the
   other images draw nothing. Training on them alone made installed
   Windows players
   [3 to 4% faster](https://github.com/boburning/pinch64/issues/1264#issuecomment-7909717597)

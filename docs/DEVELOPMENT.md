@@ -1519,9 +1519,9 @@ one pass for its own test. The chosen-port case excludes those children
 while releasing and rebinding its socket. For diagnosis run
 `cargo test --locked -p pinch64-player --lib player::room_tests` with the
 variable set, then unset it for the ordinary in-process path.
-The progress tests then run again with `PINCH64_ENGINE=accurate`, the
-engine that the player doesn't choose on x86-64, and two room tests with
-`fast`, which rooms use only when a developer forces it.
+The progress tests and two room tests then run again with
+`PINCH64_ENGINE=accurate`, the engine that the player doesn't choose on
+x86-64.
 
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling

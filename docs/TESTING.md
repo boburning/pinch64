@@ -3819,9 +3819,8 @@ check that the log names a passing test for each library path and name prefix
 in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
-Build headless as below and walk the ROM. That covers the exact engine, which
-rooms and libretro use.
-The fast engine, which games in the packaged player use, has
+Build headless as below and walk the ROM. That covers the exact engine.
+The fast engine, which the packaged player and libretro use by default on x86-64, has
 [its own tests](../crates/pinch64-core/src/reference/fast/tests.rs), and a
 [wide check of games](DECISIONS.md#condition-for-switching-it-on) comes before
 the beta.

@@ -249,6 +249,10 @@ fn timing_requires_one_version_and_a_consistent_restore_history() -> Result<()> 
     assert_eq!(pair(&v, &v)?["timing"], v["session"]["timing"]);
     assert!(pair(&older, &p).is_err() && pair(&p, &older).is_err() && pair(&v, &p).is_err());
     assert_eq!(pair(&older, &older)?["timing"], Value::Null);
+    let mut room = v.clone();
+    room["session"]["room"] = json!(true);
+    assert!(pair(&room, &room).is_ok());
+    assert!(pair(&room, &v).is_err() && pair(&v, &room).is_err());
     let mut values = markers(187_500_000).map(|v| profiled(v, 1));
     let exact = json!({"name":"exact","version":1,"costs":{}});
     let restored = json!({"profile":exact,"matches_request":false});

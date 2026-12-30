@@ -346,6 +346,8 @@ fn worker(session: &mut Value, view: &Observation) {
         Some(false) => "reference",
         None => "unavailable",
     });
+    // Its pace includes waiting for the other players.
+    session["room"] = json!(view.room.is_some());
     if let Some(digest) = view.input_digest {
         session["input_sha256"] = json!(hex(&digest));
     }

@@ -556,8 +556,8 @@ chooser. The report stays local. Review it before sharing.
   runs the game. `timing_reason` says why: `default` is the player's own
   choice and `developer` a forced one (see below), both in a room too, and
   `not_switched` a game that has yet to reach the chosen engine, at its start
-  or after loading a
-  state from the other one.
+  or after loading a state from the other one. `room` says whether the game
+  was opened with other players, whose computers can also hold it up.
   Both engines interpret the CPU, so `cpu_engine` is always `reference`.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.

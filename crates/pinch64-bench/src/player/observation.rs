@@ -60,6 +60,7 @@ fn timing(session: &Value) -> Result<Value> {
     let reason = text(session, "timing_reason")?;
     ensure!(
         session["timing_contract"] == running
+            // Older players gave `room` as the reason of every room.
             && matches!(reason, "room" | "developer" | "default" | "not_switched")
             && (reason == "not_switched") == (requested != running)
             && (reason != "room" || (running == "exact" && restored.is_null())),
@@ -117,6 +118,7 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
         .cloned()
         .unwrap_or(json!("exact"));
     identity["timing"] = timing(session)?;
+    identity["room"] = json!(session["room"] == true || session["timing_reason"] == "room");
     identity["rsp_engine"] = session["rsp_engine"].clone();
     identity["render_scale"] = quality["scale"].clone();
     Ok(())
