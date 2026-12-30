@@ -5,7 +5,8 @@
 What was wrong, what changes and what must still work? Link the owning
 issue or package (`Refs #…` while acceptance remains open). Include material
 tradeoffs, dependency decisions and limits where relevant. For a repair of a
-defect that a known earlier PR introduced, add a line `Caused-by: #NUMBER`.
+defect that a known earlier PR introduced, add `Caused-by: #NUMBER` on a line
+of its own after a blank line.
 
 ## Verification
 

@@ -935,8 +935,8 @@ separate specification.
 - **Repair.** Contrast the observed defect with the independently expected
   result. Name adjacent behavior that must survive and exercise it too.
   If you know which earlier PR introduced the defect, name it in the PR body
-  on a line of its own, `Caused-by: #1234`. Do not search for a cause only
-  to fill the line.
+  as `Caused-by: #NUMBER`, on a line of its own after a blank line, with one
+  line for each cause. Do not search for a cause only to fill the line.
 - **Shared interface.** Settle the [observable obligations](ARCHITECTURE.md#shared-interfaces)
   before either side relies on a new assumption. Independent work can proceed
   against the same agreed version.
@@ -1119,7 +1119,7 @@ Before merging, review the current title and body as the permanent history:
 retain the problem, reason for the approach, issue references, compatibility
 consequences and useful verification links. Remove obsolete template prompts
 and temporary progress chatter. Preserve attribution and any reviewed
-`Release-note: ` lines. A deliberately edited squash body must preserve those
+`Release-note: ` and `Caused-by: ` lines. A deliberately edited squash body must preserve those
 facts too. Useful branch commit messages help review, but do not rewrite or
 lint every intermediate commit solely for text that squash discards.
 
@@ -2180,9 +2180,10 @@ substantial need.
 
 A repair [names the PR that introduced its defect](#specify-the-change)
 where that is known, and the squash message keeps the line.
-`git log --grep='^Caused-by: #'` lists them. Read them when choosing a
-review depth or the scope of a check: they show which kinds of change let
-a defect through. The line records a cause and judges no agent.
+`git log --grep='^Caused-by: #'` lists those commits. They are there for
+whoever next reassesses review depth or the scope of a check, and show which
+kinds of change let a defect through. The line records a cause and judges
+no agent.
 
 Remove or narrow a rule when its failure no longer occurs or a check now
 catches it. A limit that only an agent set, and that no decision, approval or
