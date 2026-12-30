@@ -1126,7 +1126,9 @@ impl Machine {
         }
         self.disk_drive.clone_from(&snapshot.disk_drive);
         self.pif_rom.clone_from(&snapshot.pif_rom);
+        let wider_view = self.wider_view();
         self.rsp.clone_from(&snapshot.rsp);
+        self.set_wider_view(wider_view);
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);

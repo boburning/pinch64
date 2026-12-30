@@ -548,6 +548,14 @@ impl Rsp {
         }
     }
 
+    pub(crate) fn set_wider_view(&mut self, wider: bool) {
+        self.dma.wider_view = wider;
+    }
+
+    pub(crate) fn wider_view(&self) -> bool {
+        self.dma.wider_view
+    }
+
     /// Complete every DMA transfer now.
     pub(crate) fn finish_dma(
         &mut self,

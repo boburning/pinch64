@@ -2220,6 +2220,11 @@ written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 timing ran without a renderer. Memory that the guest draws into, and the state
 digest with it, can differ from a `--render` run, and so can a guest that reads
 its pixels back.
+`--wider-view` adds `wider_view`, always `true`. It is a trial for
+[#499](https://github.com/boburning/pinch64/issues/499), not offered to players:
+the matrix of each recognized 3D camera is narrowed to 3/4 across as the RSP
+loads it, for a picture shown 4/3 as wide. The guest draws other things at other
+times than without it. States don't record it, and movies exclude it.
 The optional `engine` member is `fast` if the
 [fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end.
 Consumers ignore

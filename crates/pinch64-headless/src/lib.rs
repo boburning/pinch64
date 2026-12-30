@@ -563,6 +563,14 @@ enum CartridgeAction {
         /// needs the same choice. Code records are of the exact engine.
         #[arg(long, conflicts_with_all = ["code_record", "retire_record"])]
         fast: bool,
+        /// Show more of 3D scenes from side to side: narrow the matrix of each
+        /// recognized camera to 3/4 across as the RSP loads it. Pictures keep
+        /// their size and are meant to be shown 4/3 as wide. Scores and flat
+        /// pictures only get wider. JSON reports `"wider_view": true`. The
+        /// guest draws other things at other times than without it. States
+        /// have no record of it, and movies exclude it. A trial for #499.
+        #[arg(long, conflicts_with_all = ["movie", "movie_out"])]
+        wider_view: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -999,6 +1007,7 @@ pub fn main() -> ExitCode {
                     discard_draws,
                     no_vi_gamma_dither,
                     fast,
+                    wider_view,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
@@ -1052,6 +1061,7 @@ pub fn main() -> ExitCode {
                     discard_draws,
                     vi_gamma_dither: !no_vi_gamma_dither,
                     fast,
+                    wider_view,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,

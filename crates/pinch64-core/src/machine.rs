@@ -594,6 +594,26 @@ impl Machine {
         Ok(())
     }
 
+    /// Choose whether 3D scenes show 4/3 as much from side to side, for a host
+    /// that shows the picture 4/3 as wide. It is off at first. It changes the
+    /// matrices of recognized cameras as the RSP loads them, so scores and
+    /// flat pictures only look wider, and a game that prepares its matrices in
+    /// another way looks as before. It costs the guest time where more of a
+    /// scene is drawn, so runs with and without it differ.
+    ///
+    /// This is host policy, no part of a snapshot, and [`Self::restore`] keeps
+    /// the choice made here. A machine without an RSP ignores it.
+    pub fn set_wider_view(&mut self, wider: bool) {
+        if let Some(rsp) = &mut self.rsp {
+            rsp.set_wider_view(wider);
+        }
+    }
+
+    /// The choice made with [`Self::set_wider_view`].
+    pub fn wider_view(&self) -> bool {
+        self.rsp.as_ref().is_some_and(crate::rsp::Rsp::wider_view)
+    }
+
     /// RDRAM lacks unpublished RDP output, which would also undo a store.
     fn debug_assert_published(&self) {
         debug_assert!(
