@@ -373,6 +373,9 @@ export component AppWindow inherits Window {
     // At 0 Slint uses the desktop's own size.
     default-font-size: root.screen.text-size > 100 ? root.desktop-text() * root.screen.text-size / 100 : 0px;
     pure callback desktop-text() -> length;
+    private property <length> letters: 1rem;
+    init => { Activation.text-size = self.letters; }
+    changed letters => { Activation.text-size = self.letters; }
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
