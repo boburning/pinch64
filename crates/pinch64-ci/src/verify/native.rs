@@ -129,6 +129,7 @@ pub fn hybrid() -> Result<()> {
             "fallback::stop_and_output_collisions_leave_no_new_record",
             "fallback::store_replacement_and_idle_budget_are_distinct",
             "rebuild::observed_function_rebuilt_and_executed",
+            "rebuild::unpacked_function_rebuilt_from_the_memory_of_the_run",
             "trial::all_nine_on_production_ipl3",
             "trial::equal_reports_can_miss_both_coverage_checks",
         ],

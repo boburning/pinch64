@@ -434,6 +434,30 @@ fn memory_of_the_run_places_code_that_the_cartridge_lacks() {
 }
 
 #[test]
+fn memory_also_places_words_that_the_seed_already_had() {
+    let (memory, _, _) = unpacked();
+    let mut seed = record(0..1);
+    let words = seed["instructions"].as_array_mut().unwrap();
+    words.extend(function(5).map(|(pc, w)| json!([pc, w, 1])));
+    seed["retired"] = json!(words.len());
+    let (data, mut run) = capture(None, 0);
+    run["fallback"]["memory_sha256"] = json!(digest(&memory));
+    let file = Fallback {
+        memory: Some(memory),
+        ..evidence(&data, &run)
+    };
+    let options = BuildOptions {
+        derived_image: false,
+        sweep: Sweep::Off,
+    };
+    let (_, s) = rebuild(vec![parse(&seed)], &image(), options, [Ok(file)], None).unwrap();
+    assert_eq!(s["fallback"]["steps"][0]["selected_pairs"], 0);
+    let original = &s["fallback"]["original"][0];
+    assert_eq!(original["before"], json!({"exact":8,"masked":0}));
+    assert_eq!(original["after"], json!({"exact":16,"masked":0}));
+}
+
+#[test]
 fn memory_needs_the_receipt_of_its_own_run() {
     let (memory, data, run) = unpacked();
     let try_with = |run: &Value, memory: Option<&[u8]>| {
@@ -470,7 +494,8 @@ fn cli_checks_size_privacy_and_publishes_once_without_replacing_a_link() {
     fs::write(path("private-image"), image()).unwrap();
     fs::write(path("private-record"), record(0..1).to_string()).unwrap();
     fs::write(path("private-run"), run.to_string()).unwrap();
-    let invoke = |want: i32| {
+    fs::write(path("private-memory"), [0; 16]).unwrap();
+    let invoke_with = |more: &[&str], want: i32| {
         let output = Command::new(env!("CARGO_BIN_EXE_pinch64-program"))
             .current_dir(tmp.path())
             .args([
@@ -484,6 +509,7 @@ fn cli_checks_size_privacy_and_publishes_once_without_replacing_a_link() {
                 "private-image",
                 "private-record",
             ])
+            .args(more)
             .output()
             .unwrap();
         let err = String::from_utf8(output.stderr).unwrap();
@@ -494,6 +520,7 @@ fn cli_checks_size_privacy_and_publishes_once_without_replacing_a_link() {
         }
         err
     };
+    let invoke = |want| invoke_with(&[], want);
     fs::File::create(path("private-words"))
         .unwrap()
         .set_len(FALLBACK_LIMIT as u64 + 1)
@@ -507,6 +534,10 @@ fn cli_checks_size_privacy_and_publishes_once_without_replacing_a_link() {
         assert!(path("private-map").is_symlink() && !path("missing").exists());
         fs::remove_file(path("private-map")).unwrap();
     }
+    // This run's receipt names no memory.
+    let extra = invoke_with(&["--fallback-memory", "private-memory"], 2);
+    assert!(extra.contains("no fallback record"), "{extra}");
+    assert!(!path("private-map").exists());
     invoke(0);
     invoke(2);
     assert_eq!(digest(&fs::read(path("private-map")).unwrap()), SECOND_MAP);

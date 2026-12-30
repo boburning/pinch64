@@ -103,12 +103,12 @@ impl<'a> Capture<'a> {
                     .parent()
                     .is_none_or(|p| !p.as_os_str().is_empty() && !p.is_dir())
             {
-                return Err("expected a new fallback file in an existing directory".into());
+                return Err("expected new fallback files in an existing directory".into());
             }
         }
         outputs.extend(bus.map(|dir| ("bus", dir)));
         check_output_paths(&[], &outputs)
-            .map_err(|_| "expected separate bus and fallback outputs")?;
+            .map_err(|_| "expected separate bus, fallback and memory outputs")?;
         let map = map_digest(
             options
                 .fallback_map

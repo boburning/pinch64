@@ -125,6 +125,19 @@ fn unpacked_function_rebuilt_from_the_memory_of_the_run() {
     let cart = w.bytes(CART);
     assert!(!cart.windows(callee.len()).any(|bytes| bytes == callee));
 
+    live(&[
+        "--expansion-pak",
+        "--plan",
+        "before",
+        "--fallback-map",
+        "old",
+        "--fallback-record",
+        "more observations",
+        "--fallback-memory",
+        "more memory",
+    ]);
+    assert_eq!(w.bytes("more memory").len(), 8 << 20);
+
     w.put("trusted run", shallow.to_string());
     let result = tool(
         &[

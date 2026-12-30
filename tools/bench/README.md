@@ -2110,7 +2110,9 @@ the intended use.
 - The paths include unresolved membership, unknown fetches, unrepresentable
   addresses and dropped retirements. Any such loss marks the step
   `partial`. With no eligible pairs, a partial step fails and a complete
-  one reproduces the old map unchanged. Faults and idle time stay separate.
+  one reproduces the old map unchanged. With a memory file it builds again
+  on the longer image, which can place words that an original record already
+  had. Faults and idle time stay separate.
 - Each step's `observed` compares the same known fallback rows before and
   after that step. `original` compares each original record on the first
   and final maps. The optional `--holdout` scores a fixed whole record,
