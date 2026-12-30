@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [Python tools](#python-for-contributors), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Titles and messages](#pr-titles-and-commit-messages), [independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -88,6 +88,37 @@ replacement, including removal of obsolete paths, when compatibility permits.
 Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
 for dependency triage, research, and evidence, and the delivery rules below for
 review, CI, and guarded merge.
+
+### Python for contributors
+
+Use a supported Python **3.11 or newer** for broad test discovery. The
+package and map tools import `tomllib`, and CI tests use `contextlib.chdir`.
+Both are in the standard library from 3.11. Run from the checkout root with
+the chosen interpreter (`python` on Windows). For example, the full
+[package tests](../tools/package/README.md#what-the-libretro-command-does) run with
+`python3 -I -B -m unittest discover -s tools/package`.
+
+- The [libretro build](../tools/package/README.md#libretro-core),
+  [local hooks](../tools/hooks/README.md#setup),
+  [skill maintenance](SKILLS.md#authoring-and-maintenance),
+  [CI waiter](#wait-for-ci) and [cleanup verifier](#verify-worktree-cleanup)
+  each support Python 3.9+. Keep the interpreter and native tools required
+  by the specific command.
+- For [Linux player boot checks](../tools/package/README.md#verify-the-installed-player)
+  under X11, use an interpreter that can import Xlib in isolation. Ubuntu CI
+  uses `python3-xlib`. Check with `/usr/bin/python3 -I -B -c "from Xlib import display"`.
+- The [Android build check](../android/README.md#check-a-revision-on-linux)
+  uses Python 3.10+ on Linux. The optional [USB picture check](../android/README.md#optional-usb-smoke-check)
+  also needs Pillow with LittleCMS support.
+
+Before running `tools/bench` tests, check where Python creates temporary
+directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.
+Some synthetic replay tests exercise the same privacy checks as private
+inputs. A directory under any Git checkout, even an ignored directory in
+a linked worktree, can fail those checks. If needed, set `TMPDIR`, `TEMP`
+and `TMP` for the test process to the same fresh, private, absolute directory
+outside all checkouts. Verify the path again and remove only your own
+temporary directory after the tests finish.
 
 ## Portable local and cloud development
 
@@ -417,8 +448,9 @@ existing record without a write. A different body needs an explicit guarded edit
 multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
-`request-status` requests a Project move through the status-label route.
-On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+`request-status` requests a Project move through the
+[status-label route](#project-status-labels). For a pending attempt or an
+acknowledgement, `receipt` includes the parsed fields and `comment_id`.
 Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
@@ -607,8 +639,7 @@ issue on the Project. Adding `status:ready`, `status:in-progress`, `status:revie
 or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
 each new labeling event identifies a request. Labels on pull requests have no
-effect. The Project owns status. To make a new request whose label is already
-present, remove and re-add it. Backlog and Done have no labels.
+effect. The Project owns status. Backlog and Done have no labels.
 
 The remaining label records the last request. The workflow's single bot-owned
 receipt comment records an attempt as `pending` before mutation and `applied`
@@ -627,8 +658,23 @@ read-back.
 A label by itself proves only that a move was requested. If only
 `Publish Project snapshot` failed, refresh the snapshot without repeating the
 move. For an uncertain or failed mutation, first reread the issue, request and
-card. Retrying a pending attempt confirms a matching current result without
-replaying its Project mutation; a mismatch requires guarded repair.
+card. With a pending receipt, `request-status` returns `unconfirmed`
+and exits 1 before submitting a new request, even for a different phase.
+Inspect the original `event_id`, receipt and `run_url`. Leave the labels
+in place. The receipt identifies the attempt even if the issue closed
+or its current history cannot be verified.
+
+For an issue event with an unchanged source, a retry of the original
+workflow can confirm a matching card without repeating its Project
+mutation. A pending manual repair has no issue event ID. Do not replay
+its dispatch. Establish the current source, card and intended outcome
+before considering a new guarded repair. If the card is archived and
+the attempt cannot be confirmed, leave the pending receipt intact and
+report the conflict on the issue for reconciliation.
+
+Once resolved, use `request-status` for an intended fresh move. It removes
+and re-adds a retained label when necessary. A retained label without a
+receipt does not establish a pending attempt. Confirm current intent first.
 A repair must name its intended target and the freshly observed current
 Status; refuse the repair if that observation changed. Do not infer a repair
 target from an old standing label. Ignore the native REST `status` field, which
@@ -802,7 +848,8 @@ concurrent edits are kept.
 - **`release-blocker`.** An open issue that must be fixed before the next
   release. While any open issue carries it, [preview releases](#preview-releases)
   publish nothing. Add it to a regression that a new preview would ship, and
-  remove it once the fix is on `main` or the owner decides otherwise.
+  remove it once the fix is on `main` or the owner decides otherwise. The
+  Advisories workflow adds it to the alert issue it opens.
 
 Pull requests need no labels, except `dependencies` on manual dependency
 updates. Close duplicate, invalid or rejected issues with the native duplicate or
@@ -947,6 +994,25 @@ M0. Reuse the existing review and relevant behavioral checks; no separate limit
 registry, decision template, mandatory report or test matrix is required. Routine
 internal refactoring and tuning remain delegated within accepted contracts;
 changing a product promise still follows the owner-decision rule above.
+
+### Who decides
+
+This table summarizes authority that the guides and [decisions](DECISIONS.md)
+already give. It grants nothing and settles no conflict between them. Where
+an action fits two rows of the table, the stricter row applies. A boundary,
+stop rule or condition in a decision or an owning issue takes precedence,
+including a rule that only the owner can loosen.
+
+| The action | Who decides | Record |
+| --- | --- | --- |
+| Changes only how an outcome is reached: the approach, a design inside a subsystem, refactoring, tuning, a small dependency, the order of work, an implementation method that an issue suggests | The working agent | The issue or PR, where it helps the next reader |
+| In research whose outcome is uncertain, inside a scope and budget that an approval set: explores, changes an exploratory method, or prospectively revises a checkpoint it set for itself ([research rules](WORK_SELECTION.md#research-and-effectiveness)) | The working agent | The question, method and result on the owning issue, with the earlier result kept and negative results included |
+| Changes `main` inside accepted contracts. A research runtime or experimental execution path lands in `main` only where a decision allows it, as [D33](DECISIONS.md#december-26-committed-direction) does | The implementation owner, with the [independent review](#independent-review) its risk calls for and `Required` | The PR |
+| Changes a contract, a check or a policy | The implementation owner, with high-effort independent review | The PR and the owning guide |
+| Changes a product promise; a decision, boundary, stop rule or budget that the owner set or approved; the production compiler, renderer or runtime; release support; priorities; spending; publication of private inputs or results; contact with another project; or, in research, a step that cannot be undone | The owner, once the investigation is reviewable | The decision record |
+
+Ask the owner one question with the evidence, the alternatives and a
+recommendation, and go on with work that does not depend on the answer.
 
 ## Instruction trust and policy changes
 
@@ -1115,6 +1181,11 @@ risk and escalate to the required depth before the affected change can pass revi
   conflicting evidence, architectural consequences, or remaining uncertainty
   warrant it.
 
+A deeper tier than the consequences call for is not a safe default: it spends
+review that consequential changes need. A lockfile-only update of a build-time
+dependency is normally moderate. So is a record of a result that restates no
+decision and no gate reading.
+
 For roadmap PRs, apply the same thresholds. Mechanical link repairs can be
 low risk. A bounded plan clarification with no contract change normally needs
 independent medium review. Changes to binding acceptance, architecture, CI
@@ -1144,7 +1215,9 @@ and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
 Compare each claimed outcome and preservation requirement with the accepted
 contract, actual diff and evidence. Challenge any change of intent or lost
-scenario. Separate defects in the proposed delivery from wider acceptance
+scenario. A departure from an implementation method that an issue suggests
+is not a finding by itself; assess it against the outcome, what must hold and
+the evidence. Separate defects in the proposed delivery from wider acceptance
 still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
@@ -1183,9 +1256,8 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
-commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
-advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the core and libretro
+commands, inputs and check selection. It runs for PRs, `main` pushes and
+manual dispatch, as parallel jobs on standard hosted runners: check selection, repository checks, lint (with the core and libretro
 checks to balance the jobs), tests, rendered checks, Arm64 native checks and
 Windows Slint checks.
 The Linux x86-64 native jobs run the shared [native
@@ -1232,11 +1304,23 @@ native coverage. Each commit still needs its own repository checks and
 `Required` result. Record reused coverage accurately in the PR handoff.
 
 Whitespace, Python tool checks (including offline hook tests), workflow lint,
-Rust formatting and dependency/advisory policy always run. Unknown inputs,
+Rust formatting and the dependency ban, license and source policy always run. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
 diff select the full path. A new build or fixture consumer of an allowlisted
-file must remove that input from the allowlist. Scheduled and manual runs
-always run in full. Independent review, release and feature gates still apply.
+file must remove that input from the allowlist. Manual runs
+always run in full, including the advisory lookup below. Independent review, release and feature gates still apply.
+
+**Advisories.** `Required` depends on the tested merge, not on the day a
+RustSec notice is published. The selector adds the advisory lookup when a PR's
+tested merge diff changes a `Cargo.toml`, a `Cargo.lock`, `deny.toml`, Cargo
+configuration or the lookup's own tools, or when it cannot decide. A finding
+or an unfinished lookup then fails `Required`. Other PRs and all `main` pushes
+omit it, while manual CI runs include it. The [Advisories workflow](../.github/workflows/advisories.yml) owns
+the unchanged lock. It runs daily, on manual dispatch and when `main` changes
+one of those inputs, and records a finding in
+[one alert issue](DEPENDENCIES.md#policy-check). Its failure is not a failed
+integration: unrelated work can merge while `main` has a known advisory.
+[Preview releases](#preview-releases) cannot publish until it is resolved.
 
 The lint job also runs the interpreter-only core and headless native RSP cases. Keep those Cargo
 invocations separate and require passing tests from each target. Check
@@ -2018,7 +2102,7 @@ requires the requested title before accepting its result.
   blocker. A green skip alone supplies no package.
 - For `failed` inspect the exact attempt. For cancellation check the
   replacement and current packages first. After a diagnosed infrastructure
-  failure, use a fresh state file for a new plan. A deterministic package
+  failure, such as an advisory lookup that could not finish, use a fresh state file for a new plan. A deterministic package
   failure needs a fix and a new minimum including its merge. Rerunning an
   old job cannot incorporate that fix. Preserve old evidence.
 
@@ -2045,6 +2129,9 @@ exact commit:
   tagged commit whose run was canceled may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, a plan to build
   fails before packaging. Publication checks again immediately before upload.
+- The [advisory lookup](DEPENDENCIES.md#policy-check) passes on the commit, both
+  when planning and again just before publication. A finding or an unfinished
+  lookup refuses the release even if the alert issue is closed or unlabeled.
 - Both cores and both players rebuild byte-identically offline from their
   corresponding source on the same host. The player jobs run
   `player.py --source --verify --tests --pgo` and the core jobs
@@ -2107,6 +2194,11 @@ merge, rework, integration failures, and accepted milestone progress where the
 records support those conclusions. Separate administrative work from engineering
 and time waiting for review or CI. Add instrumentation only for a concrete,
 substantial need.
+
+Remove or narrow a rule when its failure no longer occurs or a check now
+catches it. A limit that only an agent set, and that no decision, approval or
+declaration on an owning issue adopted, stays in that task's record. Later
+work does not inherit it.
 
 When comparing AI usage, use attributable native counts for similar work.
 Count each attempt, repair, delegated task and independent review once, including

@@ -129,20 +129,20 @@ class Selection(unittest.TestCase):
         self.write(selector, Path(select_checks.__file__).read_text())
         self.write("site/index.html", "template")
         self.commit()
-        self.assertEqual(scope(), ["native=true"])  # no base selector
+        self.assertEqual(scope(), ["native=true", "advisories=true"])  # no base selector
         self.write("README.md", "prose")
         self.commit()
-        self.assertEqual(scope(), ["native=false"])
-        self.assertEqual(scope(GITHUB_BASE_REF="other"), ["native=true"])
+        self.assertEqual(scope(), ["native=false", "advisories=false"])
+        self.assertEqual(scope(GITHUB_BASE_REF="other"), ["native=true", "advisories=true"])
         for key in ("GITHUB_SHA", "PR_BASE", "PR_HEAD"):
             with self.subTest(key=key):
-                self.assertEqual(scope(**{key: "a" * 40}), ["native=true"])
+                self.assertEqual(scope(**{key: "a" * 40}), ["native=true", "advisories=true"])
         self.write("site/index.html", "edited template")
         self.commit()
-        self.assertEqual(scope(), ["native=true"])
+        self.assertEqual(scope(), ["native=true", "advisories=false"])
         self.write(selector, 'raise AssertionError("candidate ran its own selector")')
         self.commit()
-        self.assertEqual(scope(), ["native=true"])
+        self.assertEqual(scope(), ["native=true", "advisories=false"])
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"),
                          "requires bash and jq")
@@ -228,6 +228,68 @@ class Selection(unittest.TestCase):
                 self.write("docs/TESTING.md", name + "\n")
                 self.commit()
                 self.assertTrue(self.native())
+
+    def advisories(self, event="pull_request"):
+        with contextlib.chdir(self.root):
+            return select_checks.needs_advisories(event)
+
+    def test_a_pr_that_changes_a_dependency_input_runs_the_lookup(self):
+        for name in ("Cargo.lock", "Cargo.toml", "deny.toml", "crates/new/Cargo.toml",
+                     "research/pinch64-hybrid/Cargo.lock", ".cargo/config.toml",
+                     ".github/actions/cargo-deny/action.yml", "tools/ci/advisories.py",
+                     "tools/ci/local_patches.py"):
+            for state in ("added\n", "edited\n", None):
+                with self.subTest(path=name, state=state):
+                    if state:
+                        self.write(name, state)
+                    else:
+                        (self.root / name).unlink()
+                    self.write("docs/TESTING.md", f"{name} {state}\n")
+                    self.commit()
+                    self.assertTrue(self.advisories())
+                    # The merge itself must not fail on the date of a notice.
+                    self.assertFalse(self.advisories("push"))
+        self.write("Cargo.lock", "locked\n")
+        self.commit()
+        self.git("mv", "Cargo.lock", "old.txt")
+        self.commit()
+        self.assertTrue(self.advisories())
+
+    def test_unrelated_prs_and_main_pushes_do_not_run_the_lookup(self):
+        for name in ("crates/core.rs", "README.md", ".github/workflows/ci.yml",
+                     "docs/Cargo.lock.md", "crates/deny.toml.rs", "tools/deny.toml"):
+            with self.subTest(path=name):
+                self.write(name, "changed\n")
+                self.commit()
+                self.assertFalse(self.advisories())
+        for name in ("crates/core.rs", "Cargo.lock"):
+            self.write(name, "pushed\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", "squash")
+            self.assertFalse(self.advisories("push"))
+
+    def test_an_undecided_pr_and_manual_runs_run_the_lookup(self):
+        for event in ("schedule", "workflow_dispatch", "", "unknown"):
+            self.assertTrue(self.advisories(event))
+        self.write("README.md", "head only\n")
+        self.git("commit", "-qam", "not a merge")
+        self.assertTrue(self.advisories())
+        self.assertFalse(self.advisories("push"))
+        for diff in (b"", b"README.md\0", b":100644 100644 bad-id def5678 M\0README.md\0"):
+            self.assertTrue(select_checks.dependency_inputs(diff))
+        with patch.object(select_checks.subprocess, "run", side_effect=OSError), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(self.advisories())
+
+    def test_ci_runs_the_lookup_unless_the_selection_excludes_it(self):
+        checks = WORKFLOW.split("\n  checks:\n")[1].split("\n  lint:\n")[0]
+        self.assertIn("\n    needs: scope\n", checks)
+        policy, lookup = checks.split("      - name: Look up RustSec advisories for changed dependency inputs\n")
+        self.assertIn("        if: needs.scope.outputs.advisories != 'false'\n", lookup)
+        self.assertIn("tools/ci/advisories.py check", lookup)
+        self.assertEqual(re.findall(r"cargo-deny .*check(.*)|--workspace check(.*)", policy),
+                         [(" bans licenses sources", ""), ("", " bans licenses sources")])
+        self.assertNotIn("continue-on-error", WORKFLOW)
 
     def test_deletions_and_renames_require_native_checks(self):
         self.git("mv", "crates/core.rs", "docs/renamed.md")
@@ -372,7 +434,7 @@ class Selection(unittest.TestCase):
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output),
         }), contextlib.redirect_stdout(io.StringIO()) as printed:
             select_checks.main()
-        self.assertEqual(output.read_text(), "native=false\n")
+        self.assertEqual(output.read_text(), "native=false\nadvisories=false\n")
         self.assertEqual(printed.getvalue(), output.read_text())
 
 

@@ -1859,6 +1859,9 @@ mod rollback;
 #[path = "cartridge_run/state.rs"]
 mod state;
 
+#[path = "cartridge_run/script_timing.rs"]
+mod script_timing;
+
 #[path = "cartridge_run/route.rs"]
 mod route;
 

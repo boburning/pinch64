@@ -18,6 +18,7 @@ without running a survey or changing the inventory.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -31,6 +32,8 @@ import tempfile
 import zlib
 
 
+route_audio = runpy.run_path(str(Path(__file__).with_name("route_audio.py")))
+routes = route_audio["routes"]
 ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}
 MAX_ROM_BYTES = 252 * 1024 * 1024
 REGIONS = {
@@ -40,6 +43,7 @@ REGIONS = {
 }
 SETTLED = ("passed", "failed")
 BOARDS = {"eeprom": "EEPROM", "sram": "SRAM", "flashram": "FlashRAM"}
+SAVE_BYTES = {"eeprom": (512, 2048), "sram": (32768, 98304, 131072), "flashram": (131072,)}
 A, B, Z, START, UP, DOWN, LEFT, RIGHT, L, R = (
     0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010)
 HOLD = 6
@@ -214,18 +218,108 @@ ROUTES = (
 )
 
 
-def silent_digest(frames, cache={}):
-    if frames not in cache:
-        cache[frames] = hashlib.sha256(bytes(4 * frames)).hexdigest()
-    return cache[frames]
+# Only stops attributable to the guest in cartridge run v2. New kinds,
+# renderer failures and other operational stops need investigation.
+GUEST_STOPS = {
+    "unsupported_instruction", "rsp_unsupported_instruction", "unsupported_address",
+    "address_error", "tlb_shutdown", "stalled_address_error_delivered",
+    "stalled_watchpoint_delivered", "stalled_arithmetic_overflow_delivered",
+    "stalled_interrupt_delivered", "stalled_cop0_unusable_delivered",
+    "stalled_cop1_unusable_delivered", "stalled_cop2_unusable_delivered",
+    "stalled_floating_point_exception_delivered", "stalled_software_exception_delivered",
+    "stalled_reserved_instruction_delivered", "stalled_tlb_fault_delivered",
+}
+
+
+def count(value, maximum=2**64 - 1):
+    return routes["unsigned"](value, maximum, "count")
+
+
+def check_launch(report, card):
+    """Match the cold boot, erased cartridge save and four controller ports."""
+    overrides = ("state", "roundtrip", "cheats", "patches", "disk_drive", "disk", "disk_changes",
+                 "sd_card", "is_viewer", "pak_changes", "voice_unit", "mouse", "snap_station")
+    if any(key in report for key in overrides) or report.get("buffered_eeprom", False) is not False:
+        raise ValueError("unexpected launch options")
+    save = report["save"]
+    if save is not None:
+        size = count(save["bytes"])
+        if (size not in SAVE_BYTES[save["kind"]]
+                or save["initial_sha256"] != hashlib.sha256(b"\xff" * size).hexdigest()):
+            raise ValueError("unexpected save board or contents")
+    ports = report.get("paks", [None] * 4)
+    if not isinstance(ports, list) or ports[1:] != [None] * 3:
+        raise ValueError("unexpected controller ports")
+    first = ports[0]
+    if card is None:
+        if first is not None:
+            raise ValueError("unexpected Pak")
+    elif first["kind"] != "controller" or first["initial_sha256"] != hashlib.sha256(card).hexdigest():
+        raise ValueError("unexpected Controller Pak")
+
+
+def check_request(report, args, script, card):
+    """Check the parts of the run contract this survey actually requested."""
+    if (report["format"] != "pinch64-cartridge-run" or count(report["version"]) != 2
+            or report["renderer"] != args.renderer or report["expansion_pak"] is not args.expansion_pak
+            or count(report["requested_fields"]) != args.fields or report["input"]["source"] != "script"
+            or report["input"]["script_sha256"] != hashlib.sha256(script).hexdigest()
+            or report.get("engine", "exact") != "exact"
+            or count(report.get("render_scale", 1)) != 1
+            or report.get("vi_gamma_dither", True) is not True
+            or report.get("draws_discarded", False) is not False):
+        raise ValueError("unexpected run or renderer")
+    check_launch(report, card)
+    # No resets, restores or engine changes on these cold-boot routes.
+    timing = report["timing"]
+    boot, = timing["effective"]
+    if (report["timing_contract"] != "exact" or count(timing["schema"]) != 1
+            or boot["event"] != "boot" or count(boot["request"]) or count(boot["ticks"])):
+        raise ValueError("unexpected timing history")
+    for profile in (timing["requested"], boot["profile"]):
+        if profile["name"] != "exact" or count(profile["version"]) != 1 or profile["costs"] != {}:
+            raise ValueError("unexpected timing profile")
+
+
+# At most one request's worth of silent stereo s16 samples.
+SILENCE = memoryview(bytes(4 * route_audio["MAX_FRAMES"]))
+
+
+@lru_cache(maxsize=128)
+def silent_digest(frames):
+    return hashlib.sha256(SILENCE[:4 * count(frames, len(SILENCE) // 4)]).hexdigest()
+
+
+def picture(row):
+    """Return an undithered scanout digest, or None for a blank or noisy field."""
+    scanout = row["scanout"]
+    if row["outcome"] != "field":
+        if scanout is not None or "vi_memory" in row:
+            raise ValueError("picture without a field")
+        return None
+    vi = row["vi_memory"]
+    registers = vi["registers"]
+    if (not isinstance(registers, list) or len(registers) != 14
+            or not all(re.fullmatch("0x[0-9A-Fa-f]{8}", word) for word in registers)
+            or vi["physical"] != registers[1] or count(vi["length"]) != 4):
+        raise ValueError("invalid VI probe")
+    if vi["sha256"] is not None and not routes["matches"](routes["SHA256"], vi["sha256"]):
+        raise ValueError("invalid VI digest")
+    if scanout is None:
+        return None
+    rgb = routes["scanout"](row)["rgb_sha256"]
+    # VI gamma dither adds fresh noise even to a frozen picture.
+    return None if int(registers[0], 16) & 4 else rgb
 
 
 def drew(row):
     """Whether the renderer accepted any RDP draw during this request."""
     draws = row["rdp_draws"]
-    return bool(sum(target[kind] for target in draws["targets"]
+    if not isinstance(draws["targets"], list) or len(draws["targets"]) > 16:
+        raise ValueError("unexpected RDP targets")
+    return bool(sum(count(target[kind]) for target in draws["targets"]
                     for kind in ("triangles", "texture_rectangles", "fill_rectangles"))
-                + draws["unassigned"] + draws["omitted"])
+                + count(draws["unassigned"]) + count(draws["omitted"]))
 
 
 def classify(report, fields):
@@ -233,22 +327,47 @@ def classify(report, fields):
     rows = report.get("fields")
     if not isinstance(rows, list) or not rows or len(rows) > fields:
         raise ValueError("missing field reports")
+    halt = report["halt"]
     first, tail, gap = windows(fields)
     lit, clean, drawn, audible, streak, longest = False, [], [], [], 0, 0
+    total = ticks = batches = 0
+    last_pcm = None
+    silence = hashlib.sha256()
     for index, row in enumerate(rows):
-        scanout, audio = row.get("scanout"), row.get("audio")
-        lit = lit or bool(scanout)
-        # VI gamma dither adds fresh noise to every scanout, so those digests always differ.
-        dithered = row["outcome"] == "field" and int(row["vi_memory"]["registers"][0], 16) & 4
-        clean.append(scanout["rgb_sha256"] if scanout and not dithered else None)
+        final_halt = halt is not None and index == len(rows) - 1
+        outcomes = ("halted",) if final_halt else ("field", "no_field")
+        if routes["field_ticks"](rows, index) < ticks or row["outcome"] not in outcomes:
+            raise ValueError("unexpected field sequence")
+        ticks = row["ticks"]
+        clean.append(picture(row))
+        lit = lit or row["scanout"] is not None
         drawn.append(drew(row))
-        audible.append(bool(audio and audio["frames"]
-                            and audio["pcm_sha256"] != silent_digest(audio["frames"])))
+        # Check the segment lengths, rates and total before choosing the
+        # silence digest. A missing sample can establish neither outcome.
+        frames, incomplete = route_audio["capture"](row)
+        if incomplete:
+            raise ValueError("incomplete audio capture")
+        if not frames:
+            audible.append(False)
+        else:
+            total += frames
+            batches += 1
+            last_pcm = row["audio"]["pcm_sha256"]
+            audible.append(last_pcm != silent_digest(frames))
+            silence.update(SILENCE[:4 * frames])
         streak = streak + 1 if index >= first and row["outcome"] != "field" else 0
         longest = max(longest, streak)
-    halt = report.get("halt")
+    audio = report["audio"]
+    pcm = audio["pcm_sha256"]
+    if (route_audio["digest"](audio) != (total, False)
+            or (pcm != silence.hexdigest()) != any(audible) or batches == 1 and pcm != last_pcm):
+        raise ValueError("inconsistent audio summary")
     if halt is not None:
-        return False, f"Halted at request {len(rows)}: {halt.get('kind')} at PC {halt.get('pc')}."
+        if (halt["kind"] not in GUEST_STOPS or count(halt["ticks"]) != ticks
+                or not re.fullmatch("0x[0-9A-Fa-f]{16}", halt["pc"])
+                or halt["detail"] is not None and not isinstance(halt["detail"], str)):
+            raise ValueError("unconfirmed guest halt")
+        return False, f"Halted at request {len(rows)}: {halt['kind']} at PC {halt['pc']}."
     if len(rows) != fields:
         raise ValueError("incomplete run without a halt")
     if not lit:
@@ -269,18 +388,20 @@ def classify(report, fields):
                   f"{heard} of them in the second half.")
 
 
-def attempt(args, rom, work, route):
+def attempt(args, rom, work, route, expected):
     name, build, pak, _ = route
     source = work / f"{name}.script"
-    source.write_text(build(args.fields), encoding="ascii")
+    script = build(args.fields).encode("ascii")
+    source.write_bytes(script)
     command = [str(args.executable), "cartridge", "run", "--render", "--format", "json",
                "--fields", str(args.fields), "--rdp-draws", "--vi-memory", "4",
                "--input", str(source)]
     if args.expansion_pak:
         command.append("--expansion-pak")
-    if pak:
+    contents = formatted_pak() if pak else None
+    if contents is not None:
         card = work / f"{name}.pak"
-        card.write_bytes(formatted_pak())
+        card.write_bytes(contents)
         command += ["--controller-pak", str(card)]
     try:
         result = subprocess.run([*command, str(rom)], capture_output=True, timeout=args.timeout)
@@ -288,32 +409,44 @@ def attempt(args, rom, work, route):
         return "timed out", f"No report within {args.timeout:g} s.", None
     try:
         report = json.loads(result.stdout)
-        if report.get("format") == "pinch64-cartridge-startup" and report.get("stage") == "boot":
+    except (ValueError, RecursionError):
+        report = None
+    # A different cartridge invalidates the whole case, even if a later
+    # route would pass or the mismatched report is otherwise unusable.
+    if (isinstance(report, dict) and report.get("format") == "pinch64-cartridge-run"
+            and report.get("cartridge_sha256") != expected):
+        raise ValueError("the report names another cartridge")
+    try:
+        if report["format"] == "pinch64-cartridge-startup":
+            if (result.returncode != 1 or count(report["version"]) != 1 or report["stage"] != "boot"
+                    or report["outcome"] != "error" or count(report["requests_attempted"]) != 0):
+                raise ValueError("unconfirmed boot refusal")
             return "failed", "The image was refused at boot before any request.", None
-        if report.get("format") != "pinch64-cartridge-run" or report.get("renderer") != args.renderer:
-            raise ValueError("unexpected report or renderer")
+        check_request(report, args, script, contents)
+        passed, detail = classify(report, args.fields)
         # The headless CLI can print a complete report before reporting a failed
         # observation on stderr. A reported guest halt has an expected nonzero exit.
         # So does a field whose VI origin leaves RDRAM: the CLI fails the run for its
         # missing digest, but only the registers are used here. Excuse that alone.
         # The renderer also logs to stderr, so match the CLI's own problem lines.
-        halted = report.get("halt") is not None
+        halted = report["halt"] is not None
         unprobed = next(((index, row["vi_memory"]) for index, row
-                         in enumerate(report.get("fields") or (), 1)
+                         in enumerate(report["fields"], 1)
                          if row.get("vi_memory", {}).get("sha256", "") is None), None)
-        excused = unprobed and not halted
-        if excused:
+        problem = None
+        if unprobed:
             index, vi = unprobed
             problem = (f"--vi-memory: field {index} at {vi['physical']}+{vi['length']:#x} "
                        "is not observable guest memory")
-            lines = result.stderr.decode("utf-8", "replace").splitlines()
-            if problem not in lines or any(line.startswith("--") and line != problem
-                                           for line in lines):
-                raise ValueError("unexpected problem beside an unobservable VI origin")
+        elif halted and all("vi_memory" not in row for row in report["fields"]):
+            problem = "--vi-memory: no VI field started"
+        lines = result.stderr.decode("utf-8", "replace").splitlines()
+        if (any(line.startswith("--") and line != problem for line in lines)
+                or unprobed and problem not in lines):
+            raise ValueError("unexpected observation failure")
         if result.returncode != int(halted or unprobed is not None):
             raise ValueError("unexpected exit status for report")
-        passed, detail = classify(report, args.fields)
-        if excused:
+        if unprobed and not halted:
             detail += f" VI origin {vi['physical']} left RDRAM at request {index}."
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return "harness error", f"No usable report (exit status {result.returncode}).", None
@@ -326,9 +459,7 @@ def survey(args, rom, game):
     tried = []
     with tempfile.TemporaryDirectory() as work:
         for route in ROUTES:
-            outcome, detail, attempt_report = attempt(args, rom, Path(work), route)
-            if attempt_report is not None and attempt_report.get("cartridge_sha256") != game["sha256"]:
-                raise ValueError("the report names another cartridge")
+            outcome, detail, attempt_report = attempt(args, rom, Path(work), route, game["sha256"])
             tried.append((route, outcome, detail))
             report = attempt_report or report
             if outcome == "passed":
@@ -401,7 +532,7 @@ def run(args):
     if args.out.exists():
         sys.exit("--out must name a new file")
     args.executable = args.executable.absolute()
-    sources = [Path(__file__), args.executable]
+    sources = [Path(__file__), Path(route_audio["__file__"]), Path(routes["__file__"]), args.executable]
     hashes = [fingerprint(path) for path in sources]
     # The date stays out of the key, so a resumed survey keeps each record's own test date.
     recipe = [hashes, args.fields, args.expansion_pak, args.renderer, args.build, args.host]

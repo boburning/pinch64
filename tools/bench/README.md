@@ -776,6 +776,53 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+### Read paired rounds with their interval
+
+Report a timed comparison with its interval. Put the per-round measurements
+of both sides, in one unit, in a JSON file:
+
+```json
+{"rounds": [{"baseline": 5.51, "candidate": 5.84}, {"baseline": 5.90, "candidate": 5.60}]}
+```
+
+```sh
+python3 -I -B tools/bench/paired_ratio.py rounds.json --threshold 1.02 \
+  --control same-build.json --resolve 1.03
+```
+
+The ratio is baseline over candidate, so above 1 means the candidate is
+cheaper. The reader gives the geometric mean of the per-round ratios with a
+two-sided 95% t interval, the method of the
+[base runtime gate](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime).
+It needs three to 10,000 rounds. Rounds are taken as independent pairs. The
+reader cannot check their order, their host, that both sides did equal work
+or that the rounds were planned before the run. An independent recomputation
+uses its own code, not this reader.
+
+`--threshold` describes where the interval lies against a ratio:
+
+- `reached`: the whole interval is at or above it.
+- `not_reached`: the whole interval is below it.
+- `undecided`: the interval contains it. `estimate_needed_to_reach` shows how
+  large the estimate would have to be for this spread and round count to
+  reach the threshold.
+
+These words describe the interval. The rule declared for the experiment
+decides what follows from them. D33 reads a threshold
+"[on the estimate with its interval, not only on the interval's lower end](../../docs/DECISIONS.md#december-28-speed-direction-for-native-builds)".
+Decide the number of rounds before the run. Adding rounds after seeing a
+result needs its own declaration, and the first result stays.
+
+`--control` reads a second file in which both sides ran the same build. If
+its interval does not contain 1, the host or the order of runs biases the
+comparison. `--resolve 1.03` reports how many rounds this spread needs for an
+interval no wider than a factor of 1.03 each way, which helps to choose the
+round count for a later declaration.
+
+Exit 0 means the rounds were read and says nothing about the threshold.
+Exit 2 means they could not be used. The reading is for the host and
+workload that were measured.
+
 ### Classify where fetched code came from
 
 `cartridge run --code-record FILE` lists the instruction-cache lines a run
@@ -3723,6 +3770,11 @@ python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --tim
   "$comparison/idle.z64" "$comparison/tone.z64"
 ```
 
+Before hashing an image, the sweep checks the loader's 4 KiB to 252 MiB
+size range and requires complete swap units. The raw dump identifies the
+checkpoint. The canonical big-endian digest identifies the cartridge in
+each report.
+
 Each fresh case compares both v2 reports through `bench.py`, including
 input digests, port observations, audio, state and save evidence. Use
 `--input SCRIPT` for a shared route. For compiled RSP blocks, supply
@@ -4348,7 +4400,7 @@ requests, or the scanout must show three different pictures on fields
 without VI gamma dither. That dither adds fresh noise to every field, so
 its scanout digests differ even on a frozen picture. A still interlaced
 picture alternates between two scanouts. The second half must also
-have non-zero audio. A halt, no picture, or a run of requests without a
+have non-zero audio. A guest halt, no picture, or a run of requests without a
 field after input begins fails the route. That run is a thirtieth of the
 requests, at most 120.
 
@@ -4369,6 +4421,21 @@ route is reusable. A failure is reusable only if both routes failed
 conclusively. Without a pass, any timeout or unusable report leaves the
 image pending for retry. Use a fresh cache directory to repeat settled runs.
 `--out` must be a new file.
+
+The survey checks a version 1 boot refusal or a version 2 run against
+the exit status. A run must match the image, input script, accessories,
+erased save, renderer, memory size, exact timing and requested field sequence.
+The survey uses the same segment and rate checks as route audio comparison.
+Renderer failures, unknown stops, missing digests and incomplete audio
+leave the route unsettled. A capture that lost samples cannot establish
+sound or silence for this survey. The VI probe exception below still applies.
+
+Checkpoints include fingerprints of `survey.py`, `route_audio.py`,
+`route_compare.py` and the executable. Editing any reader starts a new
+set of checks. An older exported summary alone cannot establish that its
+inputs passed these checks. Before publishing
+an affected observation, verify the matching original reports and exit
+statuses independently or rerun the image. Keep old records intact.
 
 Optionally add `--matches` to `run` to collect the same checked identities
 as `identify` in the local report's `catalog_matches` list. This includes
