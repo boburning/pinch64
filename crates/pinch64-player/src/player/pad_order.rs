@@ -5,20 +5,49 @@
 use super::*;
 
 impl DesktopIo {
-    pub(super) fn pad_kinds(&self) -> [Option<Guid>; gamepad::PORTS] {
-        std::array::from_fn(|port| {
-            let id = self.gamepads.as_ref()?.pad(port)?.id().ok()?;
-            Some(self.sdl.gamepad().ok()?.guid_for_id(id).raw().data)
-        })
+    fn pad_kind(&self, port: usize) -> Option<Guid> {
+        let id = self.gamepads.as_ref()?.pad(port)?.id().ok()?;
+        Some(self.sdl.gamepad().ok()?.guid_for_id(id).raw().data)
+    }
+
+    fn pad_kinds(&self) -> [Option<Guid>; gamepad::PORTS] {
+        std::array::from_fn(|port| self.pad_kind(port))
+    }
+
+    fn remember_primary(&mut self) {
+        if self.missing & 1 == 0 {
+            self.primary_kind = self.pad_kind(0);
+        }
+    }
+
+    pub(super) fn remember_pad_order(&mut self) {
+        self.ordered_revision = Some(self.gamepad_revision);
+        self.remember_primary();
+    }
+
+    /// Use the saved order at startup and on Home, even if the last
+    /// change happened during a game. True if controller 1 changed hands.
+    pub(super) fn update_pad_order(&mut self, in_session: bool) -> bool {
+        if self.ordered_revision == Some(self.gamepad_revision) {
+            return false;
+        }
+        if in_session && self.ordered_revision.is_some() {
+            self.remember_primary();
+            return false;
+        }
+        let before = self.pad_kind(0);
+        self.arrange_pads();
+        self.remember_pad_order();
+        before != self.primary_kind
     }
 
     /// Put the gamepads into the order that the player gave them.
-    pub(super) fn arrange_pads(&mut self) {
+    fn arrange_pads(&mut self) {
         // Once the gamepad that comes first is gone, the next one is
         // controller 1, as if it had been connected alone. The first one
         // gets its place back when it returns. One of the same kind wouldn't
         // give it back, so it stays where it is.
-        let first = self.pad_kinds.and_then(|before| before[0]);
+        let first = self.primary_kind;
         let now = self.pad_kinds();
         let placed = |kind: Option<Guid>| kind.is_some_and(|kind| self.pad_order.contains(kind));
         if placed(first)
