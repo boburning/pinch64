@@ -54,20 +54,7 @@ fn git_archive(repository: &str, commit: &str, out: &Path, paths: &[&str]) -> Re
     // Construct a deterministic git archive, insulated from the machine's
     // archiver, newline and format settings. No branch or global config writes.
     let checkout = tempfile::tempdir()?;
-    let git = || {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(checkout.path());
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_CONFIG") {
-                cmd.env_remove(key);
-            }
-        }
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1").env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        );
-        cmd
-    };
+    let git = || pinch64_ci::isolated_repository("git", checkout.path());
     check(git().args(["init", "-q"]))?;
     check(git().args(["remote", "add", "origin", repository]))?;
     check(git().args([

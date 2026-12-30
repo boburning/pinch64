@@ -15,7 +15,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use time::{OffsetDateTime, PrimitiveDateTime, format_description::well_known::Rfc3339};
 
 pub fn summary(message: &str) -> Result<()> {
@@ -206,25 +206,24 @@ pub fn status(api: &mut Client, args: Status) -> Result<ExitCode> {
 }
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(root)
-        .args([
-            "-c",
-            "user.name=github-actions[bot]",
-            "-c",
-            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "-c",
-            "credential.helper=!gh auth git-credential",
-        ])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    let mut cmd = pinch64_ci::isolated_repository("git", root);
+    cmd.args([
+        "-c",
+        "user.name=github-actions[bot]",
+        "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "-c",
+        "credential.helper=!gh auth git-credential",
+    ])
+    .args(args)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
     let mut child = cmd.spawn()?;
     let sent = input.map(|bytes| child.stdin.take().unwrap().write_all(bytes));
     let result = child.wait_with_output()?;

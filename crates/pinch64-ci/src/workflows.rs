@@ -261,8 +261,52 @@ mod tests {
     #[test]
     fn windows_storage_selects_both_routes_and_expected_steps() -> Result<()> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
-        let paths = Names::from(["crates/pinch64-host/src/storage.rs".to_owned()]);
+        const SESSION: &str = ".github/workflows/windows-session.yml";
+        const SERVICE: &str = ".github/workflows/windows-service.yml";
+        const PLAYER: &str = ".github/workflows/windows-player.yml";
+        let patterns = |name: &str| -> Result<Vec<String>> {
+            Ok(fs::read_to_string(dir.join(name))?
+                .lines()
+                .filter(|line| line.starts_with("      - \""))
+                .map(String::from)
+                .collect())
+        };
+        let session_paths = patterns("windows-session.yml")?;
+        assert!(!session_paths.is_empty());
+        assert_eq!(session_paths, patterns("windows-service.yml")?);
+        let storage = "crates/pinch64-host/src/storage.rs";
+        for path in [
+            storage,
+            "crates/pinch64-desktop/src/cartridge.rs",
+            "crates/pinch64-player/src/progress.rs",
+            SESSION,
+            SERVICE,
+        ] {
+            let jobs = selected(&Names::from([path.to_owned()]), &dir)?;
+            assert_eq!((jobs[SESSION], jobs[SERVICE]), (30, 30), "{path}");
+            assert!(!jobs.contains_key(PLAYER), "{path}");
+        }
+        let presentation = Names::from([
+            "site/style.css".into(),
+            "crates/pinch64-slint/ui/gamepad-panel.slint".into(),
+        ]);
+        assert!(!selected(&presentation, &dir)?.contains_key(SESSION));
+        let paths = Names::from([storage.to_owned(), "crates/pinch64-slint/Cargo.toml".into()]);
         let expected = selected(&paths, &dir)?;
+        assert!(expected.contains_key(PLAYER));
+        assert_eq!(
+            commands(PLAYER, &dir)?,
+            Names::from(
+                [
+                    "Install the pinned Rust toolchain",
+                    "Fetch locked crates",
+                    "Test the controls and build the Windows player",
+                    "Verify the archive and open and close Home outside the build tree",
+                    "Verify that a wrong shortcut is explained in a window",
+                ]
+                .map(String::from)
+            )
+        );
         assert!(expected.contains_key(CI));
         for (file, step) in [
             (
@@ -279,13 +323,10 @@ mod tests {
             assert!(commands(&path, &dir)?.contains(step));
         }
         let all = selected(
-            &Names::from([
-                "Cargo.lock".into(),
-                ".github/workflows/windows-libretro.yml".into(),
-                ".github/workflows/windows-player.yml".into(),
-            ]),
+            &Names::from(["crates/pinch64-package/src/verify/player.rs".into()]),
             &dir,
         )?;
+        assert!(all.contains_key(CI));
         for platform in ["player", "windows-player", "windows-libretro"] {
             let file = format!("{DIRECTORY}/{platform}.yml");
             assert!(all.contains_key(&file));

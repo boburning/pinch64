@@ -12,11 +12,32 @@ pub use pr::{associated, pr_run, pr_runs, successful};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, env, ffi::OsStr, path::Path, process::Command};
 
 pub const REPO: &str = "boburning/pinch64";
 pub const WEB: &str = "https://github.com/boburning/pinch64";
 pub const CI: &str = ".github/workflows/ci.yml";
+
+/// Run a command against a specific repository, even from a Git hook.
+/// Changing directory alone leaves an inherited index, object store or
+/// worktree active. Never install a caller's template or global hooks in
+/// a synthetic repository.
+pub fn isolated_repository(exe: impl AsRef<OsStr>, root: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_TEMPLATE_DIR", "");
+    cmd
+}
 
 pub fn valid_sha(sha: &str) -> bool {
     sha.len() == 40

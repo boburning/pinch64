@@ -268,20 +268,17 @@ mod runner {
         }
 
         fn command(&self, name: impl AsRef<Path>) -> Command {
-            let mut cmd = Command::new(name.as_ref());
-            cmd.current_dir(&self.root)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        self.tools.display(),
-                        std::env::var("PATH").unwrap()
-                    ),
-                )
-                .env_remove("GH_TOKEN")
-                .env_remove("GITHUB_TOKEN");
+            let mut cmd = pinch64_ci::isolated_repository(name.as_ref(), &self.root);
+            cmd.env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.tools.display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN");
             cmd
         }
 
@@ -334,6 +331,33 @@ mod runner {
             run(&mut command);
             fs::read_to_string(output).unwrap()
         }
+    }
+
+    #[test]
+    fn synthetic_checkout_ignores_a_callers_index_and_templates() {
+        const CHILD: &str = "PINCH64_TEST_INDEX_PROBE";
+        if std::env::var_os(CHILD).is_some() {
+            let repo = Repo::new();
+            assert!(repo.root.join(".git/index").is_file());
+            assert!(!repo.root.join(".git/sentinel").exists());
+            return;
+        }
+        let external = tempfile::tempdir().unwrap();
+        let index = external.path().join("elsewhere");
+        fs::write(external.path().join("sentinel"), "not part of this fixture").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runner::synthetic_checkout_ignores_a_callers_index_and_templates",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_TEMPLATE_DIR", external.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"));
+        assert!(!index.exists());
     }
 
     #[test]

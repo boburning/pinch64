@@ -1,28 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{
-    env, fs,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{fs, io::Write, path::Path, process::Stdio};
 
-fn isolated(exe: &str, root: &Path) -> Command {
-    let mut cmd = Command::new(exe);
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
-            cmd.env_remove(key);
-        }
-    }
-    cmd.current_dir(root)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_TEMPLATE_DIR", "");
-    cmd
-}
+use pinch64_ci::isolated_repository as isolated;
 
 fn git(root: &Path, args: &[&str]) {
     let status = isolated("git", root).args(args).status().unwrap();

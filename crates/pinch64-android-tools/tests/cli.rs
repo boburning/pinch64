@@ -40,9 +40,8 @@ fn adb_failure_is_unavailable_without_disclosing_the_device() -> Result<()> {
     let command = |program| {
         let mut cmd = Command::new(program);
         cmd.current_dir(&repo)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
+            .env_clear()
+            .env("GIT_TEMPLATE_DIR", "")
             .env("HOME", temp.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
