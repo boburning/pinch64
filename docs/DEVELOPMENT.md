@@ -446,9 +446,6 @@ Use `checkpoint` for the existing claim or handoff, with a distinct session and
 a body file. Repeating creation with the same issue, session and body reuses the
 existing record without a write. A different body needs an explicit guarded edit;
 multiple records for the same session need inspection.
-A provider's GitHub access can append its own footer to a comment it posts.
-The helper sets aside one such footer, known by its exact text, at the end of
-a record. Any other change to a record still reads as an edit.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the
@@ -464,6 +461,11 @@ or a retry with the same input, not another completion record. Use the approved
 outcome and evidence under the existing authorization; the switch does not
 replace review or acceptance. `audit` reports discrepancies without changing
 issues or Project fields.
+A provider's GitHub access can append its own footer to a comment it posts. When
+the helper reads a work record, a checkpoint or a disposition, it sets aside one
+such footer that it knows by its exact text, after a blank line at the very end.
+Any other change to a record, blank space included, means that the record was
+tampered with or damaged, and the helper refuses it.
 Inspect the returned result and source links instead of independently posting
 the same checkpoint or completion record again.
 

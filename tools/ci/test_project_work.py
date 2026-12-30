@@ -232,10 +232,8 @@ class ProviderFooter(unittest.TestCase):
         api = API()
         work.finish(api, 1, packet(), apply=True)
         plain = work.record(api.comments[0], work.DISPOSITION)
-        for tail in (FOOTER, FOOTER + "\n", "\n" + FOOTER + "\n\n"):
-            with self.subTest(tail=tail):
-                footed = dict(api.comments[0], body=api.comments[0]["body"] + tail)
-                self.assertEqual(work.record(footed, work.DISPOSITION), plain)
+        footed = dict(api.comments[0], body=api.comments[0]["body"] + FOOTER)
+        self.assertEqual(work.record(footed, work.DISPOSITION), plain)
 
     def test_any_other_change_beside_the_footer_still_reads_as_an_edit(self):
         api = API()
@@ -251,6 +249,14 @@ class ProviderFooter(unittest.TestCase):
             "the footer twice": body + FOOTER + FOOTER,
             "text removed before the footer": marker + "\n\n" + text[:-30] + FOOTER,
             "the footer alone in place of the text": marker + "\n\n" + FOOTER.lstrip(),
+            "blank space added before the text": marker + "\n\n " + text + FOOTER,
+            "a newline after the footer": body + FOOTER + "\n",
+            "a space after the footer": body + FOOTER + " ",
+            "no blank line before the footer": body + FOOTER[1:],
+            "more blank lines before the footer": body + "\n" + FOOTER,
+            "spaces at the end of the text": body[:-1] + "  \n" + FOOTER,
+            "a no-break space before the footer": body + "\u00a0" + FOOTER,
+            "a footer with CRLF line ends": body + FOOTER.replace("\n", "\r\n"),
         }
         for name, changed in edits.items():
             with self.subTest(edit=name), self.assertRaisesRegex(ValueError, "was edited"):
@@ -266,6 +272,16 @@ class ProviderFooter(unittest.TestCase):
         self.assertEqual(work.record(dict(stored, body=rendered + FOOTER), work.CHECKPOINT)["schema"], 1)
         with self.assertRaisesRegex(ValueError, "was edited"):
             work.record(dict(stored, body=rendered.replace("Claim.", "Claim!")), work.CHECKPOINT)
+
+    def test_a_digest_that_covers_the_footer_still_verifies(self):
+        # Hand-made records on #2230 digest their text with the footer in it.
+        text = "Claim." + FOOTER
+        data = {"schema": 1, "issue": 1, "session": "runner-hand", "state": "released",
+                "text_sha256": work.digest(text)}
+        body = work.CHECKPOINT + "\n" + json.dumps(data, sort_keys=True) + "\n\n" + text
+        self.assertEqual(work.record(comment(8, body), work.CHECKPOINT)["session"], "runner-hand")
+        with self.assertRaisesRegex(ValueError, "was edited"):
+            work.record(comment(8, body.replace("Claim.", "Claim!")), work.CHECKPOINT)
 
     def test_checkpoint_records_repeats_and_edits_under_its_guard(self):
         api = FooterAPI()
@@ -295,12 +311,53 @@ class ProviderFooter(unittest.TestCase):
         self.assertEqual(work.record(api.comments[0], work.CHECKPOINT)["state"], "paused")
         self.assertEqual(len(api.comments), 1)
 
-    def test_a_checkpoint_changed_beside_its_footer_is_not_the_same_one(self):
+    def test_a_checkpoint_edited_beside_its_footer_is_refused_as_edited(self):
         api = FooterAPI()
         work.checkpoint(api, 1, "runner-foot", "Only the parser slice.")
         api.comments[0]["body"] = api.comments[0]["body"].replace("parser", "lexer")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "was edited"):
             work.checkpoint(api, 1, "runner-foot", "Only the parser slice.")
+
+    def test_a_different_valid_record_after_the_write_is_unconfirmed(self):
+        for edit in (False, True):
+            with self.subTest(edit=edit):
+                api = FooterAPI()
+                first = None
+                if edit:
+                    first = work.checkpoint(api, 1, "runner-foot", "Only the parser slice.")["comment"]
+                other = work.record_body(
+                    work.CHECKPOINT, {"schema": 1, "issue": 1, "session": "runner-foot",
+                                      "state": "released", "next_check": None},
+                    "Someone else's text.") + FOOTER
+                original = api.rest
+                def rest(path, method="GET", payload=None):
+                    out = original(path, method, payload)
+                    if method in ("POST", "PATCH") and "/comments" in path:
+                        api.comments[0]["body"] = other
+                    return out
+                api.rest = rest
+                with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                    if edit:
+                        work.checkpoint(api, 1, "runner-foot", "Paused.", state="paused",
+                                        next_check="2026-12-31T00:00:00Z", comment_id=first["id"],
+                                        expected_comment_sha=first["body_sha256"])
+                    else:
+                        work.checkpoint(api, 1, "runner-foot", "Only the parser slice.")
+
+    def test_same_text_with_another_state_is_not_the_same_checkpoint(self):
+        api = FooterAPI()
+        work.checkpoint(api, 1, "runner-foot", "Only the parser slice.")
+        writes = api.writes
+        with self.assertRaisesRegex(ValueError, "already has a checkpoint"):
+            work.checkpoint(api, 1, "runner-foot", "Only the parser slice.", state="released")
+        self.assertEqual(api.writes, writes)
+
+    def test_a_plain_access_still_handles_text_that_ends_with_the_footer(self):
+        api = API()
+        text = "Claim." + FOOTER
+        self.assertEqual(work.checkpoint(api, 1, "runner-own", text)["result"], "recorded")
+        self.assertEqual(work.checkpoint(api, 1, "runner-own", text)["result"], "unchanged")
+        self.assertEqual(len(api.comments), 1)
 
 
 class Finish(unittest.TestCase):
