@@ -33,10 +33,10 @@ fn set_element(block: &mut [u8; BYTES], row: usize, column: usize, value: i32) {
 
 /// Four vertices in the usual microcodes' format are 64 bytes too, and an
 /// untextured rectangle often looks like a camera. Their unused halves, which
-/// are zero, are where a camera along the second axis has zeros. Beside them
-/// are two colors, where such a camera has 1 or -1 and a depth slightly
-/// larger than that. For vertices, this takes a green just off its end
-/// beside a red, a blue and an alpha that are not.
+/// are usually zero, are where a camera along the second axis has zeros.
+/// Beside them are two colors, where such a camera has 1 or -1 and a depth
+/// slightly larger than that. For vertices, this takes a green or an alpha
+/// just off its end. A camera whose matrix also scales is missed there.
 fn may_be_vertices(block: &[u8; BYTES]) -> bool {
     let (depth, sight) = (element(block, 1, 2), element(block, 1, 3));
     let (deep, unit) = (depth.unsigned_abs(), sight.unsigned_abs());
