@@ -243,8 +243,8 @@ impl Search<'_> {
                         continue;
                     }
                     // When runs tie, prefer the offset that holds more code so
-                    // far. Two copies of a program must not share its parts.
-                    // Then prefer the earliest.
+                    // far, so that two copies of a program rarely share its
+                    // parts. Then prefer the earliest.
                     let best = self.image.offsets[&word]
                         .offsets
                         .iter()
