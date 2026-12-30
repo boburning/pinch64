@@ -235,18 +235,21 @@ impl Search<'_> {
     }
 
     fn anchor(&mut self) {
+        let mut sizes = HashMap::<_, usize>::new();
         for needed in [Rank::Strong, Rank::Weak] {
             for (seed, &pc) in self.pcs.iter().enumerate() {
                 for &word in &self.versions[&pc] {
                     if self.placement.placed.contains_key(&(pc, word)) || !self.image.rare(word) {
                         continue;
                     }
-                    // Prefer the earliest image offset when runs tie.
+                    // When runs tie, prefer the offset that holds more code so
+                    // far. Two copies of a program must not share its parts.
+                    // Then prefer the earliest.
                     let best = self.image.offsets[&word]
                         .offsets
                         .iter()
                         .filter_map(|offset| self.run(seed, offset - Address::from(pc)))
-                        .max_by_key(|r| (r.rank, r.exact, -r.delta));
+                        .max_by_key(|r| (r.rank, r.exact, sizes.get(&r.delta), -r.delta));
                     if let Some(run) = best
                         && run.rank >= needed
                     {
@@ -255,6 +258,7 @@ impl Search<'_> {
                         } else {
                             self.placement.weak += 1;
                         }
+                        *sizes.entry(run.delta).or_default() += run.pairs.len();
                         self.placement
                             .placed
                             .extend(run.pairs.into_iter().map(|p| (p, run.delta)));

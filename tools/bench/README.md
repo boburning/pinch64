@@ -2331,6 +2331,10 @@ from retire records alone, before the bus log of that issue exists.
   - Words before the first anchor and after the last are any section's,
     so they are left out. A row of them next to an anchor stays, where no
     other word ran at their addresses: a function's first words are such.
+  - Where equal runs fit at several offsets, the one that holds more code
+    so far wins, then the earliest. So a program that a joined memory
+    file repeats isn't split where both copies fit equally, and keeps its
+    calls and jump tables in one section.
   - Afterwards a word that ran alone at its address joins a section whose
     placed words span it when the image holds it there. A relocated word
     joins the section of a placed word within 0x20 bytes.
