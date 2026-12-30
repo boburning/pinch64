@@ -97,12 +97,20 @@ struct Review<'a> {
     entries: &'a [(&'a str, &'a str)],
 }
 
-const REVIEWS: &[Review<'_>] = &[Review {
-    name: "rfd",
-    version: "0.18.0",
-    tree: "cefb7a8227b0c1001d883797561b92de841bd846746c969ea8e08dc0d64e08c9",
-    entries: &[], // No rfd directory at RustSec a2b2d223.
-}];
+const REVIEWS: &[Review<'_>] = &[
+    Review {
+        name: "accesskit_unix",
+        version: "0.24.2",
+        tree: "8565a0bd1dcd8b445790eadc2fb1bb0c59e0ff45d22445b8b5acd2fc49a6ef21",
+        entries: &[], // No accesskit_unix directory at RustSec 3231c623.
+    },
+    Review {
+        name: "rfd",
+        version: "0.18.0",
+        tree: "cefb7a8227b0c1001d883797561b92de841bd846746c969ea8e08dc0d64e08c9",
+        entries: &[], // No rfd directory at RustSec a2b2d223.
+    },
+];
 
 /// Required on every change. Requires only the tested merge and locked sources.
 pub fn local_patches() -> Result<()> {

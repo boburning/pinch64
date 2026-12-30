@@ -419,6 +419,7 @@ mod tests {
             for part in [
                 A,
                 B,
+                "third_party/accesskit_unix-0.24.2/",
                 "third_party/rfd-0.18.0/",
                 "cargo build --offline --locked --release -p pinch64-libretro",
                 "cargo build --frozen --release -p pinch64-slint --no-default-features --features player --bin pinch64",

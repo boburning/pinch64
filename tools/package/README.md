@@ -291,8 +291,10 @@ GPL-3.0-only player. Original Pinch64 source remains GPL-3.0-or-later.
 [Supplemental texts](licenses/NOTICES.txt) document their upstream inputs.
 
 The desktop players link [patched rfd](../../third_party/rfd-0.18.0/PINCH64.md)
-from the Pinch64 commit. Their SBOMs identify the linked patch and hash its directory,
-including the provenance record and MIT license. As in the source receipt, sort
+from the Pinch64 commit, and on Linux
+[patched accesskit_unix](../../third_party/accesskit_unix-0.24.2/PINCH64.md).
+Their SBOMs identify each linked patch and hash its directory,
+including the provenance record and license. As in the source receipt, sort
 the files by their slash-separated paths relative to that directory. For each
 file, feed the UTF-8 path, one zero byte and the raw SHA-256 of the file into
 the SHA-256 of the tree. Registry crates keep their `Cargo.lock` archive hashes.
@@ -651,7 +653,7 @@ This organization does not attach website approval labels or qualify an announce
    commit time and owned by root, and the gzip header carries the same time.
    It contains:
    - every file of the commit as exported by `git archive`, including the
-     patched rfd source under `third_party/`;
+     patched crates under `third_party/`;
    - the paraLLEl-RDP export at the pinned commit;
    - `vendor/`, the output of `cargo vendor --locked --versioned-dirs`, which
      holds every registry crate in `Cargo.lock` for every target;

@@ -14,7 +14,14 @@ pub(crate) use fingerprint::{check_name, digest_reader, hash_entry, regular_file
 pub use fingerprint::{hex, sha256, source_tree_sha256};
 
 /// (crate, unmodified Cargo version, location in the corresponding source).
-pub const PATCHED_SOURCES: &[(&str, &str, &str)] = &[("rfd", "0.18.0", "third_party/rfd-0.18.0")];
+pub const PATCHED_SOURCES: &[(&str, &str, &str)] = &[
+    (
+        "accesskit_unix",
+        "0.24.2",
+        "third_party/accesskit_unix-0.24.2",
+    ),
+    ("rfd", "0.18.0", "third_party/rfd-0.18.0"),
+];
 
 pub(crate) fn patch(name: &str, version: &str) -> Option<&'static str> {
     PATCHED_SOURCES
@@ -67,7 +74,11 @@ fn check_local(root: &Path, members: &[Value], packages: &[Value]) -> Result<()>
         let name = field(pkg, "name")?;
         let manifest = Path::new(field(pkg, "manifest_path")?).canonicalize()?;
         let expected = if let Some(path) = patch(name, field(pkg, "version")?) {
-            ensure!(pkg["license"] == "MIT", "review the {name} patch license");
+            let license = match name {
+                "accesskit_unix" => "MIT OR Apache-2.0",
+                _ => "MIT",
+            };
+            ensure!(pkg["license"] == license, "review the {name} patch license");
             root.join(path)
         } else {
             match name {
@@ -119,16 +130,31 @@ mod tests {
             let mut rfd = local("rfd", "third_party/rfd-0.18.0", "rfd");
             rfd["license"] = json!("MIT");
             rfd["version"] = json!("0.18.0");
+            let mut accesskit = local(
+                "accesskit_unix",
+                "third_party/accesskit_unix-0.24.2",
+                "accesskit",
+            );
+            accesskit["license"] = json!("MIT OR Apache-2.0");
+            accesskit["version"] = json!("0.24.2");
             let members = [json!("core")];
             check_local(
                 &root,
                 &members,
-                &[core.clone(), hybrid, machine, rfd.clone()],
+                &[
+                    core.clone(),
+                    hybrid,
+                    machine,
+                    accesskit.clone(),
+                    rfd.clone(),
+                ],
             )?;
-            for (field, value) in [("license", "Apache-2.0"), ("version", "9.9.9")] {
-                let mut bad = rfd.clone();
-                bad[field] = json!(value);
-                assert!(check_local(&root, &members, &[bad]).is_err());
+            for patch in [&accesskit, &rfd] {
+                for (field, value) in [("license", "Apache-2.0"), ("version", "9.9.9")] {
+                    let mut bad = patch.clone();
+                    bad[field] = json!(value);
+                    assert!(check_local(&root, &members, &[bad]).is_err());
+                }
             }
             let mut moved = rfd;
             moved["manifest_path"] = core["manifest_path"].clone();
