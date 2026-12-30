@@ -257,6 +257,10 @@ preview fails.
 gh workflow run windows-player.yml --ref BRANCH
 ```
 
+The player manifest records the hashes of the running package tool's Rust
+sources, build script and manifest as captured when Cargo built that tool.
+The player guide hash comes from the selected commit.
+
 Both player builds also unpack the private, newly written archive with
 `cmake -E tar xf`. The extracted paths, hashes, sizes and (on Linux)
 executable bits must match the stage before the package leaves the build.

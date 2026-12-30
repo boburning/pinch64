@@ -40,3 +40,8 @@ rustix = { workspace = true, features = ["process"] }
 nix = { version = "0.32.0", default-features = false, features = ["term"] }
 x11rb = { workspace = true, features = ["xtest"] }
 xkeysym = "0.2.1"
+
+[build-dependencies]
+anyhow.workspace = true
+sha2.workspace = true
+walkdir.workspace = true

@@ -5,7 +5,7 @@
 use crate::{
     build::{Artifacts, Build, BuildArgs, registry_dir},
     check,
-    inputs::{sha256, source_tree_sha256},
+    inputs::sha256,
     notices::{
         self, package,
         player::{LICENSE, SDL_TEXTS},
@@ -253,7 +253,9 @@ fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
     let image = fs::read(&binary)?;
     desktop::check_paths(&image, platform, &roots)?;
     let recipe = json!({
-        "crates/pinch64-package":source_tree_sha256(&build.source.join("crates/pinch64-package"))?,
+        "crates/pinch64-package/src":env!("PINCH64_PACKAGER_SRC"),
+        "crates/pinch64-package/build.rs":env!("PINCH64_PACKAGER_BUILD"),
+        "crates/pinch64-package/Cargo.toml":env!("PINCH64_PACKAGER_MANIFEST"),
         "PLAYER.md":sha256(&build.source.join("tools/package/PLAYER.md"))?
     });
     let mut info = json!({"format":PLAYER,"commit":revision.commit,"parallel_rdp_export":revision.renderer,
@@ -310,6 +312,24 @@ fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_identifies_the_executing_recipe() -> Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            env!("PINCH64_PACKAGER_SRC"),
+            crate::inputs::source_tree_sha256(&root.join("src"))?
+        );
+        assert_eq!(
+            env!("PINCH64_PACKAGER_MANIFEST"),
+            sha256(&root.join("Cargo.toml"))?
+        );
+        assert_eq!(
+            env!("PINCH64_PACKAGER_BUILD"),
+            sha256(&root.join("build.rs"))?
+        );
+        Ok(())
+    }
     #[test]
     fn production_ui_requires_the_generated_player_and_excludes_development_backends() -> Result<()>
     {
