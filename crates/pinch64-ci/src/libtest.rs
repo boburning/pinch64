@@ -11,7 +11,16 @@ use std::{
 
 /// Copy lines as they arrive. Only renderer diagnostics need the combined
 /// stream. Compiler diagnostics must never satisfy a libtest expectation.
-pub fn observe(mut cmd: Command, combined: bool, mut inspect: impl FnMut(&str)) -> Result<()> {
+pub fn observe(cmd: Command, combined: bool, inspect: impl FnMut(&str)) -> Result<()> {
+    observe_to(cmd, combined, inspect, io::stdout().lock())
+}
+
+fn observe_to(
+    mut cmd: Command,
+    combined: bool,
+    mut inspect: impl FnMut(&str),
+    mut out: impl Write,
+) -> Result<()> {
     let (reader, writer) = io::pipe()?;
     if combined {
         cmd.stderr(writer.try_clone()?);
@@ -23,7 +32,6 @@ pub fn observe(mut cmd: Command, combined: bool, mut inspect: impl FnMut(&str)) 
         .with_context(|| format!("Could not start {label}"))?;
     drop(cmd); // Close the parent's writers before reading to EOF.
     let mut input = BufReader::new(reader);
-    let mut out = io::stdout().lock();
     let mut line = Vec::new();
     let result = (|| -> io::Result<()> {
         while input.read_until(b'\n', &mut line)? != 0 {
@@ -83,8 +91,12 @@ impl Results {
 }
 
 pub fn passed(command: Command, names: &[&str]) -> Result<()> {
+    passed_to(command, names, io::stdout().lock())
+}
+
+fn passed_to(command: Command, names: &[&str], out: impl Write) -> Result<()> {
     let mut results = Results::default();
-    observe(command, false, |line| results.line(line))?;
+    observe_to(command, false, |line| results.line(line), out)?;
     results.require(names)
 }
 
@@ -114,13 +126,21 @@ mod tests {
     fn a_late_command_failure_or_a_pass_on_stderr_never_qualifies() {
         let stub = |s: &str| {
             let mut cmd = Command::new("sh");
-            cmd.args(["-c", s]);
+            // Keep simulated libtest results out of the actual test log.
+            cmd.args(["-c", s]).stderr(std::process::Stdio::piped());
             cmd
         };
         let pass = "printf 'test one ... ok\\r\\ntest result: ok. 1 passed; 0 failed\\r\\n'";
-        passed(stub(pass), &["one"]).unwrap();
-        assert!(passed(stub(&format!("{pass}; exit 3")), &["one"]).is_err());
-        assert!(passed(stub(&format!("{pass} >&2")), &["one"]).is_err());
-        assert!(passed(stub(":"), &[]).is_err());
+        let mut out = Vec::new();
+        passed_to(stub(pass), &["one"], &mut out).unwrap();
+        assert_eq!(
+            out,
+            b"test one ... ok\r\ntest result: ok. 1 passed; 0 failed\r\n"
+        );
+        assert!(passed_to(stub(&format!("{pass}; exit 3")), &["one"], io::sink()).is_err());
+        out.clear();
+        assert!(passed_to(stub(&format!("{pass} >&2")), &["one"], &mut out).is_err());
+        assert!(out.is_empty());
+        assert!(passed_to(stub(":"), &[], io::sink()).is_err());
     }
 }

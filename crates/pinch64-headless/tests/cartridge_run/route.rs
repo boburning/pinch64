@@ -456,6 +456,7 @@ mod rendered {
     use super::super::rendered::ppm;
     use super::super::state::{fields, run_text};
     use super::*;
+    use pinch64_route::{ComparisonOptions, audio, compare, frames as route_frames, load, save};
 
     /// The word that says how many fields the guest counts before it asks.
     const ASKS: u32 = 0xbc0;
@@ -991,16 +992,7 @@ mod rendered {
                 .all(|&picture| picture == Shown::Question)
         );
         let elapsed = ticks(&played.report, end) - ticks(&played.report, start);
-        let report = scratch.file("run.json", &played.output.stdout);
-        let Some((status, printed)) = route_tool(
-            "route_frames.py",
-            &["--start", "question", "--end", "answered"],
-            &[&report],
-        ) else {
-            return;
-        };
-        assert_eq!(status, 0, "{printed}");
-        let count: Value = serde_json::from_str(&printed).unwrap();
+        let count = route_frames::measure(&played.report, "question", "answered").unwrap();
         assert_eq!(count["guest_ticks"], elapsed);
         assert_eq!(count["fields"], end - start);
         assert_eq!(count["flips"], 1);
@@ -1401,15 +1393,7 @@ mod rendered {
 
         // The frame counter reads the quiet report: three flips, of which
         // only the last shows another picture.
-        let report = scratch.file("quiet.json", &quiet.output.stdout);
-        let options = ["--start", "shown", "--end", "changed"];
-        let Some((status, printed, errors)) =
-            route_tool_output("route_frames.py", &options, &[&report])
-        else {
-            return;
-        };
-        assert_eq!((status, errors.as_str()), (0, ""), "{printed}");
-        let count: Value = serde_json::from_str(&printed).unwrap();
+        let count = route_frames::measure(&quiet.report, "shown", "changed").unwrap();
         let elapsed = ticks(&quiet.report, end as u32) - ticks(&quiet.report, start as u32);
         assert_eq!(count["guest_ticks"], elapsed);
         assert_eq!(count["fields"], end - start);
@@ -1419,15 +1403,10 @@ mod rendered {
         assert_eq!(count["vi_gamma_dither"], false);
         // And refuses the noisy one, whose digests would make every flip a
         // frame, with the option to record with.
-        let report = scratch.file("noisy.json", &noisy.output.stdout);
-        let (status, printed, errors) =
-            route_tool_output("route_frames.py", &options, &[&report]).unwrap();
-        assert_eq!((status, printed.as_str()), (2, ""), "{errors}");
-        assert!(
-            errors.ends_with(
-                "route_frames.py: error: VI gamma dither: record with --no-vi-gamma-dither\n"
-            ),
-            "{errors}"
+        let error = route_frames::measure(&noisy.report, "shown", "changed").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "VI gamma dither: record with --no-vi-gamma-dither"
         );
     }
 
@@ -1525,7 +1504,7 @@ mod rendered {
             flat(WHITE_LUMA),
         );
         let route = scratch.file("silent.route", route.as_bytes());
-        let reports = ["exact.json", "candidate.json", "fast.json"].map(|name| {
+        let [exact, candidate, fast] = [false, false, true].map(|fast| {
             let mut args = vec![
                 "--fields",
                 "24",
@@ -1533,41 +1512,27 @@ mod rendered {
                 "--route",
                 route.to_str().unwrap(),
             ];
-            if name == "fast.json" {
+            if fast {
                 args.push("--fast");
             }
             let (output, report) = run_json(&rom, &args);
             assert!(output.status.success(), "{report}");
             assert_eq!(report["audio"]["frames"], 512 + 4096);
-            scratch.file(name, &output.stdout)
+            report
         });
-        let Some((status, printed)) = route_tool(
-            "route_audio.py",
-            &["--align", "white", "--fields", "12"],
-            &[&reports[0], &reports[1]],
-        ) else {
-            return;
-        };
-        assert_eq!(status, 0, "{printed}");
-        let counts: Value = serde_json::from_str(&printed).unwrap();
-        assert_eq!(counts["reference_frames"], 4096);
-        assert_eq!(counts["candidate_frames"], 4096);
-        assert_eq!(counts["timing"], "same");
-        let options = ["--align", "white", "--fields", "12"];
-        let (status, printed) =
-            route_tool("route_audio.py", &options, &[&reports[0], &reports[2]]).unwrap();
-        assert_eq!(status, 0, "{printed}");
-        let counts: Value = serde_json::from_str(&printed).unwrap();
-        assert_eq!(counts["reference_frames"], 4096);
-        assert_eq!(counts["candidate_frames"], 4096);
-        assert_eq!(counts["timing"], "different");
-        let (status, printed, errors) =
-            route_tool_output("route_audio.py", &options, &[&reports[2], &reports[0]]).unwrap();
-        assert_eq!(status, 2);
-        assert!(printed.is_empty());
+        for (run, timing) in [(&candidate, "same"), (&fast, "different")] {
+            let counts = audio::compare(&exact, run, "white", 0, 12).unwrap();
+            assert_eq!(counts["verdict"], "pass");
+            assert_eq!(counts["reference_frames"], 4096);
+            assert_eq!(counts["candidate_frames"], 4096);
+            assert_eq!(counts["timing"], timing);
+        }
+        let error = audio::compare(&fast, &exact, "white", 0, 12).unwrap_err();
         assert!(
-            errors.contains("reference timing contract is not Exact"),
-            "{errors}"
+            error
+                .to_string()
+                .contains("reference timing contract is not Exact"),
+            "{error}"
         );
     }
 
@@ -1580,16 +1545,15 @@ mod rendered {
         mount: &'a str,
         export: &'a str,
         prefix: &'a str,
-        /// Tells `route_save.py` what is carried.
-        tool: &'a [&'a str],
+        /// If present, carry this port's Controller Pak across the boots.
+        pak: Option<u8>,
     }
 
     /// Run the save check's five runs on a guest that shows black, then
     /// white, then changes its save with `change_save` and the data in
     /// `list`: green if the new value in t6 is zero and red otherwise.
     /// `header` declares the save board. `exports` are the bytes each
-    /// replay must write. Return the reports and what the tool printed, or
-    /// `None` without python3.
+    /// replay must write. Read each actual report back from disk.
     fn route_save_control(
         scratch: &Scratch,
         change_save: Vec<u32>,
@@ -1597,7 +1561,7 @@ mod rendered {
         header: Option<&[u8; 4]>,
         carried: &Carried,
         exports: [&[u8]; 2],
-    ) -> Option<([PathBuf; 5], i32, String)> {
+    ) -> [PathBuf; 5] {
         let mut code = fill(QUESTION, QUESTION + PICTURE, 0xffff);
         code.extend(fill(RIGHT, RIGHT + PICTURE, GREEN));
         code.extend(fill(TOO_LATE, TOO_LATE + PICTURE, RED));
@@ -1692,16 +1656,16 @@ mod rendered {
         let (before, control) = capture("before", 0, exports[0], 1);
         let (after, reload) = capture("after", 1, exports[1], 0);
         let reports = [report, before, after, control, reload];
-        let (status, printed) = route_tool(
-            "route_save.py",
-            &[
-                &["--start", "white", "--end", "green", "--resume", "red"],
-                carried.tool,
-            ]
-            .concat(),
-            &reports.each_ref().map(PathBuf::as_path),
-        )?;
-        Some((reports, status, printed))
+        let progress = save::compare(
+            reports.iter().map(|p| load(p)),
+            "white",
+            "green",
+            "red",
+            carried.pak,
+        )
+        .unwrap();
+        assert_eq!(progress["verdict"], "pass", "{progress}");
+        reports
     }
 
     #[test]
@@ -1714,22 +1678,15 @@ mod rendered {
             mount: "--save",
             export: "--save-out",
             prefix: "",
-            tool: &[],
+            pak: None,
         };
-        let Some((_, status, printed)) = route_save_control(
+        route_save_control(
             &scratch,
             count_sram(),
             &[],
             Some(b"EDE\x30"), // 32 KiB SRAM
             &carried,
             [&sram_with(!0), &sram_with(0)],
-        ) else {
-            return;
-        };
-        assert_eq!(status, 0, "{printed}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&printed).unwrap()["verdict"],
-            "pass"
         );
     }
 
@@ -1789,90 +1746,37 @@ mod rendered {
             mount: "--controller-pak",
             export: "--pak-out",
             prefix: "1=",
-            tool: &["--pak", "1"],
+            pak: Some(1),
         };
-        let Some((reports, status, printed)) = route_save_control(
+        let reports = route_save_control(
             &scratch,
             count_pak(),
             &count_pak_frames(),
             None,
             &carried,
             [&[0xff; PAK_BYTES], &counted],
-        ) else {
-            return;
-        };
-        assert_eq!(status, 0, "{printed}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&printed).unwrap()["verdict"],
-            "pass"
         );
         // The cartridge has no save for the reader to fall back on, and the
         // card of another port is not this one.
-        let marks = ["--start", "white", "--end", "green", "--resume", "red"];
-        let paths = reports.each_ref().map(PathBuf::as_path);
-        for (options, refusal) in [
-            (&[][..], "invalid cartridge save record\n"),
-            (
-                &["--pak", "2"][..],
-                "need a Controller Pak in the chosen port\n",
-            ),
+        for (pak, refusal) in [
+            (None, "invalid cartridge save record"),
+            (Some(2), "need a Controller Pak in the chosen port"),
         ] {
-            let options = [&marks[..], options].concat();
-            let (status, printed, errors) =
-                route_tool_output("route_save.py", &options, &paths).unwrap();
-            assert_eq!((status, printed.as_str()), (2, ""), "{errors}");
-            assert!(errors.ends_with(refusal), "{errors}");
+            let error = save::compare(
+                reports.iter().map(|p| load(p)),
+                "white",
+                "green",
+                "red",
+                pak,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), refusal);
         }
     }
 
-    /// Run a route tool on the reports the headless command printed, and
-    /// expect nothing on its standard error.
-    fn route_tool(name: &str, options: &[&str], reports: &[&Path]) -> Option<(i32, String)> {
-        let (status, printed, errors) = route_tool_output(name, options, reports)?;
-        assert!(errors.is_empty(), "{options:?}: {errors}");
-        Some((status, printed))
-    }
-
-    /// Run a route tool: its exit status, standard output and standard
-    /// error, or `None` where there is no python3 to run it with.
-    fn route_tool_output(
-        name: &str,
-        options: &[&str],
-        reports: &[&Path],
-    ) -> Option<(i32, String, String)> {
-        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/bench")
-            .join(name);
-        assert!(tool.is_file(), "{}", tool.display());
-        let output = Command::new("python3")
-            .args(["-I", "-B"])
-            .arg(&tool)
-            .args(options)
-            .args(reports)
-            .output();
-        let output = match output {
-            Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                assert!(
-                    std::env::var_os("CI").is_none(),
-                    "python3 is needed to run tools/bench/{name}"
-                );
-                eprintln!("SKIPPED: no python3 to run tools/bench/{name} with");
-                return None;
-            }
-            Err(error) => panic!("python3: {error}"),
-        };
-        let errors = String::from_utf8(output.stderr).unwrap();
-        let printed = String::from_utf8(output.stdout).unwrap();
-        Some((
-            output.status.code().expect("an exit status"),
-            printed,
-            errors,
-        ))
-    }
-
-    fn compare(reference: &Path, candidate: &Path, options: &[&str]) -> Option<(i32, String)> {
-        route_tool("route_compare.py", options, &[reference, candidate])
+    fn summary(reference: &Value, candidate: &Value, options: ComparisonOptions) -> (bool, String) {
+        let result = compare(reference, candidate, options).unwrap();
+        (result.summary.passed(), format!("{}\n", result.summary))
     }
 
     #[test]
@@ -1915,13 +1819,10 @@ mod rendered {
             assert_eq!(boundary["event"], event);
             assert_eq!(boundary["request"], request);
         }
-        let path = scratch.file("reset.json", &output.stdout);
-        let Some((code, printed)) = compare(&path, &path, &["--json"]) else {
-            return;
-        };
         // Both clocks are valid. Matching at arming still fails alignment.
-        assert_eq!(code, 1, "{printed}");
-        let result: Value = serde_json::from_str(&printed).unwrap();
+        let outcome = compare(&report, &report, ComparisonOptions::default()).unwrap();
+        assert!(!outcome.summary.passed());
+        let result = serde_json::to_value(outcome).unwrap();
         assert_eq!(result["timing"], "same");
         assert_eq!(
             result["failures"],
@@ -1964,14 +1865,14 @@ mod rendered {
         assert_eq!(history[1]["request"], 0);
         let handover = history[1]["ticks"].as_u64().unwrap();
         assert!((1..ticks(&fast, 0)).contains(&handover));
-        let reference = scratch.file("exact.json", &plain_out.stdout);
-        let candidate = scratch.file("fast.json", &fast_out.stdout);
-        let options = ["--align", "question", "--window", "0", "--json"];
-        let Some((code, printed)) = compare(&reference, &candidate, &options) else {
-            return;
+        let options = ComparisonOptions {
+            align: Some("question"),
+            window: 0,
+            ..Default::default()
         };
-        assert_eq!(code, 0, "{printed}");
-        let result: Value = serde_json::from_str(&printed).unwrap();
+        let outcome = compare(&plain, &fast, options).unwrap();
+        assert!(outcome.summary.passed());
+        let result = serde_json::to_value(outcome).unwrap();
         assert_eq!(result["counts"]["within"], 2);
         assert_eq!(result["timing"], "different");
         assert_eq!(result["timing_requests_differ"], true);
@@ -2041,7 +1942,10 @@ mod rendered {
             ]
             .concat();
             let (output, _) = run_json(&rom, &arguments);
-            (output.status.code(), scratch.file(name, &output.stdout))
+            (
+                output.status.code(),
+                load(&scratch.file(name, &output.stdout)).unwrap(),
+            )
         };
         let (status, soon) = report("soon.json", &route, "40", &[]);
         assert_eq!(status, Some(0));
@@ -2056,9 +1960,9 @@ mod rendered {
         let (status, late_unmarked) = report("later-unmarked.json", &unmarked, "40", &later);
         assert_eq!(status, Some(0));
 
-        let Some((status, printed)) = compare(&soon, &late, &[]) else {
-            return;
-        };
+        let defaults = ComparisonOptions::default();
+        let outcome = compare(&soon, &late, defaults).unwrap();
+        let printed = format!("{outcome}\n");
         // The machines differ by the eight more fields the later one
         // counts before it asks. `counting` is the earliest action that
         // both matched, at request 0 on both, where it was armed: that
@@ -2071,7 +1975,7 @@ mod rendered {
         let noted = [0, 1, 0, 1];
         let within = [3, 3, 0, 0, 0];
         let armed = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 30);
-        assert_eq!(status, 1, "{printed}");
+        assert!(!outcome.summary.passed(), "{printed}");
         assert!(printed.ends_with(&armed), "{printed}");
         assert!(
             printed.contains("\nSetup differs, not judged: cheats\n"),
@@ -2083,14 +1987,27 @@ mod rendered {
             assert!(printed.contains(shown), "{shown}: {printed}");
         }
         // The counts alone name no action and no digest.
-        let (status, printed) = compare(&soon, &late, &["--counts-only"]).unwrap();
-        assert_eq!((status, printed.as_str()), (1, armed.as_str()));
+        assert_eq!(summary(&soon, &late, defaults), (false, armed.clone()));
         // A window of the difference holds the three, and one request
         // less does not.
-        let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "8"]).unwrap();
+        let (passed, printed) = summary(
+            &soon,
+            &late,
+            ComparisonOptions {
+                window: 8,
+                ..defaults
+            },
+        );
         let expected = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 8);
-        assert_eq!((status, printed), (1, expected));
-        let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "7"]).unwrap();
+        assert_eq!((passed, printed), (false, expected));
+        let (passed, printed) = summary(
+            &soon,
+            &late,
+            ComparisonOptions {
+                window: 7,
+                ..defaults
+            },
+        );
         let expected = counts(
             "fail (alignment_at_arming, outside_window)",
             COMPLETED,
@@ -2099,36 +2016,48 @@ mod rendered {
             noted,
             7,
         );
-        assert_eq!((status, printed), (1, expected));
+        assert_eq!((passed, printed), (false, expected));
         // Aligned at the question, the answer comes at the same request
         // after it on both machines. `counting` is left out: the
         // reference matched it before the question. `asked` is not, though
         // it is above the question in the file: both look for the white
         // picture, so the reference matched it at the question's own
         // request, and it is judged. Neither was armed at that request.
-        let aligned = ["--counts-only", "--align", "question", "--window", "0"];
-        let (status, printed) = compare(&soon, &late, &aligned).unwrap();
+        let aligned = ComparisonOptions {
+            align: Some("question"),
+            window: 0,
+            ..defaults
+        };
+        let (passed, printed) = summary(&soon, &late, aligned);
         let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [1, 0, 0, 1], 0);
-        assert_eq!((status, printed), (0, expected));
+        assert_eq!((passed, printed), (true, expected));
         // The later machine as the reference: the same, eight earlier.
-        let (status, printed) = compare(&late, &soon, &["--counts-only"]).unwrap();
-        assert_eq!((status, printed), (1, armed));
+        assert_eq!(summary(&late, &soon, defaults), (false, armed));
         // Without `counting`, `asked` is the earliest action that both
         // matched, and the first in the file of the two at that request.
         // Neither machine had asked when it was armed, so the default
         // alignment on it passes: the question and the answer are at the
         // same request after it on both machines.
-        let exact = ["--counts-only", "--window", "0"];
+        let exact = ComparisonOptions {
+            window: 0,
+            ..defaults
+        };
         let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [0, 0, 0, 1], 0);
-        let (status, printed) = compare(&soon_unmarked, &late_unmarked, &exact).unwrap();
-        assert_eq!((status, printed), (0, expected.clone()));
-        let (status, printed) = compare(&late_unmarked, &soon_unmarked, &exact).unwrap();
-        assert_eq!((status, printed), (0, expected));
+        assert_eq!(
+            summary(&soon_unmarked, &late_unmarked, exact),
+            (true, expected.clone())
+        );
+        assert_eq!(
+            summary(&late_unmarked, &soon_unmarked, exact),
+            (true, expected)
+        );
 
         // The same facts as JSON.
-        let (status, printed) = compare(&soon, &late, &["--json", "--align", "question"]).unwrap();
-        assert_eq!(status, 0, "{printed}");
-        let result: Value = serde_json::from_str(&printed).unwrap();
+        let options = ComparisonOptions {
+            align: Some("question"),
+            ..defaults
+        };
+        let result = serde_json::to_value(compare(&soon, &late, options).unwrap()).unwrap();
         assert_eq!(result["format"], "pinch64-route-comparison");
         assert_eq!(result["verdict"], "pass");
         assert_eq!(result["program_sha256"], digests[0]);
@@ -2169,7 +2098,7 @@ mod rendered {
 
         // A candidate that ran out of requests fails, with the three
         // actions it did not match. `counting` is still the alignment.
-        let (status, printed) = compare(&soon, &short, &["--counts-only"]).unwrap();
+        let (passed, printed) = summary(&soon, &short, defaults);
         let expected = counts(
             "fail (candidate_budget_exhausted, alignment_at_arming, not_reached)",
             ["completed", "budget_exhausted"],
@@ -2178,9 +2107,9 @@ mod rendered {
             noted,
             30,
         );
-        assert_eq!((status, printed), (1, expected));
+        assert_eq!((passed, printed), (false, expected));
         // As the reference it is no scoring run.
-        let (status, printed) = compare(&short, &soon, &["--counts-only"]).unwrap();
+        let (passed, printed) = summary(&short, &soon, defaults);
         let expected = counts(
             "fail (reference_not_completed, alignment_at_arming, reference_missing)",
             ["budget_exhausted", "completed"],
@@ -2189,7 +2118,7 @@ mod rendered {
             noted,
             30,
         );
-        assert_eq!((status, printed), (1, expected));
+        assert_eq!((passed, printed), (false, expected));
 
         // A copy of the route with one idle request more before its press
         // is another file with the same actions, which only
@@ -2208,13 +2137,14 @@ mod rendered {
         let (status, soon_idle) = report("soon-idle.json", &copy, "40", &[]);
         assert_eq!(status, Some(0));
         let differ = |line: String| line.replace('\n', ", route files differ\n");
-        let same = ["--same-actions", "--counts-only", "--align", "question"];
-        let options = [&same[..], &["--window", "1"]].concat();
-        let (status, printed) = compare(&soon, &soon_idle, &options).unwrap();
+        let same = ComparisonOptions {
+            same_actions: true,
+            ..aligned
+        };
+        let (passed, printed) = summary(&soon, &soon_idle, ComparisonOptions { window: 1, ..same });
         let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(1), [1, 0, 0, 0], 1);
-        assert_eq!((status, printed), (0, differ(expected)));
-        let options = [&same[..], &["--window", "0"]].concat();
-        let (status, printed) = compare(&soon, &soon_idle, &options).unwrap();
+        assert_eq!((passed, printed), (true, differ(expected)));
+        let (passed, printed) = summary(&soon, &soon_idle, same);
         let expected = counts(
             "fail (outside_window)",
             COMPLETED,
@@ -2223,12 +2153,11 @@ mod rendered {
             [1, 0, 0, 0],
             0,
         );
-        assert_eq!((status, printed), (1, differ(expected)));
+        assert_eq!((passed, printed), (false, differ(expected)));
         // One file is compared as before, with the option or without.
-        let (status, printed) =
-            compare(&soon, &late, &[&same[..], &["--window", "0"]].concat()).unwrap();
+        let (passed, printed) = summary(&soon, &late, same);
         let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [1, 0, 0, 1], 0);
-        assert_eq!((status, printed), (0, expected));
+        assert_eq!((passed, printed), (true, expected));
     }
 
     #[test]

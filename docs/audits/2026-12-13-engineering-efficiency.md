@@ -150,7 +150,7 @@ reviewed heads, guarded merges and integrated verification.
 
 ### Benchmark failure localization
 
-The [existing comparator](../../tools/bench/bench.py) already held both reports
+The [existing comparator](https://github.com/boburning/pinch64/blob/b9ee4dff1c5ad963d82145a48764ead99ed5f8c6/tools/bench/bench.py) already held both reports
 but exited with only `cartridge report differs from BUILD`. It now preserves
 the same canonical JSON equality and nonzero failure, adding one deterministic
 JSON Pointer with bounded escaped baseline/current previews. Sorted object keys

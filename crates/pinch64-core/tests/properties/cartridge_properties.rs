@@ -13,7 +13,7 @@ const BOOT_BYTES: usize = 0x1000;
 
 #[test]
 fn cartridge_layout_matches_the_shared_catalog_vectors() {
-    // tools/bench/test_cartridge_layout.py consumes these same synthetic dumps.
+    // pinch64-artifacts::cartridge consumes these same synthetic dumps.
     for line in include_str!("../fixtures/cartridge-layout.txt").lines() {
         if line.starts_with('#') {
             continue;

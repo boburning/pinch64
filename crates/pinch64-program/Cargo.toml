@@ -1,0 +1,26 @@
+[package]
+name = "pinch64-program"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+pinch64-artifacts = { path = "../pinch64-artifacts" }
+rand_mt = { version = "6.1.0", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+pinch64-fixtures = { path = "../pinch64-fixtures" }
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Keep the private directory and child-written trial/route artifacts owner-only.
+rustix = { workspace = true, features = ["process", "fs", "thread"] }

@@ -51,6 +51,9 @@ confidence-threshold = 0.93
 # matches a crate, so do not add a versioned entry for these crates. Other
 # exceptions stay scoped to the evaluated version. Preserve upstream notices.
 exceptions = [
+    # Shift JIS titles in the private survey. Preserve the WHATWG data
+    # notice with encoding_rs. This dependency belongs only to the bench tool.
+    { crate = "encoding_rs@0.8.44", allow = ["BSD-3-Clause"] },
     # Player graph, including tests and target-specific dependencies.
     # Select GPLv3 for Slint. Keep notices and corresponding source with
     # the distribution as described in docs/DEPENDENCIES.md.

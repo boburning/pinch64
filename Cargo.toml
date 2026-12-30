@@ -2,6 +2,10 @@
 members = [
     "crates/pinch64-android",
     "crates/pinch64-android-tools",
+    "crates/pinch64-artifacts",
+    "crates/pinch64-bench",
+    "crates/pinch64-catalog",
+    "crates/pinch64-catalog-check",
     "crates/pinch64-ci",
     "crates/pinch64-core",
     "crates/pinch64-desktop",
@@ -13,11 +17,14 @@ members = [
     "crates/pinch64-native",
     "crates/pinch64-package",
     "crates/pinch64-player",
+    "crates/pinch64-program",
     "crates/pinch64-project",
     "crates/pinch64-slint",
     "crates/pinch64-rdp",
     "crates/pinch64-repo",
     "crates/pinch64-room",
+    "crates/pinch64-route",
+    "crates/pinch64-site",
     "crates/pinch64-sdl",
     "crates/pinch64-windows",
     "crates/pinch64-xtask",
@@ -44,11 +51,13 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+ctrlc = "3.5.4"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
 image = { version = "0.25.10", default-features = false }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std"] }
+percent-encoding = "2.3.2"
 png = "0.18.1"
 regex = "1.13.2"
 roxmltree = "0.21.3"
@@ -57,7 +66,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 signal-hook = { version = "0.4.6", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+unicase = "2.10.0"
+url = "2.5.9"
 walkdir = "2.5.0"
+which = "8.0.7"
+windows = "0.101.0"
 windows-sys = "0.101.0"
 x11rb = "0.14.0"
 # The host uses the upstream unstable ZipIterable API.
@@ -74,3 +87,8 @@ serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 tempfile = { version = "3.27.0", default-features = false }
+
+# Even a cache hit rechecks the cartridge and both executable identities.
+# Keep those checks practical for normal cargo xtask and test builds.
+[profile.dev.package.sha2]
+opt-level = 1

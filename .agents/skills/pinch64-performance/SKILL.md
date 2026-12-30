@@ -19,7 +19,7 @@ workload markers, correctness and continuation. Requested fields, presented
 frames and host latency measure different things. Verify native work and
 fallback for JIT claims. Keep headless rates separate from gameplay FPS.
 
-- For same-engine comparisons use the [benchmark harness](../../../tools/bench/bench.py)
+- For same-engine comparisons use `cargo xtask bench run`
   with an affected public control and workload-appropriate timeout. Inspect
   JSON fingerprints, samples, ordering and output comparisons.
 - Across the exact and fast engines compare [declared routes](../../../docs/TESTING.md#routes), not equal state.

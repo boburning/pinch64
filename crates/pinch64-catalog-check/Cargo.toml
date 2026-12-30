@@ -1,0 +1,19 @@
+[package]
+name = "pinch64-catalog-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Compare hardware and cartridge tables without building the emulator"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pinch64-artifacts = { path = "../pinch64-artifacts" }
+pinch64-catalog = { path = "../pinch64-catalog" }
+regex.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

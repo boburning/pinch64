@@ -36,20 +36,7 @@ prepare the same version with the reference filters above. From the
 checkout root, inspect the changes and regenerate the ID lines locally.
 
 ```sh
-python3 -I -B - /path/to/filtered.dat <<'PY'
-import hashlib, json, pathlib, runpy, sys
-catalog = runpy.run_path("tools/site/catalog.py")
-manifest, rows = catalog["load_catalog"](pathlib.Path("."))
-data = pathlib.Path(sys.argv[1]).read_bytes()
-version, filtered = catalog["parse_dat"](data)
-known = {row["id"]: row["sha1"] for row in rows}
-if version != manifest["version"] or any(known.get(r["id"]) != r["sha1"] for r in filtered):
-    raise SystemExit("The two exports disagree")
-ids = sorted(r["id"] for r in filtered)
-print("catalog_sha256", manifest["sha256"])
-print("filtered_sha256", hashlib.sha256(data).hexdigest())
-print(",\n".join("    " + json.dumps(ids[i:i+12])[1:-1] for i in range(0, len(ids), 12)))
-PY
+cargo xtask catalog retail /path/to/filtered.dat
 ```
 
 Review the output before replacing the two digests and `filtered_ids`.

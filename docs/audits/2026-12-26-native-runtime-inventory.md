@@ -32,7 +32,7 @@ establishes build or runtime compatibility.
 ## Order and evidence
 
 1. **Plan writer.** Copy B's two planner files. Main and B have the same
-   [map reader](../../tools/bench/map_share.py). Test big-endian words, allowed
+   [map reader](https://github.com/boburning/pinch64/blob/b9ee4dff1c5ad963d82145a48764ead99ed5f8c6/tools/bench/map_share.py). Test big-endian words, allowed
    relocation fields, duplicate lines versus distinct variants at one address,
    out-of-image counts, malformed input and refusal to overwrite. Add explicit
    Python discovery under `research/pinch64-hybrid/tools` to

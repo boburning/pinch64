@@ -121,26 +121,39 @@ No task manager, global shell hook or container is required. See the
 [setup comparison](audits/2026-12-30-rust-first.md#provisioning-decision)
 for tool ownership, timings and limits.
 
-### Python for contributors
+### Program and evidence tools
 
-While the remaining benchmark, native research, conformance, desktop,
-site and catalog checks use Python, run their discovery commands from
-the checkout root with Python **3.11 or newer** (`python` on Windows).
-The native map tools use standard-library `tomllib`. For example, use
-`python3 -I -B -m unittest discover -s tools/bench` for the benchmark suite.
-Setup, hooks, CI selection, issue tracking, package checks and the
-[Android checker](../android/README.md#checks) use Rust. Some upstream
-builds still need their own interpreter, including Meson in the Alpine
-[AppImage build](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+- Start with `cargo xtask program --help` for cartridge images, code
+  origins, maps, coverage, exploration and the [native plan and trial](../tools/bench/README.md#compile-a-native-function-plan).
+  Keep the maps, logs, plans, journals and binaries for private inputs local.
+- Use `cargo xtask bench --help` for [measurements](../tools/bench/README.md),
+  surveys, replay, player reports and route comparisons. Use `cargo xtask roms DIR`
+  for public inputs. Compiling a measurement tool never builds the emulator
+  under test. Select and stage the intended emulator separately.
+- Use `cargo xtask catalog --help` for the pinned input checks and
+  `cargo xtask site --help` to [generate the site locally](../tools/site/README.md#local-verification).
+  Generation uses local files. Only the publication workflow fetches release
+  metadata for deployment.
+- Run `cargo xtask ci verify tools` to check the developer packages and
+  `cargo xtask ci verify hybrid` on Linux x86-64 with the native prerequisites
+  to exercise the production planners, loaded functions and negative controls.
+  Use `cargo xtask skills` after editing agent instructions.
 
-Before running `tools/bench` tests, check where Python creates temporary
-directories with `python3 -I -B -c "import tempfile; print(tempfile.gettempdir())"`.
 Some synthetic replay tests exercise the same privacy checks as private
 inputs. A directory under any Git checkout, even an ignored directory in
 a linked worktree, can fail those checks. If needed, set `TMPDIR`, `TEMP`
 and `TMP` for the test process to the same fresh, private, absolute directory
 outside all checkouts. Verify the path again and remove only your own
 temporary directory after the tests finish.
+
+### Python for contributors
+
+The desktop control and conformance harnesses still use the standard
+library. Use Python 3.11 or newer for `python3 -I -B -m unittest discover -s
+tools/desktop-control` and the same command for `conformance/nemu64-test`.
+The virtual pad and shader-bank utilities use Python too. Some upstream
+builds need their own interpreter, including Meson in the Alpine
+[AppImage build](DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
 
 ## Portable local and cloud development
 
@@ -1315,8 +1328,11 @@ Run `cargo xtask ci verify --help` to list steps that require more than
 a process exit status. For example, `cargo xtask ci verify hybrid` runs
 the seed case and the CPU, RSP and machine suites with their
 [required names](../crates/pinch64-ci/src/verify/) and the wrong-instruction
-negative control. When a test moves, update those lists with the replacement
-evidence. Keep the same step names in the workflows that consume them.
+negative control. It then builds the hybrid executable in the test profile
+and requires the [native controls](../crates/pinch64-program/tests/native.rs)
+for compilation, trial, replay, fallback and rebuilding. The four trial verdict
+and command checks in `verify tools` also run on documentation-only changes.
+When a test moves, update those lists with the replacement evidence. Keep the same step names in the workflows that consume them.
 `rdp-selection` accepts one lavapipe manifest via `VK_DRIVER_FILES` or uses
 the system install. The workflow owns the isolated tmpfs for
 `room-full-disk`. Run that step only with a dedicated, empty 1 MiB test
@@ -1339,14 +1355,15 @@ long job well under its 20-minute timeout: when one grows near it, move steps
 or split it rather than raising the limit. Together the jobs check
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.rs)
-can omit native package setup and Rust lint/build/test execution only for two
+can omit native package setup and emulator lint/build/test execution only for two
 kinds of complete tested merge diff.
 
 - Only additions or edits to regular Markdown under `docs/` or the root
   `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`.
 - A modification of the existing regular `docs/compatibility.json` alone.
-  The [site tests](../tools/site/test_build.py) validate and render the live
-  inventory. Mixing an inventory edit with any other change runs full CI.
+  The [site tests](../crates/pinch64-site/tests/publication.rs) validate and
+  render the live inventory. Mixing an inventory edit with any other change
+  runs full CI.
 
 For PRs to `main`, the selection step checks the tested merge and both parents
 against the event, extracts the base commit's single Rust source with Git and
@@ -1375,7 +1392,7 @@ native coverage. Each commit still needs its own repository checks and
 Whitespace, repository tool tests (including offline hooks and selector),
 workflow lint, Rust formatting and the dependency ban, license and source
 policy always run. Reproduce the developer tool tests on Linux with Git,
-Bash, `jq` and `cargo xtask ci verify tools`. This runs one locked Cargo
+Bash, `jq`, Node.js for the browser matcher and `cargo xtask ci verify tools`. This runs one locked Cargo
 selection under the development profile. The [same list](../crates/pinch64-ci/src/verify/workspace.rs)
 excludes those packages from the emulator test step. Unknown inputs,
 deletions, renames, nonregular files, an unexpected checkout or an unavailable
@@ -1559,7 +1576,11 @@ needs its own profile-guided build, offline rebuild and installed checks.
 The session workflow exercises generated core code, headless cartridge replay,
 libretro writes and offscreen SDL control with virtual pads, including stick
 center, disconnect pause and seat reconnect. It checks Windows file sharing
-and overlapping writes. The service workflow tests the player without
+and overlapping writes. Under `cargo xtask ci verify windows-bench` it
+also checks process contention, recovery from a terminated mutex owner,
+synchronous child status and independent wall and CPU readings. Reserve the
+real lease test for a dedicated Windows runner. The timing fixtures do
+not exercise a live player. The service workflow tests the player without
 Slint, with profile conflicts and numbered card recovery.
 Verify the run's SHA, toolchain, named passes and outcome. Rendered
 sessions, physical controls and audio need separate evidence.

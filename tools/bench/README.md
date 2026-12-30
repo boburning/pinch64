@@ -117,7 +117,7 @@ checksums before comparing them.
 ```sh
 (cd "$comparison/base" && sha256sum -c SHA256SUMS) &&
 (cd "$comparison/candidate" && sha256sum -c SHA256SUMS) &&
-python3 -I tools/bench/bench.py --runs 4 --baseline 1 "$comparison/compute.z64" \
+cargo xtask bench run --runs 4 --baseline 1 "$comparison/compute.z64" \
   "$comparison/base/pinch64" "$comparison/candidate/pinch64"
 ```
 
@@ -125,12 +125,15 @@ Keep both build directories until the copies, checksum checks and comparisons
 finish. Preserve the comparison directory and results before following
 [build output cleanup](../../docs/DEVELOPMENT.md#build-output-cleanup) in each checkout.
 
-`bench.py` rotates build order each round and uses the best wall time for
+`cargo xtask bench run` rotates build order each round and uses the best wall time for
 each build. Treat that rate as a ceiling. For a performance decision,
 use `--baseline` to report paired median changes and the observed range
 alongside unchanged repeats. It counts completed VI fields and
 compares guest ticks per wall second to the nominal guest clock.
 Guest ticks include stalls and idle advancement.
+Each process sample runs from launch through exit on a monotonic clock.
+The child writes its report and diagnostics to separate temporary files.
+The runner hashes the builds and reads those files outside the timed interval.
 A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
@@ -141,7 +144,7 @@ For unattended comparisons, save the per-round wall times and set a host
 timeout for each cartridge invocation.
 
 ```sh
-python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json --baseline 1 \
+cargo xtask bench run --fields 15 --runs 4 --timeout 30 --format json --baseline 1 \
   "$comparison/compute.z64" "$comparison/base/pinch64" \
   "$comparison/candidate/pinch64" > "$comparison/compute-comparison.json"
 ```
@@ -192,7 +195,7 @@ with relative changes formatted as percentages. A single pair is explicitly
 labeled descriptive in text; its count is `1` and its median, minimum and
 maximum are the same observed value. The summaries use the rounds already
 collected by this invocation, with no additional runs or saved-report import.
-Python's standard-library `statistics.median` supplies the medians.
+For an even sample count each median averages the two middle values.
 
 Timing samples used for paired summaries must be positive and finite;
 overflowed changes fail without a summary.
@@ -204,6 +207,8 @@ same hashes after the last sample. Use the staged copies for the entire run
 and match the reported hashes to the recorded build hashes. A changed
 executable, timeout, failed invocation, or different guest report exits nonzero
 and leaves no summary on stdout. Choose a host timeout for the workload.
+Forced termination has a separate five-second grace period. An unconfirmed
+worker exit stops subsequent launches, including survey retries and sweeps.
 
 A differing common report includes one JSON Pointer and bounded, escaped
 baseline/current values on stderr, for example `/fields/1/audio/sha256`.
@@ -689,8 +694,9 @@ Linux monotonic advanced about 90% of native Windows performance-counter
 (QPC) elapsed time while Linux monotonic raw was near 100%. Earlier
 Linux timing claims without agreement were withdrawn. This does not make
 raw universally authoritative or establish a fixed correction multiplier.
-The opt-in `wsl_clock.py` brackets an existing timed command using both
-Linux clocks and native Windows QPC. It does not change host clock settings,
+The opt-in [`cargo xtask bench wsl-clock`](../../crates/pinch64-bench/src/wsl_clock.rs)
+brackets an existing timed command using both Linux clocks and native
+Windows QPC. It does not change host clock settings,
 player clocks, the command, or any CI/release requirement.
 
 On the actual WSL host, with the existing benchmark reservation and
@@ -701,7 +707,7 @@ and keep the workload's own output and other measurement evidence:
 
 ```sh
 : "${clock_tolerance_percent:?choose the claim-specific tolerance first}"
-python3 -I tools/bench/wsl_clock.py --tolerance-percent "$clock_tolerance_percent" \
+cargo xtask bench wsl-clock --tolerance-percent "$clock_tolerance_percent" \
   --out "$comparison/clock.json" -- \
   "$comparison/candidate/pinch64" cartridge run --fields 120 --format json \
     "$comparison/compute.z64" > "$comparison/run.json"
@@ -713,6 +719,11 @@ timeout, and preserves its stdout/stderr. Record its identity, revision,
 host, workload and actual interval separately. It does not log arguments,
 paths or workload output in the evidence. The report file cannot overwrite
 an old one; an interrupted/incomplete JSON is not evidence.
+
+Each PowerShell sample has a 15-second deadline covering output and exit.
+A late or unclosed pipe invalidates the sample. An invalid first sample
+prevents the workload from starting. This deadline only applies to the
+helper. The command still owns its own timeout.
 
 Two native PowerShell reads use high-resolution Windows `Stopwatch` QPC
 ticks and frequency, immediately bracketed by Linux `CLOCK_MONOTONIC`
@@ -757,8 +768,9 @@ Windows [player QPC measurements](#measure-a-continuous-installed-windows-interv
 If agreement is not shown, label Linux clock values as clock readings,
 not qualifying wall-time evidence.
 
-The public tests use authored arithmetic and a Linux stand-in for native
-QPC, not a real WSL clock check. The runner with the actual host reservation
+The public [bounds tests](../../crates/pinch64-bench/src/wsl_clock/bounds/tests.rs)
+use authored intervals and the [CLI tests](../../crates/pinch64-bench/tests/clock.rs)
+use a Linux stand-in for native QPC. The runner with the actual host reservation
 must exercise Windows interop and record the observed bounds for its
 own workload before relying on this method there.
 
@@ -782,11 +794,11 @@ Report a timed comparison with its interval. Put the per-round measurements
 of both sides, in one unit, in a JSON file:
 
 ```json
-{"rounds": [{"baseline": 5.51, "candidate": 5.84}, {"baseline": 5.90, "candidate": 5.60}]}
+{"rounds": [{"baseline": 5.51, "candidate": 5.84}, {"baseline": 5.90, "candidate": 5.60}, {"baseline": 5.75, "candidate": 5.65}]}
 ```
 
 ```sh
-python3 -I -B tools/bench/paired_ratio.py rounds.json --threshold 1.02 \
+cargo xtask bench paired-ratio rounds.json --threshold 1.02 \
   --control same-build.json --resolve 1.03
 ```
 
@@ -825,16 +837,23 @@ workload that were measured.
 
 ### Classify where fetched code came from
 
+From the repository root, `cargo xtask program --help` lists the offline
+preparation and analysis commands. They use [`pinch64-program`](../../crates/pinch64-program/src/lib.rs)
+without building the emulator. Build the indicated headless binaries
+separately for guest runs. `cargo test --locked -p pinch64-program` runs
+the authored parser, generator and process controls. Keep private inputs,
+reports, dumps and work directories outside the checkout.
+
 `cartridge run --code-record FILE` lists the instruction-cache lines a run
 fetched and the cartridge loads before them
-([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares the
+([TESTING.md](../../docs/TESTING.md)). `code-origin` compares the
 record with the image that was run and prints counts (and, with stores,
 guest PCs) but no game bytes.
 
 ```sh
 target/release/pinch64 cartridge run --render --fields 1200 \
   --code-record "$work/code.jsonl" IMAGE.z64
-python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
+cargo xtask program code-origin "$work/code.jsonl" IMAGE.z64
 ```
 
 Use the same big-endian z64 image. Add `--code-stores` to the run to
@@ -905,14 +924,14 @@ them. Duplicate observations count separately either way.
 
 `cartridge run --retire-record FILE` counts the CPU instructions that
 retired in a run and the instructions that calls went to
-([TESTING.md](../../docs/TESTING.md)). `map_share.py` reads that record, a
+([TESTING.md](../../docs/TESTING.md)). `map-share` reads that record, a
 code map and the image the map describes. It prints the share of the
 retired instructions that lie inside mapped functions.
 
 ```sh
 target/release/pinch64 cartridge run --render --route "$work/play.route" \
   --fields 20000 --retire-from 600 --retire-record "$work/retire.json" IMAGE.z64
-python3 -I tools/bench/map_share.py "$work/retire.json" MAP.toml IMAGE.z64
+cargo xtask program map-share "$work/retire.json" MAP.toml IMAGE.z64
 ```
 
 The map is in N64Recomp's symbol-file format, as `Context::from_symbol_file`
@@ -921,8 +940,8 @@ reads it in `src/config.cpp` at commit
 `rom`, `vram` and `size`, a `functions` array whose entries have `name`,
 `vram` and `size`, and an optional `relocs` array whose entries have `type`,
 `vram` and `target_vram`. Inline arrays, as N64Recomp's `--dump-context`
-writes them, and `[[section.functions]]` tables read the same. The tool
-needs Python 3.11 or later for `tomllib`.
+writes them, and `[[section.functions]]` tables read the same. The planner,
+builder and both scorers use the [same Rust reader](../../crates/pinch64-program/src/map.rs).
 
 The measure serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md).
@@ -1075,15 +1094,15 @@ relocation, or claim the wrong overlay under full-word relocations.
 
 ### Write a native function plan
 
-[`native_plan.py`](../../research/pinch64-hybrid/tools/native_plan.py)
+[`native-plan`](../../crates/pinch64-program/src/map.rs)
 uses the [same map reader](#measure-the-share-of-a-run-inside-a-code-map).
 Give it the big-endian image the map's `rom` offsets refer to, including
-any [derived segments](#derive-an-image-from-guest-memory). Use Python 3.11
-or later and a new output path in a private work directory.
+any [derived segments](#derive-an-image-from-guest-memory). Choose a new
+output path in a private directory.
 
 ```sh
-python3 -I research/pinch64-hybrid/tools/native_plan.py MAP.toml IMAGE.z64 "$work/plan"
-python3 -I -B -m unittest discover -v -s research/pinch64-hybrid/tools
+cargo xtask program native-plan MAP.toml IMAGE.z64 "$work/plan"
+cargo test --locked -p pinch64-program --test commands
 ```
 
 Each line gives a hexadecimal function address, a space and comma-separated
@@ -1152,8 +1171,8 @@ with freshly compiled guest functions.
 
 ```sh
 cargo test --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
-cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
-python3 -I -B research/pinch64-hybrid/tools/check_native_build.py target/debug/pinch64-hybrid -v
+CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo build --locked --profile test -p pinch64-headless --features hybrid --bin pinch64-hybrid
+cargo test --locked -p pinch64-program --test native -- build:: --ignored --test-threads 1
 ```
 
 ### Load fresh CPU functions
@@ -1912,9 +1931,9 @@ reports, identities, logs and diagnostics private.
 
 ```sh
 umask 077
-cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
+CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo build --locked --profile test -p pinch64-headless --features hybrid --bin pinch64-hybrid
 bin=target/debug/pinch64-hybrid
-python3 -I -B research/pinch64-hybrid/tools/check_native_run.py "$bin" -v
+cargo test --locked -p pinch64-program --test native -- cartridge:: --ignored --test-threads 1
 "$bin" cartridge run --fields 2 "$rom" --record "$private/run" > "$private/control.json"
 "$bin" cartridge run --fields 2 "$rom" --plan "$plan" > "$private/candidate.json"
 "$bin" cartridge bus-replay --identity "$private/run/identity.json" \
@@ -1980,8 +1999,7 @@ Use new names for both. The file contains guest instructions. Never put
 either file in Git or public diagnostics.
 
 ```sh
-tools=research/pinch64-hybrid/tools
-python3 -I -B "$tools/check_fallback.py" "$bin" -v
+cargo test --locked -p pinch64-program --test native -- fallback:: --ignored --test-threads 1
 (
   umask 077
   set -C
@@ -2045,7 +2063,7 @@ byte order or repeat `--derived-image` with the original derived bytes.
 (
   umask 077
   set -C
-  python3 -I -B tools/bench/map_build.py --no-sweep \
+  cargo xtask program map-build --no-sweep \
     --fallback-record "$private/words.json" "$private/observed.json" \
     --holdout "$private/fixed.retire.json" --out "$private/expanded.toml" \
     "$image" "$private/first.retire.json" > "$private/comparison.json"
@@ -2104,10 +2122,9 @@ The check isolates its new function, executes it live and in replay, and
 changes one word to check stale-code refusal.
 
 ```sh
-cargo build --locked -p pinch64-headless
-cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
-python3 -I -B research/pinch64-hybrid/tools/check_map_fallback.py \
-  target/debug/pinch64 target/debug/pinch64-hybrid -v
+cargo build --locked -p pinch64-headless --bin pinch64
+CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo build --locked --profile test -p pinch64-headless --features hybrid --bin pinch64-hybrid
+cargo test --locked -p pinch64-program --test native -- rebuild:: --ignored --test-threads 1
 ```
 
 ### Run the public native trial
@@ -2116,13 +2133,21 @@ Use the [same research setup](#run-and-replay-a-cartridge-from-the-research-cli)
 From the repository root run the tool tests and the real public workload.
 
 ```sh
-tools=research/pinch64-hybrid/tools
-python3 -I -B -m unittest discover -v -s "$tools"
-cargo build --locked -p pinch64-headless --features hybrid --bin pinch64-hybrid
-python3 -I -B "$tools/check_native_trial.py" target/debug/pinch64-hybrid -v
+cargo test --locked -p pinch64-program
+export CARGO_PROFILE_TEST_OPT_LEVEL=1
+cargo build --locked -p pinch64-headless --bin pinch64
+cargo build --locked --profile test -p pinch64-headless --features hybrid --bin pinch64-hybrid
+cargo test --locked -p pinch64-program --test native -- --ignored --test-threads 1 --show-output
 ```
 
-The [public check](../../research/pinch64-hybrid/tools/check_native_trial.py)
+The last command runs the [public controls](../../crates/pinch64-program/tests/native.rs)
+for builds, live and replay execution, fallback, map rebuilding and both
+trial outcomes. They use sibling `pinch64` and `pinch64-hybrid` binaries
+in the same Cargo target directory. Use the optimized test profile for the
+20-field console control. A debug build can exceed its process deadline. These controls also need Clang and GNU `readelf`. Add
+`trial::` after `--` for just the two trial outcomes.
+
+The [public check](../../crates/pinch64-program/tests/native/trial.rs)
 packages the authored guest from the CLI tests as a big-endian MIPS ELF
 with the [production IPL3](../../crates/pinch64-core/tests/fixtures/README.md#libdragon-ipl3-production-image).
 Its own exception handler returns from four syscalls. The CPU runs a
@@ -2139,13 +2164,13 @@ Use a new work directory for each invocation.
 
 ```sh
 umask 077
-python3 -I -B "$tools/native_trial.py" --binary target/debug/pinch64-hybrid \
+cargo xtask program native-trial --binary target/debug/pinch64-hybrid \
   --map "$map" --image "$image" --work "$private/trial" --fields 2 "$rom"
 ```
 
 Keep the JSON, inputs and work directory private. The tool removes
-`PINCH64*` settings from child environments and invokes `native_plan.py`
-once. It records the interpreter, runs the same workload with fresh CPU
+`PINCH64*` settings from child environments and builds the plan once
+with the same Rust map reader. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
 Each live report must declare Fast v4 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
@@ -2155,7 +2180,7 @@ the same receipt. Missing or conflicting evidence prevents a verdict.
 The tool keeps the receipt and
 private diagnostics. Add `--keep-log` to keep the bus stream after replay.
 
-The [trial](../../research/pinch64-hybrid/tools/native_trial.py) preserves
+The [trial](../../crates/pinch64-program/src/native.rs) preserves
 [the nine conditions](../../docs/audits/2026-12-26-native-runtime-inventory.md#public-trial-acceptance).
 Both live commands must succeed, their nonempty final state digests must
 match, their entire reports must match and retired and fault counts
@@ -2177,13 +2202,16 @@ workload cannot qualify performance, adoption or a release.
 For a prepared run, [rebuild from fallback](#rebuild-a-map-from-fallback)
 with the original records and a separate run receipt.
 
-`map_build.py` builds the map that `map_share.py` scores. It reads the
+`map-build` builds the map that `map-share` scores. It reads the
 cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)
 of it, writes a new symbol file and prints counts. It reads no
-decompilation, symbol table or key.
+decompilation, symbol table or key. The builder and scorer both check
+retirement totals and v2 idle rows. A listed row must have a positive
+count. The first comment in the emitted map keeps its historical tool
+name so existing fallback receipts still bind the same map bytes.
 
 ```sh
-python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 \
+cargo xtask program map-build --out "$work/MAP.toml" IMAGE.z64 \
   "$work/first.retire.json" "$work/second.retire.json"
 ```
 
@@ -2387,13 +2415,13 @@ vectors and the assembly entry code, are not compared.
 
 ### Check a code map against a decompilation key
 
-`map_key.py` compares the function starts of a code map with a key: a list
-of the functions that a decompilation of the same game names. It reads the
-map, the image that the map's `rom` offsets refer to and the key, and
+`map-key` compares the function starts in a code map with a list of
+functions named by a decompilation of the same game. It reads that key,
+the map and the image that the map's `rom` offsets refer to, then
 prints counts.
 
 ```sh
-python3 -I tools/bench/map_key.py MAP.toml IMAGE.z64 KEY.json
+cargo xtask program map-key MAP.toml IMAGE.z64 KEY.json
 ```
 
 It serves the second half of gate A1 of the
@@ -2667,25 +2695,25 @@ output of a private game. The output holds counts and no name. Messages
 never repeat a path, a section name or a function name. `lowest_absent`
 names guest addresses. Report only authorized counts.
 
-The public control is `test_map_key.py`, on authored images with
+The [public control](../../crates/pinch64-program/tests/key.rs) uses authored images with
 hand-counted expectations. One case checks a map that the builder made.
 
 ### Explore a cartridge from snapshots
 
-`explore.py` makes the retire records that `map_build.py` reads, without a
+`explore` makes the retire records that `map-build` reads, without a
 route. It serves [#1894](https://github.com/boburning/pinch64/issues/1894):
 try inputs from snapshots, keep the inputs that reach unseen code and
 repeat from there.
 
 ```sh
-python3 -I tools/bench/explore.py script --out "$work/start.script" --fields 3000 \
+cargo xtask program explore script --out "$work/start.script" --fields 3000 \
   2400:1:1:1000 2480:33:10:8000
-python3 -I tools/bench/explore.py run --binary target/release/pinch64 --work "$work/x" \
+cargo xtask program explore run --binary target/release/pinch64 --work "$work/x" \
   --seed 1 --rounds 60 --fields 600 --keep 50 \
   --start-fields 3000 --start-script "$work/start.script" IMAGE.z64
 # If interrupted, repeat the same run with --resume and the same work directory.
-python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
-python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "$work/x" \
+cargo xtask program map-build --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
+cargo xtask program explore image --binary target/release/pinch64 --work "$work/x" \
   --out "$work/DERIVED.z64" IMAGE.z64
 ```
 
@@ -2745,7 +2773,7 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   their RDRAM addresses, then the one that adds most, until a dump adds
   fewer than `--min-gain` pairs (default 40) or `--max-dumps` (default
   10) are picked, and joins them to the cartridge in the order of their
-  segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
+  segments, as [`derived-image`](#derive-an-image-from-guest-memory)
   does. `--expansion-pak` dumps 8 MiB.
 - **Everything follows from the image, the build, the options, the seed
   and the initial state (if supplied).** Unless explicitly resuming, the work directory must be new.
@@ -2753,21 +2781,22 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   and for each kept segment
   its parent, style, fields, new pairs and the SHA-256 of its whole input
   script and of its retire record. `image` prints the layout of
-  `derived_image.py` with each part's segment and field count. A second
-  party who runs the same commands compares those digests. Python's
-  `random` module supplies the draws. Python promises the same values
-  across versions only for `random()`, not for `choice` and `choices`,
-  which this tool also uses. The manifest therefore records the Python
-  version in `python`, and a recipe states it. The pinned draws of
-  `test_explore.py` show whether another version draws the same.
+  `derived-image` with each part's segment and field count. A second
+  party who runs the same commands compares those digests. The manifest
+  now records `generator: mt19937-v1`. The Rust generator preserves the
+  original integer-seed draws, rejection sampling and round-wide parent
+  selection. `image` also reads completed boot and deep manifests made
+  with the older generator.
 - **`run --resume`** continues only the identical recipe in the existing
   work directory. Repeat all arguments, adding `--resume`. The local
-  `recipe.json` binds the cartridge bytes, executable, launch and search
-  options, original start script bytes (if supplied), Python executable,
-  version, implementation and random module, and the explorer tool sources.
+  `recipe.json` binds the cartridge bytes, headless executable, launch and
+  search options, original start script bytes (if supplied) and exact
+  `pinch64-program` executable. It also binds a supplied checkpoint.
+  A change to either executable invalidates journal resume.
   After changing the explorer, resume interrupted older runs using their
-  exact original tool sources (for example, the old checkout). Identical
-  completed boot manifests do not imply cross-tool-version journal resume.
+  original checkout and executable files. In particular, resume a Python
+  journal with that checkout and interpreter. The Rust explorer reads
+  completed older manifests for `image` but cannot resume those journals.
   The local journal is not part of the scorer manifest. Keep the whole
   directory private and unchanged, and use the same host runtime, libraries and
   environment. The recipe does not establish that these are equivalent.
@@ -2807,7 +2836,7 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   from its snapshot, whatever an earlier call left. It cannot check a
   snapshot's semantic contents: the scorer's own run from boot or the
   exact original deep state is the independent check of a dump.
-- **A change to the draws changes every recipe.** `test_explore.py` pins
+- **A change to the draws changes every recipe.** [Generator tests](../../crates/pinch64-program/src/explore/draws.rs) pin
   the generator's output for three seeds. An edit that fails it needs a
   new `version`.
 
@@ -2819,7 +2848,7 @@ Limits:
   run has stopped finding code.
 - **Runs are in sequence.** `--tries` adds segments to a round, not
   processes. Run one process for each game and one writer per work directory.
-  A run lock also excludes another explorer on the same work directory. On
+  A lock excludes concurrent `run`, `run --resume` and `image` writers. On
   POSIX a worker that outlives the explorer retains this lock until it exits.
   On Windows ensure the previous `pinch64` child has stopped before resuming.
   Recovery covers process interruption on a local filesystem, not sudden
@@ -2857,12 +2886,12 @@ its code compressed, or relocates it when it loads it, runs words that the
 cartridge image lacks. Guest memory holds them once the game has loaded
 them. `cartridge run --memory-out` writes a range of guest memory after a
 run's last request ([TESTING.md](../../docs/TESTING.md)), and
-`derived_image.py` joins such dumps to the cartridge image.
+`derived-image` joins such dumps to the cartridge image.
 
 ```sh
 target/release/pinch64 cartridge run --render --fields 3000 --input "$work/a.script" \
   --memory 0:0x400000 --memory-out "$work/ram-a.bin" IMAGE.z64
-python3 -I tools/bench/derived_image.py --out "$work/DERIVED.z64" IMAGE.z64 "$work/ram-a.bin"
+cargo xtask program derived-image --out "$work/DERIVED.z64" IMAGE.z64 "$work/ram-a.bin"
 ```
 
 The derived image is the cartridge image's bytes as given, then each dump
@@ -2877,7 +2906,7 @@ byte count and SHA-256 of the whole. It names no path.
 - **The recipe is the evidence.** The same build, image, launch options,
   input and request count give the same dump. A second party rebuilds the
   image from those and compares the digests. This tool checks nothing:
-  [`map_share.py`](#measure-the-share-of-a-run-inside-a-code-map) still
+  [`map-share`](#measure-the-share-of-a-run-inside-a-code-map) still
   marks such an image `derived, unverified`.
 - **A dump holds what was loaded at its moment.** Code that a later scene
   loads is in another dump or in none. Several dumps of one game overlap
@@ -3216,7 +3245,7 @@ child process, requests `--rsp-block-stats` and verifies the reported switch.
 The same executable can occupy both positions.
 
 ```sh
-python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json --baseline 1 \
+cargo xtask bench run --fields 18 --runs 4 --timeout 30 --format json --baseline 1 \
   --rsp-blocks off --rsp-blocks on "$comparison/rsp-flag.z64" \
   "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
   > "$comparison/rsp-blocks.json"
@@ -3261,35 +3290,27 @@ compiler optimization.
 
 ### Coordinate a shared Windows benchmark host
 
-When multiple runners share a PC, wrap the whole synchronous timing batch in a
-lease. Open Windows PowerShell with a policy that permits the trusted checkout
-script. The same command works from WSL. [PowerShell execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
-
-```text
-powershell.exe -NoProfile -ExecutionPolicy Bypass
-```
-
-This flag applies to that PowerShell process. Cooperating launchers use the
-same Windows named mutex across checkouts. A lease request fails immediately
-by default. Leave that default for autonomous runs. Reserve `-WaitSeconds`
-for a deliberate bounded wait.
-[Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
+Run each synchronous timing batch under the Windows
+[named mutex](https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects)
+`Global\Pinch64.Benchmark`. Every cooperating checkout, including one
+started from WSL, must acquire the same kernel object. Use native Windows
+Cargo in the Windows checkout. Set the three paths before starting.
 
 ```powershell
-. .\tools\bench\windows-lease.ps1
-Invoke-Pinch64Benchmark -Run {
-    $ErrorActionPreference = 'Stop'
-    $python = Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop
-    & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
-    if (-not $?) { throw 'Benchmark failed.' }
-}
+cargo xtask bench windows-lease -- cargo xtask bench run --runs 4 $rom $stock $candidate
 ```
 
-Set the three paths before starting. Include every run in the comparison
-inside the block and wait for its child processes to finish there. After
-acquiring the lease, check that the host is idle before collecting timings.
-This check also covers programs outside the lease and any surviving child
-after a launcher failure.
+From WSL use `cargo.exe xtask bench windows-lease -- cargo xtask bench run`
+with the same options and Windows paths. Supply a program and its arguments
+after `--`. To run a longer batch, pass a program that checks for idle
+conditions after acquisition and waits for every child. The launcher holds
+the lease until the program exits and returns its exit status. It reports
+a busy lease immediately by default. Keep this default for autonomous runs.
+Use `--wait-seconds N` before `--` only for a deliberate bounded wait.
+
+Check the host for unrelated work and surviving child processes, including
+after an abandoned-owner warning. A launcher crash can leave children
+running even when the next process can acquire the mutex.
 
 If the lease or host is busy, defer timing and continue independent work.
 Avoid polling or stacking retries. Record the decision being tested, source
@@ -3333,10 +3354,10 @@ the same request boundary and save the report in each process.
 A manual route can miss the boundary. Keep mismatches as rejected trials.
 
 ```sh
-python3 -I tools/bench/player.py control.json candidate.json repeat-control.json
+cargo xtask bench player control.json candidate.json repeat-control.json
 ```
 
-The [comparator](player.py) retains each build hash and counters in
+The [comparator](../../crates/pinch64-bench/src/player) retains each build hash and counters in
 capture order. It reports differences from the first sample. It requires
 matching input digests, request counts, guest audio batch totals, last
 complete worker window duration, phase, backend, save board, controller
@@ -3417,34 +3438,21 @@ console when prompted and return focus to the player during the five-second
 lead. Keep the English UI and the pause menu visible.
 
 ```powershell
-. .\tools\bench\windows-lease.ps1
-. .\tools\bench\windows-interval.ps1
 $exe = Read-Host 'Full path to the installed pinch64.exe'
 $gameProfile = Read-Host 'Full path to the disposable profile'
 $reports = Read-Host 'Full path to the empty report directory'
 $seconds = 15
-Invoke-Pinch64Benchmark {
-    $before = Join-Path $reports 'before.json'
-    $after = Join-Path $reports 'after.json'
-    if (!(Test-Path -LiteralPath $reports -PathType Container) -or
-        (Test-Path -LiteralPath $before) -or (Test-Path -LiteralPath $after)) {
-        throw 'Use a fresh report pair.'
-    }
-    $player = Start-Process -FilePath $exe -ArgumentList '--profile', ('"{0}"' -f $gameProfile) -PassThru -ErrorAction Stop
-    try {
-        $null = Read-Host 'Save before.json at the first marker. Close Diagnostics. Press Enter'
-        $sample = Measure-Pinch64Interval -Player $player -Seconds $seconds
-        $null = Read-Host 'Save after.json while still paused. Press Enter'
-        $ticks = $sample.Qpc
-        python -I tools/bench/player.py $before $after --qpc @ticks
-        if ($LASTEXITCODE) { throw 'Invalid interval.' }
-        Write-Host 'Player process CPU seconds' $sample.ProcessCpuSeconds
-    } finally {
-        Write-Host 'End the session and close the player normally.'
-        $player.WaitForExit()
-    }
-}
+cargo xtask bench windows-interval --player $exe --profile $gameProfile --reports $reports --seconds $seconds
 ```
+
+The command acquires the same lease itself. Run it directly. It launches
+a new player, checks the first report against the executable digest and
+waits for your second export as `after.json`. End the session and close
+the player normally even after a failed observation. The lease stays held
+until exit. On success, standard output contains JSON with `Qpc`,
+`ProcessCpuSeconds` and the computed `Interval`. Prompts go to standard
+error. To review the pair offline, pass the five integers from `Qpc` to
+`cargo xtask bench player before.json after.json --qpc HZ RESUME PLAYING PAUSE PAUSED`.
 
 The helper uses Windows UI Automation to invoke **Resume** and **Pause**
 on that player's window. It requires the enabled **Resume** button again
@@ -3496,7 +3504,7 @@ supply `--render --resume-rgb HEX` for the expected final resumed scanout
 on the tested renderer. Choose a frame that distinguishes a missed action.
 Use `--expansion-pak` for the 8 MiB route.
 
-The following public example needs only Rust and Python. The authored guest
+The following public example uses the pinned Rust toolchain. The authored guest
 increments the erased SRAM word to zero, then to one after restart. The
 other 32,764 bytes stay erased. It polls A on the first boot and B on return.
 Run from the repository root.
@@ -3508,7 +3516,7 @@ rustc --edition 2024 crates/pinch64-desktop/examples/four-port-probe.rs -o "$wor
 "$work/probe" --count-sram > "$work/counter.z64"
 printf '0 0x8000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/earn"
 printf '0 0x4000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/resume"
-python3 -I tools/bench/cold_return.py target/debug/pinch64 "$work/counter.z64" \
+cargo xtask bench cold-return target/debug/pinch64 "$work/counter.z64" \
   --timeout 60 --poll 1 40000000 \
   --earn "$work/earn" 3 8aad8d140170d87a9ec2b748f22aa5b2428a2151579094da3f4693dc97863921 \
   --resume "$work/resume" 3 5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd
@@ -3518,7 +3526,8 @@ python3 -I tools/bench/cold_return.py target/debug/pinch64 "$work/counter.z64" \
 reply must match the four non-neutral Joybus bytes supplied in hex. Changing
 the expectation to `80000000` must fail. The save check requires completed
 writes and verifies the file mounted on reboot and preserved on disk.
-The temporary files are removed on exit. A poll proves the controller was
+On timeout or Ctrl+C, the runner stops the child before cleaning up the
+temporary directory. A poll proves the controller was
 read. Use a missed-action control to establish an input-dependent objective.
 
 This checks the headless cartridge session. Verify play, exit and a fresh
@@ -3540,7 +3549,7 @@ The recording supplies inputs. Establish correctness independently under the
 The offline checks need no cartridge, movie, account or renderer.
 
 ```sh
-python3 -I -B -m unittest discover -s tools/bench -p '*m64*.py' -v
+cargo test --locked --profile dev -p pinch64-bench -- m64 poll::
 cargo test --locked -p pinch64-headless --test cartridge_run poll_input
 ```
 
@@ -3559,12 +3568,12 @@ cargo build --locked --release -p pinch64-headless --features rdp
 Keep the target for the runs. Set `TAS_EXE` to the absolute release `pinch64`
 path and `TAS_ROM` to an authorized cartridge file. This build uses reference
 CPU and RSP. Use a trusted private directory `TAS_HOME` outside all checkouts.
-The examples use a POSIX shell. Python also accepts direct paths.
+The POSIX shell examples assume the repository root. Quote paths with spaces.
 
 #### Choose a recording
 
 Use the [SM64 opening or castle approach](#probe-one-archived-super-mario-64-opening)
-for boot or movement. For the following cases use [m64.py](m64.py).
+for boot or movement. For the following cases use [`cargo xtask bench m64`](../../crates/pinch64-bench/src/m64.rs).
 All start cold with 4 MiB, one controller on port one, no accessory and
 erased media where applicable. These are Pinch64 settings. Original
 plugin, memory and save assumptions can differ.
@@ -3588,7 +3597,7 @@ cache=$(mktemp -d "$TAS_HOME/1515.XXXXXXXX")
 TAS_MOVIE="$cache/1515.zip"
 curl -q --proto '=https' --fail --silent --show-error --max-time 30 --max-filesize 4194304 \
   --output "$TAS_MOVIE" 'https://tasvideos.org/1515S?handler=Download'
-python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --case raceway
+cargo xtask bench m64 "$TAS_MOVIE" --case raceway
 ```
 
 **Replay offline.** Set `TAS_MOVIE` to the cached file. Each invocation
@@ -3596,7 +3605,7 @@ rechecks the SHA-256 pin of the entire M64. A changed upstream file needs
 separate investigation. Use a new output name and substitute the chosen case.
 
 ```sh
-python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --case raceway --run "$TAS_EXE" "$TAS_ROM" "$TAS_HOME/raceway"
+cargo xtask bench m64 "$TAS_MOVIE" --case raceway --run "$TAS_EXE" "$TAS_ROM" "$TAS_HOME/raceway"
 ```
 
 This runs positive and control twice each, 480 seconds maximum per process.
@@ -3623,8 +3632,8 @@ Check the logs and unfinished media activity. For an equivalent build add
    published BK2 for the game does not. Respect source rules and request
    limits. Never send local identifiers or automate archive collection.
 2. Inspect the selected local file and the game separately. Use
-   `python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --changes` for changes
-   indexed by **sample** and `python3 -I -B tools/bench/survey.py identify "$TAS_ROM"` for
+   `cargo xtask bench m64 "$TAS_MOVIE" --changes` for changes
+   indexed by **sample** and `cargo xtask bench survey identify "$TAS_ROM"` for
    canonical identity. Confirm revision and initial state independently.
    The helper requires a direct verified DAT match and matching title, CRC
    and country. Check byte order if external hashes differ. Movie filenames
@@ -3646,7 +3655,7 @@ Check the logs and unfinished media activity. For an equivalent build add
    `2633f35707e4047f56eebe6d57ecef05edd38d440558c06ce31580aecbbfd4c3`.
 
 ```sh
-python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --sha256 "$TAS_SHA256" --trial 0196 none 1120 \
+cargo xtask bench m64 "$TAS_MOVIE" --sha256 "$TAS_SHA256" --trial 0196 none 1120 \
   --clear X 668 774 --run "$TAS_EXE" "$TAS_ROM" "$TAS_HOME/duke"
 ```
 
@@ -3688,7 +3697,7 @@ The helper verifies all 562,892 bytes by SHA-256 and uses only the first 2,048
 [M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64).
 
 **Run offline.** Use a trusted private directory outside all checkouts. The
-examples use a POSIX shell. The Python command also accepts direct paths.
+examples use a POSIX shell and assume the repository root.
 Use a fresh output name each time. Both checks use cold boots, 4 MiB,
 erased EEPROM, port one only and no accessories.
 
@@ -3700,7 +3709,7 @@ work=$(mktemp -d)
 Choose the opening below or go straight to [castle movement](#check-castle-movement).
 
 ```sh
-python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/base"
+cargo xtask bench sm64-m64 "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/base"
 ```
 
 Three processes run 1,280 requests each with a 240-second deadline per
@@ -3723,7 +3732,7 @@ centered control](https://github.com/boburning/pinch64/issues/38#issuecomment-78
 and repeats each in a new process.
 
 ```sh
-python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/castle" --castle
+cargo xtask bench sm64-m64 "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/castle" --castle
 ```
 
 Allow about seven minutes total on a shared WSL2 llvmpipe host. Each process
@@ -3751,7 +3760,7 @@ movement keep `--castle` and use `--baseline "$work/castle"`. For the opening
 use the following command.
 
 ```sh
-python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$candidate" "$TAS_ROM" "$work/candidate" --baseline "$work/base"
+cargo xtask bench sm64-m64 "$TAS_MOVIE" --run "$candidate" "$TAS_ROM" "$work/candidate" --baseline "$work/base"
 ```
 
 Keep the baseline directory unchanged. Both helpers check frozen script
@@ -3779,17 +3788,17 @@ and `work` are private paths, with a renderer-enabled `pinch64` on PATH.
 ```sh
 pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
   --format json "$rom" > "$work/seed.json"
-python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+cargo xtask bench sm64-m64 "$movie" --seed "$work/seed.json" \
   --write "$work/scripts"
 pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
   --input "$work/scripts/opening.txt" --scanout "$work/opening.ppm" \
   --format json "$rom" > "$work/opening.json"
-python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+cargo xtask bench sm64-m64 "$movie" --seed "$work/seed.json" \
   --replay "$work/opening.json"
 pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
   --input "$work/scripts/without-start.txt" --scanout "$work/control.ppm" \
   --format json "$rom" > "$work/control.json"
-python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+cargo xtask bench sm64-m64 "$movie" --seed "$work/seed.json" \
   --replay "$work/opening.json" --control "$work/control.json"
 ```
 
@@ -3805,7 +3814,7 @@ on a filesystem with hard links. Run again with the same arguments after
 an interruption. Adding or reordering images preserves earlier matches.
 
 ```sh
-python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --timeout 60 \
+cargo xtask bench sweep --cache "$comparison/matches" --fields 120 --timeout 60 \
   "$comparison/base/pinch64" "$comparison/candidate/pinch64" \
   "$comparison/idle.z64" "$comparison/tone.z64"
 ```
@@ -3815,7 +3824,7 @@ size range and requires complete swap units. The raw dump identifies the
 checkpoint. The canonical big-endian digest identifies the cartridge in
 each report.
 
-Each fresh case compares both v2 reports through `bench.py`, including
+Each fresh case uses the same v2 comparison as `cargo xtask bench run`, including
 input digests, port observations, audio, state and save evidence. Use
 `--input SCRIPT` for a shared route. For compiled RSP blocks, supply
 one `--rsp-blocks` choice per build. Enabled blocks require generated work. For rendering, pass `--renderer "$device"` with the exact
@@ -3823,8 +3832,10 @@ one `--rsp-blocks` choice per build. Enabled blocks require generated work. For 
 preflight on this host. Both builds must name it and produce scanout.
 
 Only matches get a checkpoint. Failures exit nonzero and retry on the next
-run. The key covers the executable files, image, script, checker sources,
-options, host identity and renderer settings. Keep inputs fixed throughout.
+run. The key covers the executable files, image, script, compiled benchmark
+tool, options, host identity and renderer settings. A changed checker
+executable starts a fresh set of matches, including after the migration
+from script-based checkpoints. Keep inputs fixed throughout.
 Use a fresh directory after an external runtime or driver change, for
 independent verification, or if a checkpoint is damaged. Skips do not
 launch the programs or recheck the actual device. No wall times are reused.
@@ -3833,16 +3844,18 @@ Keep stderr private because a failing child can report paths or inputs.
 ### Compare one route on two machines
 
 A [route](../../docs/TESTING.md#routes) waits for the picture, so one route
-file can run on two machines whose guest timing differs. `route_compare.py`
+file can run on two machines whose guest timing differs. `cargo xtask bench route compare`
 reads the JSON report of each run and compares the request at which each
-named action matched. It needs only Python and launches nothing.
+named action matched. The [Rust reader](../../crates/pinch64-route/src/lib.rs) runs
+offline from these reports, without an emulator, renderer or game. Run
+`cargo xtask bench route --help` in the checkout for all five readers.
 
 ```sh
 pinch64 cartridge run --fields 9000 --route play.route --render \
   --format json IMAGE.z64 > "$work/reference.json"
-python3 -I tools/bench/route_compare.py --align title --window 30 \
+cargo xtask bench route compare --align title --window 30 \
   "$work/reference.json" "$work/candidate.json"
-python3 -I tools/bench/route_compare.py --align title --counts-only \
+cargo xtask bench route compare --align title --counts-only \
   "$work/reference.json" "$work/candidate.json"
 ```
 
@@ -3877,7 +3890,7 @@ requests added, the check that a route
 [does not hang on one request](../../docs/TESTING.md#routes):
 
 ```sh
-python3 -I tools/bench/route_compare.py --same-actions --align title \
+cargo xtask bench route compare --same-actions --align title \
   "$work/reference.json" "$work/idle-copy.json"
 ```
 
@@ -3956,7 +3969,7 @@ gate this serves is the window alone:
 - `setup differences` counts the launch settings that differ between
   the two reports, and the table and JSON `setup_differences` name
   them: `expansion_pak`, `buffered_eeprom`, `render_scale`,
-  `vi_gamma_dither`, `renderer`,
+  `vi_gamma_dither`, `wider_view`, `renderer`,
   the `cheats` file, the `patches`, the starting `save`, each port's
   Pak in `paks`, `disk_drive`, whether a `disk` is inserted, the `mouse`
   port, and whether there is an `sd_card`, `voice_unit`, `snap_station`
@@ -3964,6 +3977,11 @@ gate this serves is the window alone:
   save makes another machine of it, and the comparison goes on and says
   so. The execution engine and the host are not settings here. Values
   are compared and never printed.
+  The [wider-view trial](../../docs/TESTING.md#headless-cartridge-field-runs)
+  changes what the guest draws and when. The optional `wider_view` must
+  be `true` if present. Audio comparisons and all five runs of a save
+  check need the same view. Sweeps, cold starts, poll replays and surveys
+  request the standard view and refuse this marker.
 - `timing` compares the [guest profiles](../../docs/TESTING.md#headless-cartridge-field-runs)
   separately from launch settings and action verdicts. It is `same` for
   identical effective histories, `different` for different profiles or
@@ -4039,8 +4057,8 @@ The tool's own tests compare hand-written reports. The headless test
 ([route tests](../../crates/pinch64-headless/tests/cartridge_run/route.rs),
 in the rendered test run) saves the reports the command prints for one
 route on the public question guest and on the same guest with a cheat
-that makes it ask eight fields later, and runs this tool on the files in
-each mode. Its expected counts follow from that difference of eight: the
+that makes it ask eight fields later. The test reads both files with
+`pinch64-route` and checks the detailed and aggregate results. The
 actions after the question are eight requests apart, so a window of 8
 is within and a window of 7 is not. The route's first mark shows from the
 request it is armed at, so the default alignment on it fails by that
@@ -4051,9 +4069,11 @@ one launch setting that differs. A copy of the route with one idle
 request more before its press, run on the first machine, is compared
 with `--same-actions`: its answer is one request later, so a window of 1
 is within and a window of 0 is not, and each line ends with `, route
-files differ`. It needs `python3` on the path. Without
-one it prints `SKIPPED` and compares nothing, except in CI, where it
-fails.
+files differ`. The rendered control uses the reader as a test dependency.
+The [command tests](../../crates/pinch64-bench/tests/routes.rs) exercise
+the executable separately, including refusals and private diagnostics.
+Run `cargo test --locked -p pinch64-route` and
+`cargo test --locked -p pinch64-bench --test routes` without a GPU.
 
 ### Compare audio in play
 
@@ -4066,7 +4086,7 @@ after its onset (default 0) and how many fields to measure. For example,
 to count the first 600 fields after the action in each run, use
 
 ```sh
-python3 -I -B tools/bench/route_audio.py --align begin --skip 0 --fields 600 \
+cargo xtask bench route audio --align begin --skip 0 --fields 600 \
   "$work/reference.json" "$work/candidate.json"
 ```
 
@@ -4099,7 +4119,7 @@ separately. This result says nothing about PCM equality, playback quality,
 action timing, save recovery or the other gates.
 
 The [rendered test](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
-`route_audio_counts_only_the_second_transfer` boots a public guest twice.
+`route_audio_counts_only_the_second_transfer` boots a public guest under Exact and fast timing.
 It sends 512 silent stereo frames while the picture is black and 4096
 after the picture goes white. Each run must report 4608 frames, and the
 comparison aligned on white must count exactly 4096 on each side.
@@ -4116,7 +4136,7 @@ with the build, settings, budget and span chosen in advance, run
 ```sh
 PINCH64_FIELD_CPU=1 "$research" cartridge run --render --fields "$budget" \
   --route "$route" --format json "$image" >"$work/run.json" 2>"$work/run.stderr"
-python3 -I -B tools/bench/route_thread.py --align begin --skip 0 --fields 600 \
+cargo xtask bench route thread --align begin --skip 0 --fields 600 \
   "$work/run.json" "$work/run.stderr"
 ```
 
@@ -4153,7 +4173,7 @@ need separate evidence.
 ### Check a save made in play
 
 For [§7](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
-use `route_save.py` on five private v2 reports. This is an untimed check
+use `cargo xtask bench route save` on five private v2 reports. This is an untimed check
 of an ordinary EEPROM, SRAM or FlashRAM save, or of a
 [Controller Pak](#carry-a-controller-pak) with `--pak PORT`. Keep the
 game, scripts, routes, saves, reports, pictures and command lines private.
@@ -4190,8 +4210,9 @@ the route, with no waits, and end after the observation window.
    Neither run should use a state file.
 
 Here is the sequence for an erased start with the default hardware.
-Run it in the scratch directory, using absolute paths for the tools and
-image. Set `before` and `after` from step 1 before the script replays.
+Run it in the scratch directory, using absolute paths for the tools, the
+checkout (`repo`) and the image. Set `before` and `after` from step 1
+before the script replays.
 
 ```sh
 "$candidate" cartridge run --render --format json --fields 9000 \
@@ -4205,8 +4226,10 @@ image. Set `before` and `after` from step 1 before the script replays.
 # Check the expected miss and its reason before continuing.
 "$exact" cartridge run --render --format json --fields 3000 --input-digest \
   --route return.route --save after.sav "$image" > reload.json
-python3 -I -B "$repo/tools/bench/route_save.py" --start begin --end saved \
-  --resume continued play.json before.json after.json control.json reload.json
+work=$PWD
+(cd "$repo" && cargo xtask bench route save --start begin --end saved \
+  --resume continued "$work/play.json" "$work/before.json" "$work/after.json" \
+  "$work/control.json" "$work/reload.json")
 ```
 
 Keep execution settings fixed within the candidate runs and within the
@@ -4307,7 +4330,7 @@ picture. A fresh agent must review the pictures and recompute the count.
 ```sh
 pinch64 cartridge run --fields 9000 --route play.route --render \
   --vi-memory 1 --format json IMAGE.z64 > "$work/play.json" &&
-python3 -I -B tools/bench/route_frames.py --start begin --end finish "$work/play.json"
+cargo xtask bench route frames --start begin --end finish "$work/play.json"
 ```
 
 The reader takes one completed [route report](../../docs/TESTING.md#routes)
@@ -4340,7 +4363,7 @@ every scanout, so its digests never repeat and every flip would count as
 a frame. The reader refuses such a report:
 
 ```text
-route_frames.py: error: VI gamma dither: record with --no-vi-gamma-dither
+VI gamma dither: record with --no-vi-gamma-dither
 ```
 
 Record the run again with
@@ -4400,7 +4423,7 @@ Use an authorized local image when a catalog entry is missing SHA-256 or
 the header title is unclear. In a private terminal run
 
 ```sh
-python3 -I -B tools/bench/survey.py identify "$image"
+cargo xtask bench survey identify "$image"
 ```
 
 The command reads the [pinned catalog](../site/README.md) and normalizes the
@@ -4425,7 +4448,8 @@ change. Never publish a collection listing or treat a match as a new test.
 
 ### Survey a private collection
 
-`survey.py` writes one [inventory](../../docs/compatibility.json) record
+[`cargo xtask bench survey run`](../../crates/pinch64-bench/src/survey.rs)
+writes one [inventory](../../docs/compatibility.json) record
 per image without a person watching. Use it for retail cartridge images
 the project owner holds, under the
 [publication rule](../../docs/TESTING.md#compatibility-evidence-levels).
@@ -4445,10 +4469,10 @@ field after input begins fails the route. That run is a thirtieth of the
 requests, at most 120.
 
 ```sh
-python3 -I tools/bench/survey.py run --cache "$survey/records" --out "$survey/records.json" \
+cargo xtask bench survey run --cache "$survey/records" --out "$survey/records.json" \
   --build "$(git rev-parse HEAD)" --host "$host" --renderer "$device" --timeout 900 \
   --expansion-pak --jobs 4 "$survey/pinch64" "$collection"/*.z64
-python3 -I tools/bench/survey.py merge --evidence "$issue_comment_url" \
+cargo xtask bench survey merge --evidence "$issue_comment_url" \
   docs/compatibility.json "$survey/records.json"
 ```
 
@@ -4470,9 +4494,11 @@ Renderer failures, unknown stops, missing digests and incomplete audio
 leave the route unsettled. A capture that lost samples cannot establish
 sound or silence for this survey. The VI probe exception below still applies.
 
-Checkpoints include fingerprints of `survey.py`, `route_audio.py`,
-`route_compare.py` and the executable. Editing any reader starts a new
-set of checks. An older exported summary alone cannot establish that its
+Checkpoints bind the raw image, setup, headless executable and compiled
+benchmark tool, including its route and audio readers. Any change to one
+of those binaries starts a new set of checks. The survey checks the image
+again before caching. Checkpoints from the previous script are not reused.
+An older exported summary alone cannot establish that its
 inputs passed these checks. Before publishing
 an affected observation, verify the matching original reports and exit
 statuses independently or rerun the image. Keep old records intact.
@@ -4620,6 +4646,9 @@ $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
 $env:CARGO_ENCODED_RUSTFLAGS = $null
 cargo xtask roms (Join-Path $work 'roms')
 if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed" }
+cargo build --locked -p pinch64-bench --target $target
+if ($LASTEXITCODE -ne 0) { throw "Benchmark tool build failed" }
+$bench = Join-Path $env:CARGO_TARGET_DIR "$target\debug\pinch64-bench.exe"
 
 Build-PgoArm 'stock'
 Build-PgoArm 'instrumented' @("-Cprofile-generate=$raw")
@@ -4631,7 +4660,7 @@ $instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
 foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
     $env:LLVM_PROFILE_FILE = Join-Path $raw "$name-%m-%p.profraw"
     $rom = Join-Path $work "roms\$name.z64"
-    python -I tools/bench/bench.py --runs 1 --fields 45 --arg=--memory --arg=0:4194304 $rom $stock $instrumented
+    & $bench run --runs 1 --fields 45 --arg=--memory --arg=0:4194304 $rom $stock $instrumented
     if ($LASTEXITCODE -ne 0) { throw "Training comparison failed for $name" }
 }
 ```
@@ -4663,12 +4692,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Profile merge failed' }
 & $profdata show --all-functions --counts $merged |
     Select-String -Pattern 'Machine3run|VectorUnit7execute' -Context 0,3
 Build-PgoArm 'optimized' @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
+$env:CARGO_ENCODED_RUSTFLAGS = $null
+$env:CARGO_TARGET_DIR = Join-Path $work 'tools'
+$env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
 $optimized = Join-Path $work "optimized\$target\release\pinch64.exe"
 Get-FileHash -Algorithm SHA256 $stock, $optimized, $merged
 ```
 
 Keep raw and merged profiles local. Time the stock and profile-use executables
-on inputs held out from training. Use `bench.py --fields 60 --arg=--render
+on inputs held out from training. Use the same uninstrumented
+`& $bench run --fields 60 --arg=--render
 --arg=--memory --arg=0:4194304` with `examples/rspqdemo/rspqdemo.z64` from the
 same libdragon revision and the two executables. The training and holdout demo
 ROMs both have the header title `RSPQ Demo`. Match their paths and hashes
@@ -4819,14 +4852,17 @@ HTTPS secrets to that exact host. Codex supplies `PINCH64_CF_CLIENT_ID` and
 both Cloudflare Access headers in the proxy, so leave those variables unset.
 Never put raw credentials in a command, Git or a log. Use trusted checkouts only.
 
-Use Python 3.11+ and, for 7z only, a maintained `7zz` or `7z` on PATH.
+Use a maintained [curl](https://curl.se/docs/manpage.html) on PATH for
+online requests. Private-library commands pass the HTTPS URL and any
+Access headers to curl over stdin, ignore curl startup files and reject
+redirects and partial responses. Offline use needs no curl or credentials.
 Start with a non-game file. The helper prints the prepared local path.
 
 ```sh
-python3 -I tools/bench/private_library.py get pinch64-testing/health.txt
-python3 -I tools/bench/private_library.py list 'roms/n64/'
-python3 -I tools/bench/private_library.py get 'EXACT RELATIVE CATALOG PATH'
-python3 -I tools/bench/private_library.py --offline get 'EXACT RELATIVE CATALOG PATH'
+cargo xtask bench private-library get pinch64-testing/health.txt
+cargo xtask bench private-library list 'roms/n64/'
+cargo xtask bench private-library get 'EXACT RELATIVE CATALOG PATH'
+cargo xtask bench private-library --offline get 'EXACT RELATIVE CATALOG PATH'
 ```
 
 Online commands refresh the private `pinch64-testing/catalog.json` mapping
@@ -4842,5 +4878,8 @@ sharing a runner or image. Copy writable test data into an isolated session
 before use. Fetching again replaces the working file. Offline mode uses the
 last catalog and rechecks cached sources. Remove a corrupt source and retry
 online. Inputs and decoded outputs are each limited to 128 MiB. Use raw files
-or single-file ZIP or 7z archives. The helper never launches the emulator.
+or single-file ZIP or 7z archives. Rust reads stored and Deflate ZIP
+members. For 7z or BZIP2/LZMA ZIP members, install a maintained `7zz`
+or `7z` on PATH. The helper reads the payload from stdout and never
+uses archive member paths as destinations or launches the emulator.
 Public tests use synthetic inputs and require no network or private library.

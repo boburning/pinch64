@@ -277,13 +277,18 @@ mod tests {
         let storage = "crates/pinch64-host/src/storage.rs";
         for path in [
             storage,
+            "crates/pinch64-bench/src/player/interval.rs",
+            "crates/pinch64-bench/src/windows/lease.rs",
+            "crates/pinch64-bench/tests/player.rs",
             "crates/pinch64-desktop/src/cartridge.rs",
             "crates/pinch64-player/src/progress.rs",
             SESSION,
             SERVICE,
         ] {
             let jobs = selected(&Names::from([path.to_owned()]), &dir)?;
-            assert_eq!((jobs[SESSION], jobs[SERVICE]), (30, 30), "{path}");
+            for workflow in [SESSION, SERVICE] {
+                assert_eq!(jobs.get(workflow), Some(&30), "{path} needs {workflow}");
+            }
             assert!(!jobs.contains_key(PLAYER), "{path}");
         }
         let presentation = Names::from([
@@ -309,6 +314,10 @@ mod tests {
         );
         assert!(expected.contains_key(CI));
         for (file, step) in [
+            (
+                "windows-session",
+                "Check cross-process benchmark leases and player measurements",
+            ),
             (
                 "windows-session",
                 "Exercise SDL control, cartridge replay and save recovery",

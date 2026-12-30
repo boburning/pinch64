@@ -277,7 +277,7 @@ draft of the play section.
 2. A second run gives the same state digest and action requests.
 3. The `--route-script-out` script replayed with `--input` gives that digest.
 4. Jitter: a copy with 11 idle requests after `play` completes and passes
-   [`route_compare.py --same-actions --align play`](../../tools/bench/README.md#compare-one-route-on-two-machines).
+   [`cargo xtask bench route compare --same-actions --align play`](../../tools/bench/README.md#compare-one-route-on-two-machines).
    Keep the largest difference at 25 or less.
 5. Phase: a copy whose longest fixed-input stretch after `play` starts 1
    request later passes the same way. Make such a copy for every segment
@@ -308,7 +308,7 @@ Do this when the route is written, **before any kit run**.
 ```sh
 $EXACT cartridge run --render --format json --vi-memory 1 --fields N \
   --route route.route $IMAGE > $WORK/route-frames.json
-python3 -I -B tools/bench/route_frames.py --start play --end LAST \
+cargo xtask bench route frames --start play --end LAST \
   $WORK/route-frames.json
 ```
 
@@ -574,8 +574,8 @@ First, the scoring route on the base runtime against the exact machine
 each with `--render --format json --fields 14000` and `--save-out`. Then:
 
 ```sh
-python3 -I tools/bench/route_compare.py --align play exact.json base.json
-python3 -I -B tools/bench/route_audio.py --align play --skip 0 --fields N \
+cargo xtask bench route compare --align play exact.json base.json
+cargo xtask bench route audio --align play --skip 0 --fields N \
   exact.json base.json
 ```
 
@@ -598,13 +598,15 @@ The [save check](../../tools/bench/README.md#check-a-save-made-in-play):
    **meant** to exit 1 with `mark_missed`. The reload exits 0.
 
 ```sh
-python3 -I tools/bench/route_save.py [--pak 1] --start A --end B --resume MARK \
+cargo xtask bench route save --start A --end B --resume MARK \
   play.json before.json after.json control.json reload.json
 ```
 
-A Controller Pak game uses `--controller-pak` and `--pak-out 1=FILE` in place
-of `--save` and `--save-out`, starting from a formatted card
-(`formatted_pak()` in `tools/bench/survey.py`).
+For a Controller Pak game add `--pak 1` to the comparison. Use
+`--controller-pak` and `--pak-out 1=FILE` in place of `--save` and
+`--save-out` in the runs. Start from a formatted card, such as the
+one in the survey fixture (`card()` in
+`crates/pinch64-bench/src/survey/recipe.rs`).
 
 The save check on the compiled build is not a gate, but run it too: the same
 five runs, with the `$BASE` runs of steps 1 and 2 under `PINCH64_HYBRID=native`,
@@ -653,8 +655,8 @@ The nine conditions compare interpreted and compiled code. Both share one
 timing contract, so a fault common to both does not show. The comparison of
 actions, audio and save with the exact machine is what shows that nothing
 changed the route, and only for that route. On the scoring route, also
-compare the trial's `compiled.json` with the exact run with `route_compare.py`
-and `route_audio.py`.
+compare the trial's `compiled.json` with the exact run using
+`cargo xtask bench route compare` and `cargo xtask bench route audio`.
 
 Some counts are not gates. Record them:
 
@@ -693,7 +695,7 @@ scene uses one.
    drawing time is not what holds the span.
 4. Add both fill costs at 0.
 
-Count frames with `route_frames.py --start scene-start --end scene-end`.
+Count frames with `cargo xtask bench route frames --start scene-start --end scene-end`.
 Which cost binds differs between games: round one had spans moved by the RSP
 cost, by drawing time and by fill cost. Record every setting tried. The gate
 asks for the highest slowdown-removal setting that passes the scoring route.
@@ -702,7 +704,7 @@ route's checks on more than one setting.
 
 At full rate, a long fixed-input walk can end somewhere else. A steady-rate
 mark **outside the span** can then be missed, and the trial and
-`route_frames.py` fail on the run. Keep steady marks out of the scene route used
+`cargo xtask bench route frames` fail on the run. Keep steady marks out of the scene route used
 for the trial, or expect this. If it happens, make a copy without only those
 mark lines, keep the frozen route unchanged and report both results. A missed
 span mark is a miss.
@@ -716,7 +718,7 @@ been taken through the gate.
 Then check the chosen setting (scorer):
 
 ```sh
-python3 -I tools/bench/route_compare.py --earlier --align play exact.json kit.json
+cargo xtask bench route compare --earlier --align play exact.json kit.json
 ```
 
 - Run the scoring route with the same setting. Use `--earlier`: under
@@ -728,8 +730,9 @@ python3 -I tools/bench/route_compare.py --earlier --align play exact.json kit.js
   the scoring route. It takes no setting from the environment. Check
   `flat_contract` in its output. On the scene route, put `--vi-memory 1` (and
   `--no-vi-gamma-dither` where used) among the run options after `--`: the
-  tool adds only `--format json`, and the frame reader needs the VI probe. Run `route_frames.py` on the work
-  directory's `interpreted.json` and `compiled.json`: they must agree.
+  tool adds only `--format json`, and the frame reader needs the VI probe.
+  Run `cargo xtask bench route frames` on the work directory's
+  `interpreted.json` and `compiled.json`. The results must agree.
 - Compare pictures of exact and kit runs at the start, middle and end of the
   span, then have an independent agent review them. The pairs are at slightly
   different guest moments. Where something shows in one and not the other,
@@ -844,13 +847,13 @@ Then record the outcome row. Corrections are added, not written over.
 | Run exits at once with `output_paths` | `--state-out` or `--route-script-out` file exists | Use new names | Round one |
 | `--state` refused with `--route` | Not supported | Develop as scripts from states, then add waits | [TESTING](../TESTING.md#headless-cartridge-field-runs) |
 | Resumed script refused: `declares start boot save` | The save option is missing with `--state` | Give `--save` again | Round one |
-| `route_compare.py` refuses a jitter or phase copy | Two route files | Add `--same-actions` | [Tool notes](../../tools/bench/README.md#compare-one-route-on-two-machines) |
+| `cargo xtask bench route compare` refuses a jitter or phase copy | Two route files | Add `--same-actions` | [Tool notes](../../tools/bench/README.md#compare-one-route-on-two-machines) |
 | Kit route fails `outside_window` with every action early | Plain comparison used for a faster run | Add `--earlier`. Record both | [#1893](https://github.com/boburning/pinch64/issues/1893) |
-| `route_audio.py` exits 2 | `--fields` is past the end of a run, often by one | Take the smaller span of the two reports | Round one scripts |
-| `route_save.py` control run exits 1 | By design: the earlier save must miss the mark | Check the reason is `mark_missed` | [Tool notes](../../tools/bench/README.md#check-a-save-made-in-play) |
+| `cargo xtask bench route audio` exits 2 | `--fields` is past the end of a run, often by one | Take the smaller span of the two reports | Round one scripts |
+| Control boot for `cargo xtask bench route save` exits 1 | The earlier save must miss the mark | Check the reason is `mark_missed` | [Tool notes](../../tools/bench/README.md#check-a-save-made-in-play) |
 | Save check fails `control_matched` | Dither noise lets the mark match both saves | Record all five runs with `--no-vi-gamma-dither` | Round one |
 | Save differs "before" the route's save | The game saves by itself | Choose a mark that tells the two times apart | Round one |
-| `route_frames.py` says `VI gamma dither` | Noise makes every scanout new | `--no-vi-gamma-dither` on every machine | [#1943](https://github.com/boburning/pinch64/pull/1943) |
+| `cargo xtask bench route frames` says `VI gamma dither` | Noise makes every scanout new | `--no-vi-gamma-dither` on every machine | [#1943](https://github.com/boburning/pinch64/pull/1943) |
 | Steady rate from the route is zero or a menu's rate | Route is mostly menus and still screens | Freeze a steady interval before any kit run | [#1893](https://github.com/boburning/pinch64/issues/1893) |
 | No slow second anywhere in routes or coverage | Calm play, and loads do not count | Search demo reels, then play from a save | [#1893](https://github.com/boburning/pinch64/issues/1893) |
 | Span keeps its rate at every setting | The game sets that rate | Drop the span for slowdown removal | [#1893](https://github.com/boburning/pinch64/issues/1893) |
@@ -895,7 +898,7 @@ Then record the outcome row. Corrections are added, not written over.
 | Save summary looks the same before and after | Only a coarse timer changes | Make the route long enough; check the save bytes | Round two |
 | A setting changed though the screen was left by "cancel" | The game writes it anyway | Check the save bytes | Round two |
 | A first wait times out with `--no-vi-gamma-dither` | Dark pictures differ much without dither | A measurement copy with no-dither signatures | Round two |
-| `route_frames.py`: "need each field's own RGB8 renderer scanout" | Blank scanouts at mode switches, or interlaced menus | Count segments within one mode | Round two |
+| `cargo xtask bench route frames`: "need each field's own RGB8 renderer scanout" | Blank scanouts at mode switches, or interlaced menus | Count segments within one mode | Round two |
 | Window meets the slowed-span floors but is not slow | One long hitch at a load | Look at the flip gaps | Round two |
 | A screen is slow on exact and at full rate on base | Only exact timing shows it | No span: run the base floor first | Round two |
 | Span marks missed on base at `tol 2.00` | Base and exact pictures of one moment differ | Set a wider tolerance from exact runs, up front | Round two |
