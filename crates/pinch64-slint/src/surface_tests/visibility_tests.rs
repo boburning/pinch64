@@ -7027,28 +7027,38 @@ fn read_both_sides_of_a_protected_slot_before_choosing() {
         .unwrap();
     let reason = "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.";
     let slot = format!("State slot 2 of 5 · {name} · Saved 2026-12-21 13:04 · Protected");
-    assert_eq!(
-        button(&ui, &slot).accessible_description().as_deref(),
-        Some(reason)
+    let row = button(&ui, &slot);
+    assert_eq!(row.accessible_description().as_deref(), Some(reason));
+    let page = list.size().height;
+    assert!(
+        row.size().height > page,
+        "exercise a slot taller than the list"
     );
-    // Measure the union of visible slices, without assuming font metrics.
+    // The label, advice and disabled action must each enter the viewport
+    // from top to bottom. Track the same row even when it scrolls away.
     for down in [true, false] {
         let target = button(&ui, if down { &slot } else { "Load state" });
         assert_eq!(target.accessible_enabled(), Some(true));
-        let mut top = f32::INFINITY;
-        let mut end = f32::NEG_INFINITY;
-        let mut height = 0.;
-        let visit = || ElementHandle::find_by_accessible_label(&ui, reason).next();
+        let labels = [slot.as_str(), reason, "Replace state…"];
+        let mut seen = [(false, false); 3];
         let mut ranges = Vec::new();
         for _ in 0..32 {
-            if let Some(note) = visit() {
-                height = note.size().height;
-                let start = list.absolute_position().y - note.absolute_position().y;
-                top = top.min(start);
-                end = end.max(start + list.size().height);
-                ranges.push(start);
+            let top = list.absolute_position().y;
+            ranges.push(row.absolute_position().y - top);
+            for (label, (first, last)) in labels.into_iter().zip(&mut seen) {
+                // Slint excludes fully clipped elements from this search.
+                if let Some(item) = ElementHandle::find_by_accessible_label(&ui, label).next() {
+                    assert!(item.size().height > 0.);
+                    if label == "Replace state…" {
+                        assert_eq!(item.accessible_enabled(), Some(false));
+                    }
+                    let y = item.absolute_position().y - top;
+                    let end = y + item.size().height;
+                    *first |= (-1.0..page).contains(&y);
+                    *last |= end > 0. && end <= page + 1.;
+                }
             }
-            if height > 0. && top <= 1. && end + 1. >= height {
+            if seen == [(true, true); 3] {
                 break;
             }
             if down {
@@ -7057,21 +7067,21 @@ fn read_both_sides_of_a_protected_slot_before_choosing() {
                 keystroke(&ui, Key::UpArrow)
             }
         }
-        assert!(height > 0. && top <= 1. && end + 1. >= height);
+        assert_eq!(seen, [(true, true); 3], "down={down}, {ranges:?}");
         if down {
             capture(&ui, "protected-slot-reading");
         }
         assert!(
             ranges
                 .windows(2)
-                .all(|pair| (pair[1] - pair[0]).abs() < list.size().height)
+                .all(|pair| (pair[1] - pair[0]).abs() < page)
         );
         assert!(requests.borrow().is_empty());
         // The hidden command must still have focus, and a first
         // activation only reveals it. A new press can now act.
         let y = target.absolute_position().y - list.absolute_position().y;
         assert!(
-            y + target.size().height < 1. || y >= list.size().height - 1.,
+            y + target.size().height < 1. || y >= page - 1.,
             "expected distant command {down}, {y}, {ranges:?}"
         );
         pause_command(&ui, MenuCommand::Activate);
