@@ -74,10 +74,10 @@ def one(name, kind, armed, request=None, status=None):
             "best": {"request": request, "distance": 0}}
 
 
-def timed(*, fast=False, switch=None, reset=False):
+def timed(*, fast=False, switch=None, reset=False, version=2):
     """Two matches after boot. The last two requests can be a new boot."""
     exact = {"name": "exact", "version": 1, "costs": {}}
-    coarse = {"name": "fast", "version": 1, "costs": {
+    coarse = {"name": "fast", "version": version, "costs": {
         "slice_ticks": 3072, "burst_instruction_ticks": 1, "line_fill_ticks": 44, "rsp_half_ticks": 3}}
     data = report([one("logo", "mark", 0, 1), one("flag", "mark", 0, 2)])
     data["fields"] = [{"index": i, "ticks": n} for i, n in enumerate((500, 1000, 2000), 1)]
@@ -157,6 +157,10 @@ class RouteCompare(unittest.TestCase):
             self.assertIs(result["timing_requests_differ"], False)
             self.assertEqual(result["reference_timing"], first["timing"])
         self.assertEqual(self.judge(first, first)["timing"], "same")
+        # Another version of the profile is another timing.
+        older = timed(fast=True, switch=617, version=1)
+        self.assertEqual(self.judge(older, first)["timing"], "different")
+        self.refused(first, timed(fast=True, switch=617, version=3), "version")
         # An old renderer could say exact on a run that ended in fast.
         old = timed()
         del old["timing"], old["route"]["timing"]
@@ -170,8 +174,8 @@ class RouteCompare(unittest.TestCase):
         first, second = timed(), timed(fast=True, switch=617)
         code, out, err = self.call(first, second)
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("Candidate requested fast v1", out)
-        self.assertIn("switch at request 1 tick 617: fast v1", out)
+        self.assertIn("Candidate requested fast v2", out)
+        self.assertIn("switch at request 1 tick 617: fast v2", out)
         for options in ([], ["--json"]):
             code, out, err = self.call(first, second, "--counts-only", *options)
             self.assertEqual((code, err), (0, ""))
@@ -220,7 +224,7 @@ class RouteCompare(unittest.TestCase):
             self.refused(first, dict(first, **change), "timing")
         for path, value in (
                 (["schema"], 2), (["schema"], True), (["requested", "name"], "flag"),
-                (["requested", "version"], 2), (["requested", "version"], True),
+                (["requested", "version"], 3), (["requested", "version"], True),
                 (["requested", "costs", "burst_instruction_ticks"], 1.0),
                 (["requested", "costs", "line_fill_ticks"], 43),
                 (["requested", "costs", "private"], 42), (["effective"], []),

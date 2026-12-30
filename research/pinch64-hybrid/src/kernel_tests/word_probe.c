@@ -35,7 +35,7 @@ static int probe(Sample s) {
     .code_pages = no_code, .code_lines = no_code,
     .cop1 = s.cop1, .full = s.cop1, .fast_fp = s.cop1 && !(s.fcsr & 0x83),
     .fetched = fetched, .data = data, .fill_cost = 44, .data_fill_cost = 44,
-    .left = 512,
+    .left = 512, .cached_segment = 8,
   };
   // These words have no data transfers. All CACHE operands are direct.
   // Use the block form, with enough time even for DDIV. NEXT means the

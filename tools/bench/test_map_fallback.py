@@ -56,7 +56,7 @@ def capture(i=1, *, inputs=INPUTS, loss=0):
     last = {"at": {"retired": 27 + pairs * 4 + loss, "faults": 1},
             "event_tick": None, "ticks": 1200}
     report = {"rom_sha256": inputs["rom_sha256"], "state_digest": "c" * 64,
-              "timing": {"name": "fast", "version": 1, "costs": {
+              "timing": {"name": "fast", "version": 2, "costs": {
                   "slice_ticks": 3072, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3}},
               "drawing_percent": 100, "takeover_ticks": 100,

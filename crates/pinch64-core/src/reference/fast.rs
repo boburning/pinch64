@@ -24,7 +24,7 @@
 //!   costs nothing more. CACHE drops lines from the two records, or adds one
 //!   for Create Dirty Exclusive, and otherwise only takes time. An Index Store
 //!   Tag drops its line whatever the tag, and Fill I fills none. Exact steps
-//!   neither read nor change the records;
+//!   neither read nor change the records, except to end what SP DMA reads;
 //! * integer multiplies and divides, floating-point operations, CACHE, a load
 //!   whose register the next word names and a store before another load or
 //!   store take the clocks that the exact engine charges for them;
@@ -148,7 +148,7 @@ pub(crate) struct FastState {
     /// The same for the data cache.
     data: Vec<u32>,
     /// What RDRAM would still hold of each line that the CPU has changed and
-    /// not written back, for the devices.
+    /// not written back, for SP DMA.
     unwritten: Vec<[u8; 16]>,
     /// What line fills will take from the RDP's work, in ticks. Counted at the
     /// next [`Machine::sync_fast`], whose time is the same for every host.
@@ -179,6 +179,10 @@ impl FastState {
         self.fetched.len() == FETCH_LINES
             && self.data.len() == DATA_LINES
             && self.unwritten.len() == DATA_LINES
+            && self.data.iter().enumerate().all(|(index, held)| {
+                let line = (held & burst::LINE) as usize;
+                held & burst::UNWRITTEN == 0 || line != 0 && (line - 1) % DATA_LINES == index
+            })
             && now < u64::MAX / 4
             && self.slice_end <= now + SLICE
             && self.rsp_time <= 2 * now

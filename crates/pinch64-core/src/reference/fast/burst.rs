@@ -76,7 +76,7 @@ pub(super) struct Burst<'a> {
     pub fetched: &'a mut [u32; FETCH_LINES],
     /// The same for the data cache and the loads and stores that complete.
     pub data: &'a mut [u32; DATA_LINES],
-    /// For each data line that is [`UNWRITTEN`], what a device would read.
+    /// For each data line that is [`UNWRITTEN`], what SP DMA reads.
     pub unwritten: &'a mut [[u8; 16]; DATA_LINES],
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.

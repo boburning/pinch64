@@ -1462,6 +1462,11 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
             data: vec![0; DATA_LINES - 1],
             ..state.clone()
         },
+        // A kept line belongs at another index.
+        FastState {
+            data: vec![UNWRITTEN | 1; DATA_LINES],
+            ..state.clone()
+        },
         // The slice would never end.
         FastState {
             slice_end: u64::MAX,
@@ -2072,4 +2077,26 @@ fn a_digest_tells_kept_lines_apart() {
     };
     assert_ne!(digest(4 | UNWRITTEN, 1), digest(4 | UNWRITTEN, 2));
     assert_eq!(digest(4, 1), digest(4, 2));
+}
+
+/// A cheat's store and an exact CACHE step must reach the kept lines.
+#[test]
+fn a_host_store_and_an_exact_cache_step_show_a_kept_line() {
+    let at = crate::PhysicalAddress(0x2000);
+    let address = VirtualAddress(0xffff_ffff_8000_2000);
+    let mut machine = Machine::load_kernel_test_program(at, address, &[0; 4]).unwrap();
+    let kept = (0x2000 >> 4) + 1 | CHANGED | UNWRITTEN;
+    let mut fast = FastState::new(machine.cpu.time);
+    fast.data[0] = kept;
+    machine.fast = Some(Box::new(fast));
+    let held = |machine: &Machine| machine.fast.as_ref().unwrap().data[0];
+    machine.store_for_host(at, &[1; 4], true).unwrap();
+    assert_eq!(held(&machine), kept);
+    machine.store_for_host(at, &[2; 4], false).unwrap();
+    assert_eq!(held(&machine), kept & !UNWRITTEN);
+    machine.fast_state().data[0] = kept;
+    machine
+        .execute_cache(address, 0x19, ExecutionExit::BudgetExhausted)
+        .unwrap();
+    assert_eq!(held(&machine), kept & !UNWRITTEN);
 }

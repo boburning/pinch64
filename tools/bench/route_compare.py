@@ -145,11 +145,15 @@ def program_of(report):
     return program
 
 
+# The costs of both fast versions are the same. They differ in what SP DMA reads.
+PROFILES = (("exact", 1), ("fast", 1), ("fast", 2))
+
+
 def profile_name(profile):
     """Fixed profiles in the product core. Research settings are not aliases."""
     if (not isinstance(profile, dict) or profile.keys() != {"name", "version", "costs"}
-            or type(profile["version"]) is not int or profile["version"] != 1
-            or profile["name"] not in ("exact", "fast")):
+            or type(profile["version"]) is not int
+            or (profile["name"], profile["version"]) not in PROFILES):
         raise Refusal("unknown timing profile or version")
     costs = profile["costs"]
     expected = {} if profile["name"] == "exact" else {

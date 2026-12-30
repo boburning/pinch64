@@ -1959,7 +1959,7 @@ mod rendered {
         assert!(output.status.success(), "{text}");
         assert!(text.contains("Timing mixed, CPU"), "{text}");
         assert!(
-            text.contains(&format!("switch at request 0 tick {handover}: fast v1")),
+            text.contains(&format!("switch at request 0 tick {handover}: fast v2")),
             "{text}"
         );
     }

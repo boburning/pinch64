@@ -117,7 +117,7 @@ class Save(unittest.TestCase):
     def test_a_prefix_needs_the_same_timing_up_to_its_last_request(self):
         runs = reports()
         exact = {"name": "exact", "version": 1, "costs": {}}
-        fast = {"name": "fast", "version": 1, "costs": {
+        fast = {"name": "fast", "version": 2, "costs": {
             "slice_ticks": 3072, "burst_instruction_ticks": 1, "line_fill_ticks": 44, "rsp_half_ticks": 3}}
         boot = {"event": "boot", "profile": exact, "request": 0, "ticks": 0}
         switch = {"event": "switch", "profile": fast, "request": 2, "ticks": 230}

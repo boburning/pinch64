@@ -131,7 +131,7 @@ class CartridgeRun(unittest.TestCase):
         # The positional forms carry the right values but lose field names.
         refuse(json.dumps(list(receipt.values())))
         refuse(json.dumps(receipt | {"contract": [fast, 100]}))
-        refuse(json.dumps(receipt | {"contract": contract | {"timing": ["fast", 1, costs]}}))
+        refuse(json.dumps(receipt | {"contract": contract | {"timing": ["fast", 2, costs]}}))
         refuse(json.dumps(receipt | {"at": list(receipt["at"].values())}))
         refuse(json.dumps(receipt | {"at": receipt["at"] | {"other": 1}}))
         refuse(json.dumps(receipt) + " " * 4096)

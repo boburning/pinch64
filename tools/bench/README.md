@@ -1231,7 +1231,7 @@ remove it and every unlisted selector must leave it in place.
 | ExactStep | 4 | Leave a division untouched for the exact CPU to complete. |
 | Exception | 3 | Refuse before overflow, reserved instruction or enabled Inexact delivery. |
 | Unsupported | 20 | Refuse the unresolved division and 19 unlisted CACHE selectors that the exact CPU refuses. |
-| InexactOmitted | 2 | C2 and fast v1 omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
+| InexactOmitted | 2 | C2 and the fast engine omit newly raised disabled Inexact on ADD.S. Preserve an earlier sticky flag and match the rounded result. |
 
 The [test process](../../research/pinch64-hybrid/src/kernel_tests/word_probe.c)
 links only a fresh library of authored one-word functions. As a negative
