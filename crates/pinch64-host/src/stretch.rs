@@ -142,6 +142,11 @@ impl Splicer {
         }
     }
 
+    /// Forget earlier sound so that a new interval cannot repeat it.
+    pub fn reset(&mut self) {
+        self.before.clear();
+    }
+
     /// Remember `piece`, as it plays, for [`Self::lengthen`].
     pub fn played(&mut self, piece: &[[i16; 2]]) {
         let new = &piece[piece.len().saturating_sub(self.longest)..];
