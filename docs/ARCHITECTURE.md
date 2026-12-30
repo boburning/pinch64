@@ -6646,9 +6646,15 @@ the same as when the field start waits, and drawing reaches the GPU at the
 same points of the guest's run. Because a request can return with drawing
 still in progress, a snapshot, a restore and cheats first wait for it, and
 another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
-error on the renderer's thread halts the session at the publication. Frontend
-devices, skipped pictures, rooms and sessions without a picture reader
-publish at the field start.
+error on the renderer's thread halts the session at the publication.
+
+On a frontend's device the session does the same for every field with a
+picture. Only the thread that runs requests may use the frontend's queue, so
+it submits the commands and the scanout itself, and only the wait for the GPU
+moves to the publication. Without imported RDRAM, the renderer's mirror is
+read back after each submission, so there the field start still waits.
+Skipped pictures publish at the field start, and on a private device so do
+rooms and sessions without a picture reader.
 
 The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That
@@ -6961,9 +6967,10 @@ otherwise
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states
 the whole timing. In short, memory is coherent apart from SP DMA, which reads
-what the data cache would not have written back yet, an instruction and a line
-fill have fixed costs, and the RSP and the devices catch up with the CPU at the end
-of slices of up to 3,072 ticks, or before any instruction that they could
+what the data cache would not have written back yet, or what the CPU changed
+since the time that the RSP has reached, an instruction and a line fill have
+fixed costs, and the RSP and the devices catch up with the CPU at the end of
+slices of up to 3,072 ticks, or before any instruction that they could
 notice.
 
 Instruction results are the exact ones, apart from the FPU Inexact flag: an

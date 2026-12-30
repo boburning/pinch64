@@ -1130,6 +1130,33 @@ fn uneven_delivery_repeats_nothing() {
     }
 }
 
+#[test]
+fn a_guest_gap_lets_the_queue_drain_without_repeating_the_old_sound() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.deliver(&buffer, &[batch(3_200)]);
+    // Leave a full reserve of the old sound, so restarting adds no silence.
+    let target = Sound::TARGET_QUEUE as usize;
+    let queued = buffer.snapshot().queued_frames as usize;
+    pull_frames(&buffer, queued - target);
+    mixer.deliver(&buffer, &[]);
+
+    let mut quiet = batch(160);
+    quiet.samples.fill([0, 0]);
+    mixer.deliver(&buffer, &[quiet]);
+    assert_eq!(pull_frames(&buffer, target), vec![PCM; target]);
+
+    // This late batch is too short to extend by itself. The player
+    // must use the new interval's first batch and repeat only silence.
+    let mut late = batch(480);
+    late.samples.fill([0, 0]);
+    mixer.deliver(&buffer, &[late]);
+    let sound = pull_frames(&buffer, buffer.snapshot().queued_frames as usize);
+    assert!(mixer.health.repeated_frames > 0);
+    assert!(sound.len() >= 160 + 480);
+    assert!(sound.iter().all(|frame| *frame == [0, 0]));
+}
+
 /// Sound from before a pause is not repeated after it.
 #[test]
 fn a_new_interval_repeats_only_its_own_sound() {

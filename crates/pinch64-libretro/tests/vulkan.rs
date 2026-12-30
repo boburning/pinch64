@@ -38,6 +38,7 @@ unsafe extern "C" {
     fn retro_serialize_size() -> usize;
     fn retro_serialize(data: *mut c_void, size: usize) -> bool;
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
+    fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     // pinch64-rdp's stand-in for a frontend's instance (native/shim.h).
     fn p64_rdp_test_instance_create(
         out: *mut *mut c_void,
@@ -1039,6 +1040,47 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     instance.destroy_context();
     assert!(frontend().locks() > locks);
     drop(core);
+}
+
+/// The start of [`image`]'s framebuffer as a frontend tool reads it.
+fn framebuffer_words() -> [u32; 4] {
+    const MEMORY_SYSTEM_RAM: c_uint = 2;
+    // SAFETY: content is loaded, and system memory covers 8 MiB of RDRAM.
+    unsafe {
+        let memory = retro_get_memory_data(MEMORY_SYSTEM_RAM);
+        assert!(!memory.is_null());
+        memory.byte_add(0x0010_0000).cast::<[u32; 4]>().read()
+    }
+}
+
+#[test]
+fn system_memory_holds_a_field_the_gpu_was_still_drawing() {
+    const RED: [u32; 4] = [0xf801_f801; 4];
+    let core = Core::load(Some(0), true);
+    // The run that draws, on a device whose every run waits.
+    let drawn = (0..4)
+        .position(|_| {
+            core.run(1);
+            framebuffer_words() == RED
+        })
+        .unwrap();
+    drop(core);
+
+    // Once requested, the memory follows every run. A first request right
+    // after the run also finds its drawing.
+    for early in [true, false] {
+        let core = Core::load(Some(1), true);
+        let mut instance = Instance::new();
+        instance.negotiate();
+        context_reset();
+        if early {
+            framebuffer_words();
+        }
+        core.run(drawn + 1);
+        assert_eq!(framebuffer_words(), RED, "early: {early}");
+        instance.destroy_context();
+        drop(core);
+    }
 }
 
 #[test]

@@ -1644,12 +1644,15 @@ pub mod test_support {
             RdpDevice::Frontend { context }
         }
 
+        /// Whether `rdp`, on a frontend's device, submitted drawing and has
+        /// not waited for it. The GPU itself may be done.
+        pub fn drawing_unwaited(rdp: &Rdp) -> bool {
+            // SAFETY: the renderer is live.
+            unsafe { ffi::p64_rdp_test_drawing_unwaited(rdp.raw()) != 0 }
+        }
+
         /// Read a retained image after delivery, as a delayed frontend would.
-        #[cfg(test)]
-        pub(super) fn read_retained_image(
-            held: &mut RetainedImage,
-            image: &ScanoutImage,
-        ) -> Vec<[u8; 4]> {
+        pub fn read_retained_image(held: &mut RetainedImage, image: &ScanoutImage) -> Vec<[u8; 4]> {
             let mut texels = vec![[0; 4]; (image.width * image.height) as usize];
             // SAFETY: `raw` is live, and `texels` holds every texel.
             check(unsafe {

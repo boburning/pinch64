@@ -992,8 +992,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
 - **Frontend worker lifetime.** The staged
   [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
-  processes commands and fence completions inline
-  only on a frontend-owned Vulkan device. The frontend can replace queue
+  processes commands inline and starts no timeline worker only on a
+  frontend-owned Vulkan device. The [frontend fences
+  patch](../crates/pinch64-rdp/native/frontend-fences.patch) keeps fence
+  completions in a queue there. The calling thread takes finished ones at
+  the next submission and waits for the rest only when it needs the
+  timeline: before host access, retirement or a rebuild. Copies from a
+  device mirror of RDRAM still finish at once, because later submissions
+  reuse their ring. An abandoned renderer leaks its queue without waiting.
+  The frontend can replace queue
   callbacks between calls or revoke the device without warning. No native
   renderer worker may keep using those callbacks or outlive an unloaded
   core. The shim checks the command ring and the timeline worker at

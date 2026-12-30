@@ -340,6 +340,18 @@ events. Trace capture has a cost.
   `decision` and, on close, the end of `retire`, which includes dropping
   the game. The `closed` log precedes that drop.
 
+For the [two-save probe](#check-both-ordinary-saves), note both counts
+after boot. Cancel End, then press and release B once as soon as the game
+regains focus. Repeat with a delayed press as a control. Each press should
+add one to SRAM and leave the Pak count unchanged. Check the trace for
+`post.button` after `post.resume` within 80 ms of the latter. A touch
+absorbed by Android during the window animation cannot exercise this case.
+If testing with **Window animation scale** off, record and restore the
+previous setting under the same lease. Also send repeated A taps after
+Cancel and after confirmed End. A ready `decision` should proceed without
+waiting for taps to stop. Confirmed End must retire once. Verify both
+counts again after exit.
+
 ## Updating Gradle dependencies
 
 Gradle locks the resolved build-plugin classpath and the app's compile, runtime,

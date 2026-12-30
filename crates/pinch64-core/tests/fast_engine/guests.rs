@@ -656,6 +656,39 @@ pub fn list_guest() -> Vec<u32> {
     words
 }
 
+/// The CPU stores to two uncached lines in turn, which soon are more changes
+/// than the fast engine notes for the RSP. The RSP submits fills over these
+/// lines. S1 counts the passes.
+pub fn noting_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    let rsp = [
+        immediate(LUI, 0, 1, 0x10),
+        immediate(ADDIU, 1, 2, 64),
+        mtc0(1, 8),
+        mtc0(2, 9),
+        immediate(ADDIU, 0, 5, 3001),
+        immediate(ADDIU, 5, 5, 0xffff),
+        immediate(BNE, 5, 0, 0xfffe),
+        0,
+        2 << 26 | 2,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa408, 0, &[0]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    put(&mut words, 0xa404, 0x10, &[1]);
+    words.push(immediate(LUI, 0, T0, 0xa020));
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(SW, T0, S1, 0),
+        immediate(SW, T0, S1, 0x10),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// The RSP counts in DMEM how often DPC_CURRENT changes. The CPU submits a
 /// list after a delay of varying length, then sums the count in S0 after
 /// another. `in_wait` is a word of the RSP's waiting loop.

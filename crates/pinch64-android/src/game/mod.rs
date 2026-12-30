@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod confirmation;
 #[cfg(target_os = "android")]
 mod platform;
 mod progress;

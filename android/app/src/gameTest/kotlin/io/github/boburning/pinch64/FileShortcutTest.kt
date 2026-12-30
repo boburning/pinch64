@@ -86,16 +86,43 @@ class FileShortcutTest {
             assertEquals(0, takes)
             assertNull(store().current())
         }
-        // Escapes in document IDs have no bearing on the authority.
-        val ok = GameFile("content://local.example_1/document/a%40b%2Fc", bytes)
-        store().remember(ok)
-        assertTrue(store().granted(ok))
-        store().forget(ok)
-        assertTrue(access.isEmpty())
+        // Escapes, supplementary characters and literal replacement
+        // characters in the document ID must survive a cold read and Forget.
+        for (id in listOf("a%40b%2Fc", "\uD83C\uDF31%2F\uFFFD?x=1")) {
+            val uri = "content://local.example_1/document/$id"
+            val ok = GameFile(uri, bytes)
+            store().remember(ok)
+            val cold = store()
+            val saved = cold.current()!!
+            assertEquals(uri, saved.uri)
+            assertTrue(cold.granted(ok))
+            cold.forget(saved)
+            assertTrue(access.isEmpty())
+        }
+        assertEquals(2, takes)
+        assertEquals(2, releases)
     }
 
     @Test
     fun neverAdoptAnExistingPermissionOrReplaceAnotherShortcut() {
+        // On the JVM, encoding an unpaired surrogate can turn the
+        // selected URI into one for which we already have permission.
+        val prefix = "content://example/document/"
+        val existing = prefix + "a?b"
+        access[existing] = Access.ReadOnly
+        for (id in listOf("a\uD800b", "a\uDC00b", "a\uD800", "\uDC00\uD800")) {
+            val uri = prefix + id
+            assertThrows(IllegalArgumentException::class.java) {
+                store().remember(GameFile(uri, bytes))
+            }
+            assertFalse(GameFile.supported(uri))
+            assertFalse(Files.exists(path))
+            assertEquals(0, takes)
+            assertEquals(0, releases)
+            assertEquals(mapOf(existing to Access.ReadOnly), access)
+        }
+        access.clear()
+
         for (mode in listOf(Access.ReadOnly, Access.Other)) {
             access[first.uri] = mode
             assertThrows(IllegalStateException::class.java) { store().remember(first) }

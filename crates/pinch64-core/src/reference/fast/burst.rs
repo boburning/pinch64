@@ -39,6 +39,9 @@ pub(super) const UNWRITTEN: u32 = 1 << 29;
 /// The rest of the record.
 pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
 
+/// The most entries in [`Burst::posted`].
+pub(super) const POSTED: usize = 128;
+
 /// One burst's view of the machine. Every reference is to guest state except
 /// the page map, which holds host translations.
 pub(super) struct Burst<'a> {
@@ -78,6 +81,12 @@ pub(super) struct Burst<'a> {
     pub data: &'a mut [u32; DATA_LINES],
     /// For each data line that is [`UNWRITTEN`], what SP DMA reads.
     pub unwritten: &'a mut [[u8; 16]; DATA_LINES],
+    /// The lines of RDRAM that changed after the time that the running RSP has
+    /// reached, oldest first, what each held before, and how many entries.
+    pub posted: &'a mut [u32; POSTED],
+    pub posted_old: &'a mut [[u8; 16]; POSTED],
+    pub posts: &'a mut u32,
+    pub rsp_runs: bool,
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.
     pub cached_segment: u32,
@@ -697,7 +706,10 @@ impl Burst<'_> {
         if *held & LINE == line {
             *held |= changed;
         } else {
-            *held = line | changed;
+            let replaced = std::mem::replace(held, line | changed);
+            if replaced & UNWRITTEN != 0 && self.rsp_runs {
+                self.evict((address >> 4) as usize % DATA_LINES, replaced & LINE);
+            }
             self.left -= i64::from(LINE_FILL);
             self.data_fills += 1;
         }
@@ -749,6 +761,9 @@ impl Burst<'_> {
     #[inline(always)]
     fn target(&mut self, address: u64) -> Result<u32, Refused> {
         let at = self.place(address, NO_WRITE)?;
+        if address as u32 >> 29 != self.cached_segment {
+            self.post_store(at)?;
+        }
         self.accessed(address, at, CHANGED);
         self.withhold(address, at);
         self.written[(at >> 18) as usize] |= 1 << (at >> 12 & 63);
@@ -756,19 +771,60 @@ impl Burst<'_> {
     }
 
     /// Before a store through cached KSEG0: keep what RDRAM holds until the line is
-    /// written back. Any other store, which can be uncached, shows the line.
+    /// written back.
     #[inline(always)]
     fn withhold(&mut self, address: u64, at: u32) {
         let index = (at >> 4) as usize % DATA_LINES;
         let held = &mut self.data[index];
-        if address as u32 >> 29 != self.cached_segment {
-            if *held & LINE == (at >> 4) + 1 {
-                *held &= !UNWRITTEN;
-            }
-        } else if *held & UNWRITTEN == 0 {
+        if address as u32 >> 29 == self.cached_segment && *held & UNWRITTEN == 0 {
             *held |= UNWRITTEN;
             let start = (at & !15) as usize;
             self.unwritten[index] = self.ram[start..start + 16].try_into().expect("a line");
+        }
+    }
+
+    /// Before any other store, which can be uncached: show the line, once the
+    /// RSP reaches the CPU's time.
+    #[inline(never)]
+    fn post_store(&mut self, at: u32) -> Done {
+        let index = (at >> 4) as usize % DATA_LINES;
+        let line = at >> 4;
+        let kept = self.data[index] & UNWRITTEN != 0 && self.data[index] & LINE == line + 1;
+        if self.rsp_runs {
+            let last = (*self.posts as usize).checked_sub(1);
+            if last.is_none_or(|last| self.posted[last] != line) {
+                let old = if kept {
+                    self.unwritten[index]
+                } else {
+                    let start = (at & !15) as usize;
+                    self.ram[start..start + 16].try_into().expect("a line")
+                };
+                self.post(line, old)?;
+            }
+        }
+        if kept {
+            self.data[index] &= !UNWRITTEN;
+        }
+        Ok(())
+    }
+
+    /// Even a store of the same value makes a round that no later one repeats.
+    #[inline(always)]
+    fn post(&mut self, line: u32, old: [u8; 16]) -> Done {
+        self.rounds.changed = true;
+        let next = *self.posts as usize;
+        *self.posted.get_mut(next).ok_or(Refused)? = line;
+        self.posted_old[next] = old;
+        *self.posts += 1;
+        Ok(())
+    }
+
+    /// The record at `index` held a changed line, plus one, until another
+    /// replaced it. A full list cannot stop that, so it then shows all.
+    #[inline(never)]
+    fn evict(&mut self, index: usize, line: u32) {
+        if self.post(line - 1, self.unwritten[index]).is_err() {
+            *self.posts = 0;
         }
     }
 
@@ -1357,7 +1413,9 @@ impl Burst<'_> {
     #[inline(never)]
     fn cache(&mut self, word: Word) -> Done {
         // Refuse an uncovered selector before even translating its operand.
-        require(crate::integer_ir::supported_cache_op(word.rt()))?;
+        // Index Load Tag sets TagLo, which only the exact step does.
+        let operation = word.rt();
+        require(crate::integer_ir::supported_cache_op(operation) && !matches!(operation, 4 | 5))?;
         self.rounds.changed = true;
         let address = self.address(word, 4)?;
         let physical = if sign(address as u32) == address && address as u32 >> 30 == 2 {
@@ -1365,11 +1423,23 @@ impl Burst<'_> {
         } else {
             self.place(address, NO_READ)?
         };
-        let code = &mut self.fetched[(address >> 5) as usize % FETCH_LINES];
-        let data = &mut self.data[(address >> 4) as usize % DATA_LINES];
+        let data = &self.data[(address >> 4) as usize % DATA_LINES];
         let changed = *data & CHANGED != 0;
         let (code_line, data_line) = ((physical >> 5) + 1, (physical >> 4) + 1);
         let held = *data & LINE == data_line;
+        // Every operation below that ends the record shows the line.
+        let ends = match word.rt() {
+            0x01 | 0x09 => true,
+            0x0d => !held,
+            0x11 | 0x15 | 0x19 => held,
+            _ => false,
+        };
+        if ends && *data & UNWRITTEN != 0 && self.rsp_runs {
+            let (line, index) = (*data & LINE, (address >> 4) as usize % DATA_LINES);
+            self.post(line - 1, self.unwritten[index])?;
+        }
+        let code = &mut self.fetched[(address >> 5) as usize % FETCH_LINES];
+        let data = &mut self.data[(address >> 4) as usize % DATA_LINES];
         let clocks = match word.rt() {
             // Index Invalidate, and then as Index Store Tag.
             0x00 => {
@@ -1380,8 +1450,6 @@ impl Burst<'_> {
                 *code = 0;
                 0
             }
-            // Index Load Tag.
-            0x05 => 5,
             // Hit Invalidate.
             0x10 => {
                 if *code == code_line {

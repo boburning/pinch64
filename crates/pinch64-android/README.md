@@ -47,6 +47,12 @@ thread owns the window. Surface replacement cannot invalidate a borrowed
 frame or force a second boot. Suspension clears input and host audio.
 Only resumed, focused play with a surface advances the machine.
 
+After End game, check for Android's answer when focus returns, on each
+foreground button and on an idle timeout. Cancel can admit the button
+that observes it once focus has returned and storage checks pass.
+Buttons from before the dialog took focus or while the answer is pending
+are discarded. Confirming End never sends the button to the guest.
+
 Open game and File shortcut require a resumed, focused activity. Losing
 either before Android dispatches the request cancels it, even if the
 activity returns before the queued callback runs. A launched picker can

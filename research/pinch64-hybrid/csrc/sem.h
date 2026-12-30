@@ -39,6 +39,8 @@ typedef struct Way {
   u32 pc, generation, first_page, last_page, region;
 } Way;
 
+enum { POSTED = 128 };
+
 typedef struct Ctx {
   u64 *r;
   u64 *f;
@@ -60,6 +62,11 @@ typedef struct Ctx {
   // The same for its data cache.
   u32 *data;
   u8 (*unwritten)[16];
+  // The lines of RDRAM that changed after the time that the running RSP has
+  // reached, oldest first, what each held before, and how many entries.
+  u32 *posted;
+  u8 (*posted_old)[16];
+  u32 *posts;
   u64 data_fills;
   s64 data_fill_cost;
   // Time that instructions took beyond the first, fills apart.
@@ -67,6 +74,7 @@ typedef struct Ctx {
   u32 slot, cop1, fast_fp, full;
   // The top three bits of an address whose stores the data cache keeps.
   u32 cached_segment;
+  u32 rsp_runs;
   u32 (*fill)(void *, u32);
   void *fill_with;
   // Whether deferred RDP output leaves this address alone.
@@ -151,6 +159,30 @@ AI void fetched(Ctx *c, u32 va, u32 pa) {
   }
 }
 
+// Add an entry, or refuse if the list is full.
+AI int post(Ctx *c, u32 line, const u8 *old) {
+  if (*c->posts >= POSTED) return 0;
+  c->posted[*c->posts] = line;
+  memcpy(c->posted_old[(*c->posts)++], old, 16);
+  return 1;
+}
+// The record at INDEX held a changed line, plus one, until another replaced it.
+// A full list cannot stop that, so it then shows all.
+SELDOM void evict(Ctx *c, u32 index, u32 line) {
+  if (!post(c, line - 1, c->unwritten[index])) *c->posts = 0;
+}
+// Before a store that is not through cached KSEG0 and can be uncached: show the
+// line, once the RSP reaches the CPU's time.
+SELDOM int post_store(Ctx *c, u32 pa) {
+  const u32 index = pa >> 4 & 511, line = pa >> 4, held = c->data[index];
+  const int kept = (held & UNWRITTEN) && (held & ~FLAGS) == line + 1;
+  if (c->rsp_runs && !(*c->posts && c->posted[*c->posts - 1] == line) &&
+      !post(c, line, kept ? c->unwritten[index] : c->ram + (pa & ~15u)))
+    return 0;
+  if (kept) c->data[index] = held & ~UNWRITTEN;
+  return 1;
+}
+
 // The same for the data of a load or store. It must complete. A store marks
 // the line as changed, which only CACHE looks at.
 AI void accessed(Ctx *c, u32 va, u32 pa, u32 changed) {
@@ -161,16 +193,15 @@ AI void accessed(Ctx *c, u32 va, u32 pa, u32 changed) {
     c->left -= c->data_fill_cost;
     c->data_fills++;
     *held = line | changed;
+    if (UNLIKELY(was & UNWRITTEN) && c->rsp_runs) evict(c, va >> 4 & 511, was & ~FLAGS);
   }
 }
 
 // Before a store through cached KSEG0: keep what RDRAM holds until the line is
-// written back. Any other store, which can be uncached, shows the line.
+// written back.
 AI void withhold(Ctx *c, u32 va, u32 pa) {
   u32 *held = &c->data[pa >> 4 & 511];
-  if (UNLIKELY(va >> 29 != c->cached_segment)) {
-    if ((*held & ~FLAGS) == (pa >> 4) + 1) *held &= ~UNWRITTEN;
-  } else if (!(*held & UNWRITTEN)) {
+  if (va >> 29 == c->cached_segment && !(*held & UNWRITTEN)) {
     *held |= UNWRITTEN;
     memcpy(c->unwritten[pa >> 4 & 511], c->ram + (pa & ~15u), 16);
   }
@@ -242,10 +273,10 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
   u32 e = page(c, va, NO_WRITE);
   if (UNLIKELY(e & NO_WRITE)) return 0;
   *pa = (e & ~0xfffu) | ((u32)va & 0xfff);
-  if (UNLIKELY(c->code_pages[*pa >> 12]) && c->code_lines[*pa >> 5]) {
-    if (!interpreter) return 0;
-    code_stored(c, *pa);
-  }
+  const int code = UNLIKELY(c->code_pages[*pa >> 12]) && c->code_lines[*pa >> 5];
+  if (code && !interpreter) return 0;
+  if (UNLIKELY((u32)va >> 29 != c->cached_segment) && !post_store(c, *pa)) return 0;
+  if (code) code_stored(c, *pa);
   accessed(c, (u32)va, *pa, CHANGED);
   withhold(c, (u32)va, *pa);
   return 1;
@@ -881,10 +912,10 @@ AI int op_2e(FIELDS) {
 }
 AI int op_2f(FIELDS) {
   DECODE
-  // Match integer_ir::supported_cache_op before translating the operand.
-  // Index Load Tag I, Fill I and Hit Write Back I leave no line changes, and
-  // Fill I takes no time here.
-  const u64 supported = OP(0) | OP(1) | OP(4) | OP(5) | OP(8) | OP(9) |
+  // Match integer_ir::supported_cache_op before translating the operand, but
+  // leave Index Load Tag, which sets TagLo, to the exact step. Fill I and Hit
+  // Write Back I leave no line changes, and Fill I takes no time here.
+  const u64 supported = OP(0) | OP(1) | OP(8) | OP(9) |
                         OP(0x0d) | OP(0x10) | OP(0x11) | OP(0x14) |
                         OP(0x15) | OP(0x18) | OP(0x19);
   if (!(supported & OP(rt))) return 0;
@@ -896,10 +927,14 @@ AI int op_2f(FIELDS) {
   else if (!readable(c, va, &pa)) return 0;
   u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
   const u32 held = *data & ~FLAGS, changed = *data & CHANGED, line = (pa >> 4) + 1;
+  // Every operation below that ends the record shows the line.
+  const int ends = rt == 0x01 || rt == 0x09 || (held != line && rt == 0x0d) ||
+                   (held == line && (rt == 0x11 || rt == 0x15 || rt == 0x19));
+  if (ends && (*data & UNWRITTEN) && c->rsp_runs &&
+      !post(c, held - 1, c->unwritten[(u32)va >> 4 & 511]))
+    return 0;
   switch (rt) {
     case 0x00: stall(c, 5); *code = 0; break;  // Index Invalidate
-    case 0x04: stall(c, 6); break;             // Index Load Tag I
-    case 0x05: stall(c, 5); break;             // Index Load Tag D
     case 0x08: stall(c, 6); *code = 0; break;  // Index Store Tag I
     case 0x09: stall(c, 5); *data = 0; break;  // Index Store Tag D
     case 0x10:  // Hit Invalidate I
