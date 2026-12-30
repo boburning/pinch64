@@ -24,7 +24,7 @@ the page, counts, labels, links and dated history from those inputs.
 | New test or retest | The tester adds cleared evidence to [docs/compatibility.json](../../docs/compatibility.json) under the tested revision. Keep older observations and their IDs. Remove a matching [Not tried yet](../../site/not-tried.json) entry in that PR. This optional list can stay empty. |
 | Unattended survey | The tester runs the [survey merge](../bench/README.md#survey-a-private-collection) with its evidence link and reviews the diff. Keep images, paths and unsettled runs private. The site generates a description only for entries backed entirely by surveys. A survey proves at most boot. |
 | New or changed player claim, contrary result or changed default | The author and reviewer check the affected summary, setup, players, saves and ending against the [evidence rules](../../docs/TESTING.md#compatibility-evidence-levels). Write player advice in the inventory. Explain changed claims with the relevant IDs in the PR. |
-| Stage, target, policy, navigation or link destination changes | The site maintainer updates the affected text or link in [site/index.html](../../site/index.html) or [build.py](build.py). Keep the approved public Pinch64 visual tokens and text wordmark across the [Slint transition](../../docs/SLINT_MIGRATION.md#future-roadmap-work). Leave private art out. |
+| Stage, target, policy, navigation or link destination changes | The site maintainer updates the affected text or link in [site/index.html](../../site/index.html) or [the Rust builder](../../crates/pinch64-site/src). Keep the approved public Pinch64 visual tokens and text wordmark across the [Slint transition](../../docs/SLINT_MIGRATION.md#future-roadmap-work). Leave private art out. |
 | Presentation or filtering defect | The site maintainer fixes the template, style, script or generator and checks the affected behavior using [local verification](#local-verification). |
 | Package or channel changes | The release owner updates [assets, labels and notes](#application-download-labels) on GitHub Releases. The site selects the corresponding build or download action. |
 | Ordinary code change, issue closure, Project #3 update or guide edit at a stable URL | Update only the source of that information. These changes need no separate website edit or manual refresh. |
@@ -141,7 +141,8 @@ modified projects use the inventory's project IDs and may overlap the DAT.
 Only a complete big-endian SHA-256 links evidence. The CSV keeps the DAT's
 `sha256` separate from `reviewed_sha256`. For a missing hash, [verify one
 cartridge](../bench/README.md#check-one-cartridge-against-no-intro) before
-adding a cleared association to `REVIEWED` in [catalog.py](catalog.py).
+adding a cleared association to `REVIEWED` in the
+[shared publication rules](../../crates/pinch64-catalog/src/publication.rs).
 Pin the system, DAT fingerprint, archive, canonical digest and an existing
 observation ID. A different DAT drops the association even if the archive ID
 survives. Recheck it before repinning or remove it if upstream supplies the hash.
@@ -157,7 +158,7 @@ separate. Revisions outside the export retain their links. Follow
 translations and randomizers. Keep [local identification](../bench/README.md#check-one-cartridge-against-no-intro)
 private.
 
-Run `python3 -I -B tools/site/catalog.py --unlinked` for the list of
+Run `cargo xtask catalog dat --unlinked` for the list of
 public revisions without a confirmed link, including software outside this DAT.
 
 **Manual refresh.** Use [DAT-o-MATIC](https://datomatic.no-intro.org/index.php?page=download&op=dat&s=24)
@@ -166,7 +167,7 @@ selections, including BIOS and aftermarket content. Compare the unpacked
 XML before touching the accepted pair.
 
 ```sh
-python3 -I -B tools/site/catalog.py /path/to/candidate.dat
+cargo xtask catalog dat /path/to/candidate.dat
 ```
 
 Check version, scope, changed fields, additions, removals and affected
@@ -184,27 +185,46 @@ any spreadsheet exports stay out of Git.
 
 ## Local verification
 
-Use Python 3.11 or newer. The generator needs no installed packages. With
-Node.js on PATH, the suite also runs the browser's edition matcher. Otherwise
-it reports that test as skipped. Run these commands from the repository root.
+Use the checkout's pinned Rust toolchain from the repository root. Cargo
+builds the offline [site generator](../../crates/pinch64-site/src/main.rs)
+and [catalog reader](../../crates/pinch64-catalog/src/lib.rs) independently
+of the emulator. The catalog reader also supplies private cartridge surveys.
+Public links and player claims are confined to the publication path. The
+separate [hardware checks](../../docs/TESTING.md#automatic-hardware-qualification)
+use `cargo xtask catalog` and never fetch upstream sources.
 
 ```sh
-python3 -I -B -m unittest discover -s tools/site
+cargo test --locked -p pinch64-catalog -p pinch64-catalog-check -p pinch64-site
 mkdir -p target
 printf '[]\n' > target/site-releases.json
-python3 -I tools/site/build.py \
+cargo xtask site \
   --releases target/site-releases.json \
   --source-revision "$(git rev-parse HEAD)" \
   --output target/public-site
-python3 -m http.server 8000 --directory target/public-site
 ```
 
-An empty release list exercises the genuine no-download state. To exercise
-current releases, use `gh api --paginate` and combine its arrays, as the workflow
-does. Reserve `[]` for a known empty list.
-`--generated-at` accepts an explicit UTC timestamp for reproducible fixtures.
-For generator changes, compare two builds with fixed inputs and check
-local links and unique IDs. For interface changes, exercise these cases.
+Open `target/public-site/index.html` locally. The browser's edition matcher
+also runs under Node.js in CI. Locally it runs when `node` is on PATH.
+Browser behavior stays in `site/app.js` and `site/catalog.js`. No JavaScript
+runtime is needed to generate the site.
+
+Use the empty release array above to test the no-download state. For a
+current snapshot, fetch every page before generating, as the workflow does.
+
+```sh
+gh api --paginate 'repos/boburning/pinch64/releases?per_page=100' > target/site-pages.json &&
+  cargo xtask site --paginated --releases target/site-pages.json \
+    --source-revision "$(git rev-parse HEAD)" --output target/public-site
+```
+
+`--paginated` reads consecutive arrays. An empty file, invalid page or
+duplicate JSON member fails the build. Keep raw snapshots local since they
+can include drafts. Reserve `[]` for a known empty list.
+`--generated-at` accepts an explicit RFC 3339 timestamp with timezone.
+For generator changes, compare two builds with fixed inputs. The
+[publication tests](../../crates/pinch64-site/tests/publication.rs)
+check local links, unique IDs and CSV record targets.
+For interface changes, exercise these cases.
 
 - Try a DAT filename, a pending identity and a bad dump on both pages. In
   the catalog, compare related editions, filter by evidence and open an
@@ -236,8 +256,9 @@ local links and unique IDs. For interface changes, exercise these cases.
   platform and a withdrawal that leaves only an older approved release.
 
 Output is disposable and belongs under `target/` or outside the checkout.
-The generator refuses source directories and unowned existing output. It
-validates and renders before replacing its prior output. Generated files are
+Use a direct path without symbolic links or `..` components. The generator
+refuses source directories and unowned existing output. It validates and
+renders before replacing its prior output. Generated files are
 deployed as one Pages artifact and never committed back into `main`.
 
 ## Publication and recovery
@@ -248,7 +269,7 @@ private Project credential or runtime backend.
 
 | Event | Refresh and verification |
 | --- | --- |
-| Push to `main` affecting `site/**`, `tools/site/**`, `docs/compatibility.json` or `.github/workflows/pages.yml` | The workflow tests the generator, fetches releases and deploys one artifact. The PR owner checks the changed result. |
+| Push to `main` affecting `site/**`, `tools/site/**`, `crates/pinch64-site/**`, `crates/pinch64-catalog/**`, `crates/pinch64-artifacts/src/lib.rs`, `docs/compatibility.json` or `.github/workflows/pages.yml` | The workflow tests the generator, fetches releases and deploys one artifact. The PR owner checks the changed result. |
 | Release published, released, prereleased, edited, unpublished or deleted | The event requests a fresh `main` run. The release owner checks deployment, including the final assets and labels. |
 | Asset or label edited separately, older tag or missed event | If no run covers the final change, dispatch once on `main`. A release workflow using `GITHUB_TOKEN` must explicitly dispatch after successful publication. |
 | Validation, release fetch or generation fails | The last successful site remains. Inspect the failure, repair the input or service and let the fix deploy or dispatch once after recovery. Never substitute an empty list for a failed fetch. |

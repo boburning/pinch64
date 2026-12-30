@@ -6,6 +6,9 @@ on:
     paths:
       - site/**
       - tools/site/**
+      - crates/pinch64-site/**
+      - crates/pinch64-catalog/**
+      - crates/pinch64-artifacts/src/lib.rs
       - docs/compatibility.json
       - .github/workflows/pages.yml
   release:
@@ -47,22 +50,21 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
       - name: Check generation and evidence boundaries
-        run: python3 -I -B -m unittest discover -s tools/site
+        run: cargo test --locked -p pinch64-catalog -p pinch64-site
       - name: Read all release pages
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
-          set -euo pipefail
-          gh api --paginate "repos/$REPOSITORY/releases?per_page=100" |
-            jq -s 'if all(.[]; type == "array") then add // [] else error("Expected release arrays") end' \
-              > "$RUNNER_TEMP/public-site-releases.json"
+          gh api --paginate "repos/$REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/public-site-releases.json"
       - name: Generate the public site
         shell: bash
         run: |
-          python3 -I tools/site/build.py \
+          cargo xtask site --paginated \
             --releases "$RUNNER_TEMP/public-site-releases.json" \
             --source-revision "$(git rev-parse HEAD)" \
             --output target/public-site

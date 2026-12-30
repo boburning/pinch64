@@ -23,6 +23,30 @@ pub fn image(payload: &[u32]) -> Vec<u8> {
     rom
 }
 
+/// A production IPL3 cartridge with one big-endian MIPS ELF32 segment
+/// and its entry at the first instruction. Return the ROM payload offset
+/// so the native controls can describe exactly which bytes to compile.
+pub fn production(words: &[u32], load: u32) -> (Vec<u8>, u32) {
+    let half = |value: u16| value.to_be_bytes().to_vec();
+    let word = |value: u32| value.to_be_bytes().to_vec();
+    let bytes = 4 * words.len() as u32;
+    let mut elf = b"\x7fELF\x01\x02\x01\0\0\0\0\0\0\0\0\0".to_vec();
+    elf.extend([half(2), half(8), word(1), word(load), word(52), word(0)].concat());
+    elf.extend([word(0x2000_0000), half(52), half(32), half(1)].concat());
+    elf.extend([half(40), half(0), half(0)].concat());
+    elf.extend([word(1), word(128), word(load), word(load), word(bytes)].concat());
+    elf.extend([word(bytes), word(7), word(16)].concat());
+    elf.resize(128, 0);
+    elf.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+    let mut rom =
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-prod.z64").to_vec();
+    rom.resize(rom.len().next_multiple_of(256) + 2 * 256, 0);
+    let offset = rom.len() as u32 + 128;
+    rom.extend(elf);
+    rom.resize(rom.len().next_multiple_of(0x1000), 0);
+    (rom, offset)
+}
+
 const T0: u32 = 8;
 const T1: u32 = 9;
 const T2: u32 = 10;
@@ -46,7 +70,7 @@ const fn r_type(rs: u32, rt: u32, rd: u32, shamt: u32, funct: u32) -> u32 {
 pub const fn lui(rt: u32, imm: i32) -> u32 {
     i_type(0x0F, 0, rt, imm)
 }
-const fn ori(rt: u32, rs: u32, imm: i32) -> u32 {
+pub const fn ori(rt: u32, rs: u32, imm: i32) -> u32 {
     i_type(0x0D, rs, rt, imm)
 }
 pub const fn andi(rt: u32, rs: u32, imm: i32) -> u32 {
@@ -67,7 +91,7 @@ pub const fn bne(rs: u32, rt: u32, off: i32) -> u32 {
 pub const fn lw(rt: u32, off: i32, rs: u32) -> u32 {
     i_type(0x23, rs, rt, off)
 }
-const fn sw(rt: u32, off: i32, rs: u32) -> u32 {
+pub const fn sw(rt: u32, off: i32, rs: u32) -> u32 {
     i_type(0x2B, rs, rt, off)
 }
 const fn beq(rs: u32, rt: u32, off: i32) -> u32 {
@@ -110,7 +134,7 @@ pub fn store(base: u32, off: i32, value: u32) -> [u32; 3] {
     ]
 }
 
-fn branch_back(code: &[u32], target: i32) -> [u32; 2] {
+pub fn branch_back(code: &[u32], target: i32) -> [u32; 2] {
     [beq(0, 0, target - (code.len() as i32 + 1)), NOP]
 }
 

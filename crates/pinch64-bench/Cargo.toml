@@ -1,0 +1,52 @@
+[package]
+name = "pinch64-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+crc32fast.workspace = true
+ctrlc.workspace = true
+encoding_rs = "0.8.44"
+flate2.workspace = true
+indexmap = { version = "2.15.0", features = ["serde"] }
+md-5 = { version = "0.11.0", default-features = false }
+num-rational = { version = "0.4.2", default-features = false, features = ["num-bigint"] }
+num-traits = { version = "0.2.19", default-features = false }
+pinch64-artifacts = { path = "../pinch64-artifacts" }
+pinch64-catalog = { path = "../pinch64-catalog" }
+pinch64-route = { path = "../pinch64-route" }
+regex.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha1 = { version = "0.11.0", default-features = false }
+sha2.workspace = true
+shared_child = "1.1.2"
+tempfile.workspace = true
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+percent-encoding.workspace = true
+rustix = { workspace = true, features = ["event", "process", "time"] }
+unicase.workspace = true
+which.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+gethostname = "1.1.0"
+windows-version = "0.101.0"
+pinch64-windows = { path = "../pinch64-windows" }
+windows = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Ole",
+    "Win32_System_Performance", "Win32_System_Threading", "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }

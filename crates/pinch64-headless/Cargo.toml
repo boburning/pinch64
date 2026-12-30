@@ -37,6 +37,11 @@ pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
 pinch64-hybrid-machine = { path = "../../research/pinch64-hybrid/machine", optional = true }
 
 [dev-dependencies]
+pinch64-fixtures = { path = "../pinch64-fixtures" }
+# Score the authored retire records independently of the engine.
+pinch64-program = { path = "../pinch64-program" }
+# Independent readers for the rendered route controls.
+pinch64-route = { path = "../pinch64-route" }
 # Authored BPS patches in the `--patch` tests.
 crc32fast.workspace = true
 

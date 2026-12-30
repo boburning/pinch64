@@ -1334,7 +1334,7 @@ It needs exactly one `--memory`. JSON `memory_written` and the text line
 observable guest memory writes no file and fails the run. Like the digest,
 the file is written however the run ended, so check the exit status too. The file is
 guest memory, so one from a private game is private.
-[`derived_image.py`](../tools/bench/README.md#derive-an-image-from-guest-memory)
+[`cargo xtask program derived-image`](../tools/bench/README.md#derive-an-image-from-guest-memory)
 joins such dumps to a cartridge image.
 
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
@@ -1347,7 +1347,7 @@ already cached when recording starts are not listed. `dropped` counts
 entries past the core's limit of 2^20 per list; the file then misses them
 and stderr says so. The file can hold game code, so keep it private; on
 Unix it is created with mode 0600 subject to umask, and a failed write
-removes it. [`code_origin.py`](../tools/bench/README.md#classify-where-fetched-code-came-from)
+removes it. [`cargo xtask program code-origin`](../tools/bench/README.md#classify-where-fetched-code-came-from)
 classifies its lines against the image. Add `--code-stores` to also track CPU
 stores from boot. Each `line` then has `stores`, eight entries, one per word.
 When tracked CPU stores cover all four bytes and the fetched word matches
@@ -1371,7 +1371,7 @@ a decoder often reads one stream from several PCs in turn.
 A byte counts only while it still holds the image byte the PI copied there
 and no CPU store has written it since; the
 [core notes](../crates/pinch64-core/src/code_record.rs) list the limits.
-`code_origin.py` then also counts the CPU-written lines, ranks the
+`cargo xtask program code-origin` then also counts the CPU-written lines, ranks the
 producer store PCs and links producer routines to the cartridge bytes read
 near them.
 Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
@@ -1557,7 +1557,7 @@ before request `--retire-from` writes no file and fails. The file holds
 guest code words, so keep one made from a private game private. Like
 `--code-record` it must be a new file, is created with mode 0600 on Unix,
 and is removed if the write fails.
-[`map_share.py`](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
+[`cargo xtask program map-share`](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
 scores a code map against it.
 
 For a scripted gameplay objective with a known RAM witness, add
@@ -2376,9 +2376,9 @@ late on another. `--route FILE` (with `--render`) takes the controllers
 from a route instead of a script. A route waits for the picture before it
 goes on, and records the request at which each named picture is first
 seen, so that the same route can run on two machines and
-[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
+[`cargo xtask bench route compare`](../tools/bench/README.md#compare-one-route-on-two-machines)
 can compare when each action happened. On the same two completed reports,
-[`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
+[`cargo xtask bench route audio`](../tools/bench/README.md#compare-audio-in-play)
 compares guest audio frame counts over equal field spans after a named action.
 For a research build that logs per-request clocks, the
 [thread CPU reader](../tools/bench/README.md#measure-emulation-thread-cpu-in-play)
@@ -2524,7 +2524,7 @@ with idle requests added, on the same machine: for example a wait armed
 a few fields later, or a few fields more before a press in a segment
 that counts requests. The copy is another file with the same actions.
 Compare the two reports with
-[`route_compare.py --same-actions --align NAME`](../tools/bench/README.md#compare-one-route-on-two-machines),
+[`cargo xtask bench route compare --same-actions --align NAME`](../tools/bench/README.md#compare-one-route-on-two-machines),
 where `NAME` is the first action in play. If the route follows the game,
 its later actions come within the window, and the result says that the
 route files differ. A route whose play fails in the copy times input by
@@ -2664,11 +2664,11 @@ and its resolved script, whose taps the test writes out from the loop's
 rule, repeats each run. A route with two waits that hold, input on
 controllers 2 to 4, tabs and carriage returns resolves to a script the
 test writes out by hand. The reports of one
-route on both machines are also saved and given to
-[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
-derives from the eight requests between the machines. A copy of the
-route with one idle request more before its press is compared with
-`--same-actions`, and the answer comes one request later. The
+route on both machines are also saved and compared using the
+[`pinch64-route` reader](../tools/bench/README.md#compare-one-route-on-two-machines).
+The test derives the expected counts from the eight requests between
+the machines. Comparing a copy of the route with one idle request more
+before its press (`--same-actions`) shows the answer one request later. The
 [frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
 reads a report with `--vi-memory 1`, and for a game that sets VI gamma
 dither only one recorded with `--no-vi-gamma-dither`. The rendered test
@@ -3637,25 +3637,25 @@ cargo test --locked -p pinch64-host --features archive-content same_header_and_b
 
 The [retail save-board table](../crates/pinch64-core/src/save_boards.rs) is
 taken from ares `mia/medium/nintendo-64.cpp` at `99a40a4`, lines 292–749.
-Reproduce it from a local copy of that file. The script checks the file's
+Reproduce it from a local copy of that file. The verifier checks the file's
 SHA-256, then compares each unconditional board and the set of IDs that
 ares handles in a multi-line block or with an extra condition. It prints the
 differences and exits 1, or exits 2 for a different input file. Review the
-chips and conditions of those IDs in `retail_save` by hand. CI runs only the script's own tests, so a public
-check never downloads ares.
+chips and conditions of those IDs in `retail_save` by hand. CI runs the
+verifier's offline tests without downloading ares.
 
 ```sh
 curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/ares/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp
-python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
+cargo xtask catalog save-boards /tmp/nintendo-64.cpp
 ```
 
 The [Rumble Pak game table](../crates/pinch64-host/src/rumble_games.rs) is
-taken from the same file at ares v134. Its script works the same way. Review
+taken from the same file at ares v134. Its verifier works the same way. Review
 the conditions of the multi-line IDs in `uses_rumble` by hand.
 
 ```sh
 curl -fLo /tmp/nintendo-64-v134.cpp https://raw.githubusercontent.com/ares-emulator/ares/v134/mia/medium/nintendo-64.cpp
-python3 -I tools/catalog/rumble_games.py /tmp/nintendo-64-v134.cpp
+cargo xtask catalog rumble-games /tmp/nintendo-64-v134.cpp
 ```
 
 The memory requirements and controller accessory recommendations in
@@ -3671,13 +3671,14 @@ changed recommendation fails until the section is updated; review the value
 against its record by hand. The validator prints the catalog in canonical
 form. CI runs it offline on the checked-in files. To reproduce the keys from
 the pinned inputs, add `--images DIR` with local release assets or lawful
-retail images in any byte order. It reports each record as reproduced or
+retail images in any supported byte order. The scan reads regular files
+directly in that directory, skipping links. It reports each record as reproduced or
 absent by digest and title, never by file name, and checks the documented
 size. Keep reports for private images local.
 
 ```sh
-python3 -I tools/catalog/hardware_catalog.py
-python3 -I tools/catalog/hardware_catalog.py --images DIR
+cargo xtask catalog hardware
+cargo xtask catalog hardware --images DIR
 ```
 
 Choose a representative retail case for each meaningful mechanism, such as a

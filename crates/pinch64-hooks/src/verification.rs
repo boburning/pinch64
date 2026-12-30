@@ -54,6 +54,7 @@ fn category(args: &[&str]) -> Option<Kind> {
         ("cargo", "clippy", _) => Some(Kind::Clippy),
         ("cargo", "xtask", ["skills"]) => Some(Kind::Skills),
         ("cargo", "xtask", ["ci", "wait", ..]) => Some(Kind::Wait),
+        ("cargo", "xtask", ["ci", "verify", _]) => Some(Kind::Test),
         ("python" | "python3", _, _) => {
             let mut args = &args[1..];
             while let ["-I" | "-B" | "-IB" | "-BI", tail @ ..] = args {

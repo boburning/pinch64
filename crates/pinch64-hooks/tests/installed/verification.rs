@@ -175,6 +175,8 @@ fn recognized_explicit_checks_exclude_dry_runs_and_keep_negative_control_distinc
         "cargo test --no-run",
         "python3 -m unittest --help",
         "cargo xtask skills --write",
+        "cargo xtask ci verify --help",
+        "cargo xtask ci verify",
     ] {
         repo.observe("PreToolUse", cmd, "turn", Value::Null);
         repo.observe("PostToolUse", cmd, "turn", json!({"exit_code":0}));
@@ -188,6 +190,8 @@ fn recognized_explicit_checks_exclude_dry_runs_and_keep_negative_control_distinc
     for cmd in [
         "cargo xtask skills",
         "cargo xtask ci wait 10",
+        "cargo xtask ci verify tools",
+        "cargo xtask ci verify hybrid",
         "cargo fmt --all -- --check",
         "cargo clippy",
         "python3 -IB -m unittest",

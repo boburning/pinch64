@@ -16,9 +16,15 @@ We followed the callers on the [reviewed main tree](https://github.com/boburning
 after reconciling the earlier checkouts above. It contained 148 first-party
 Python files including tests. The Windows and Linux player and core builds
 share the same export and training recipe. Moving them together keeps the
-rebuild receipts, upload gates and local checks compatible. The first
-cutover leaves the native experiment and benchmark consumers in place
-until their producers and checks can switch together.
+rebuild receipts, upload gates and local checks compatible. The program tooling
+cutover reunites program preparation with its headless checks. It also
+moves benchmarks and public compatibility evidence together because all
+three use the same report and cartridge identities. We rechecked call sites
+against [main after the Android confirmation change](https://github.com/boburning/pinch64/tree/908712346839968acab8b507db8ba39fe5043393),
+[the SP DMA change](https://github.com/boburning/pinch64/pull/2480)
+and [the CACHE change](https://github.com/boburning/pinch64/pull/2490).
+Native trials and fallback records require Fast v4. Player and route readers
+also recognize earlier versions and retain the distinction in comparisons.
 
 Follow each command from [the dispatcher](../../crates/pinch64-xtask/src/main.rs).
 It forwards OS arguments, streams and status to a selected Cargo package.
@@ -35,20 +41,17 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | `tools/ci/project_*`, [local workflow](../WORK_SELECTION.md) and [hosted Project status](../../.github/workflows/project-status.yml) | [pinch64-project](../../crates/pinch64-project/src) reads issue, dependency, comment, CI and Project state. Only explicit operations post, edit, label, close, repair or publish the one-file snapshot. A partial observation cannot authorize a write. Preserve the v1 comment hashes, event identities, uncertain-operation receipts and guarded retries. Compile before entering the credentialed step. |
 | `tools/ci/{advisories,local_patches}`, Required, scheduled monitoring and preview gates | [pinch64-package](../../crates/pinch64-package/src/advisories.rs) uses cargo-deny on both locks and checks the same local sources as the packaging inventory. A finding or failed read blocks qualification. Only the main monitor reconciles the alert issue. |
 | `tools/package`, [candidate builds](../../tools/package/README.md#candidate-and-release-scope), release and manual verification | `package` owns native Linux and MSVC archives, PGO, symbols, notices, source, driver kits, player and core probes and preview planning. Build from an exact export. Verify the offline vendor rebuild when requested. CMake independently extracts each generated player. The [publisher](../../.github/workflows/release.yml) rechecks selected source, complete inventory, tag and current attempt. The Rust planner and a plain [contract marker](../../tools/package/release-contract) replace inspection of a Python implementation. No release was requested by this migration. |
-| CPU/RSP benchmarks, research controls, PGO, [host archive fixtures](../../crates/pinch64-host/src/content/fixtures/README.md) | `roms` emits original public cartridges from [pinch64-fixtures](../../crates/pinch64-fixtures/src). `--seven-zip` stages the eight reader cases for independent 7-Zip. Use an empty directory to avoid modifying an old archive. Retire legacy `tools/bench/roms.py` with the final Python research consumer. |
+| CPU/RSP benchmarks, research controls, PGO, [host archive fixtures](../../crates/pinch64-host/src/content/fixtures/README.md) | `roms` emits original public cartridges from [pinch64-fixtures](../../crates/pinch64-fixtures/src). `--seven-zip` stages the eight reader cases for independent 7-Zip. Use an empty directory to avoid modifying an old archive. The last Python research consumer and its `tools/bench/roms.py` producer retired together. |
 | `android/check_build`, `device_smoke` and [local Android checks](../../android/README.md#checks) | `android check SHA` builds fresh offline variants on x86-64 Linux, checks names, reports, launchers, APK and ELF layout and prints JSON. SDK/NDK tools inspect alignment, exports and ABIs. `android smoke SHA` keeps the Linux lease and authorized USB serial local, records pending cleanup before staging, verifies APK identity and inspects loader and image evidence. Exit 0 passes, 1 reports contradiction, 2 means unavailable. No device is needed for the public tests. |
 
-### Tools still using Python or PowerShell
+### Program, benchmark and compatibility callers
 
 | Area | Contract and disposition |
 | --- | --- |
-| `tools/bench/{derived_image,code_origin,map_*,explore}`, `research/pinch64-hybrid/tools`, `pinch64-headless/tests/cartridge_run/retire.rs` | Migrate cartridge preparation, code origins, sharing, key validation, ELF/native build plans and fallback evidence together. Public controls exercise the same CLI as the local investigator. Preserve refusal on mismatched machines, origins, options and evidence, cross-checks against the reference, and private paths. |
-| `tools/bench/{bench,cold_return,paired_ratio,sweep,wsl_clock,survey,private_library,m64,sm64_m64,poll_replay,route_*}` and `cartridge_run/route.rs` | Migrate shared ingestion and analysis with the rotation, resume and comparison drivers. They consume ordered JSON, recordings, saves and bounded child output. Preserve clocks, workload identity, mismatch exits, exact replay and privacy. Linux/WSL and Windows need different host adapters. |
-| `tools/bench/player.py` and `windows-{lease,interval}.ps1`, [manual runs](../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host) | Move report comparison and Windows coordination together. Keep global cross-process ownership and abandoned-owner handling, process-bound UI Automation and distinct QPC wall and process CPU readings. |
-| `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | Consolidate edition joins, DAT, hardware and source checks, then move deterministic HTML and JSON generation. Preserve the full revision, release inventory, public fields, failure on invalid records, and independent search tests. |
-| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
-| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
-| `tools/graphics/validate_shader_bank` | Migrate the generated-bank checks with the conformance tools. Keep SPIRV-Tools as the independent validator. |
+| `tools/bench/{derived_image,code_origin,map_*,explore}`, `research/pinch64-hybrid/tools`, `pinch64-headless/tests/cartridge_run/retire.rs` | [pinch64-program](../../crates/pinch64-program/src) reads evidence, scores maps and emits plans. It depends on neither emulator nor compiler. Headless tests call its library. `cargo xtask program` drives exploration, trial and native controls on the same records. Invalid inputs fail with 2. Keep holdout evidence separate and check machine, source and options before reuse. Only Linux x86-64 runs the native experiment. |
+| `tools/bench/{bench,cold_return,paired_ratio,sweep,wsl_clock,survey,private_library,m64,sm64_m64,poll_replay,route_*}` and `cartridge_run/route.rs` | [pinch64-artifacts](../../crates/pinch64-artifacts/src) owns bounded inputs, clocks, cartridge normalization and publication without overwrites. [pinch64-route](../../crates/pinch64-route/src) checks evidence independently in headless tests and `cargo xtask bench route`. [pinch64-bench](../../crates/pinch64-bench/src) orchestrates ordered runs, checkpoints, surveys and exact replays. Report mismatch and invalid input stay distinct. Private-library preparation is Linux-only. WSL samples the Windows Stopwatch through a small PowerShell call. |
+| `tools/bench/player.py` and `windows-{lease,interval}.ps1`, [manual runs](../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host) | `bench player` compares completed reports. [Native Windows commands](../../crates/pinch64-bench/src/windows) hold `Global\Pinch64.Benchmark` until a synchronous child exits and propagate its status. They distinguish contention, bounded waits and abandoned ownership. Confirm idle conditions and check for surviving children. UI Automation and [window operations](../../crates/pinch64-windows/src/lib.rs) follow only the launched process. QPC wall intervals and process CPU readings remain separate. |
+| `tools/catalog`, `tools/site`, [Pages](../../.github/workflows/pages.yml) and public compatibility records | [pinch64-catalog](../../crates/pinch64-catalog/src) shares pinned DAT identities between private checks and public edition joins. `cargo xtask catalog` compares hardware and upstream tables offline. `cargo xtask site` consumes reviewed records, full revision, UTC timestamp and release inventory, refusing invalid evidence before publication. Pages supplies the snapshot and runs the actual JavaScript search tests. |
 
 ### Platform adapters
 
@@ -56,6 +59,14 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
 | --- | --- |
 | `crates/pinch64-rdp/native` | [Rust](../../crates/pinch64-rdp/src/policy.rs) ranks adapters, checks feature and limit observations and chooses between import, mirroring and refusal. The C++ shim owns Vulkan and Granite objects, extension queries, forced indices, memory lifetime, fences and actual processor creation. Revisit that boundary if upstream changes the processor API. Keep the shader generator and independent C++ probes. |
 | Android `DocumentChoice.kt` and `FileShortcut.kt` | [Rust](../../crates/pinch64-android/src/shortcut.rs) reads, checks and publishes the bounded v1 record. Kotlin keeps the activity's synchronized request number, cancellation signal, result, provider descriptors and persisted permissions. Moving these together across JNI would need activity references or a second lock and callbacks around every grant. The picker hashes the document where the bytes already reside. Revisit that boundary if the Rust worker starts consuming provider descriptors directly. |
+
+### Tools still using Python
+
+| Area | Contract and disposition |
+| --- | --- |
+| `conformance/nemu64-test/walk` and `vr4300-delay-slot/verify-layout` | Port bounded headless runs, failure attribution and resumable identity checks, and the guest layout check. Keep the cross SDK, nm, objdump and authored guest programs independent. A malformed summary or a changed test image must not validate old evidence. |
+| `tools/desktop-control` and `tools/virtual-gamepad/vpad` | Move deadline handling, four-port controls and independent checks on recordings, pictures and feedback into Rust. Keep SDL and the Linux uinput/evdev interface. They need actual device permissions to establish OS routing. |
+| `tools/graphics/validate_shader_bank` | Migrate the generated-bank checks with the conformance tools. Keep SPIRV-Tools as the independent validator. |
 
 ### Boundaries retained independently of the cutover
 
@@ -109,6 +120,31 @@ diagnostic have no dependency on the dispatcher or the maintenance crates.
   player matched each other. Xvfb needed explicit focus on the launched
   window to pass the moved-save check. FUSE mounting was unavailable in this
   cloud. These observations do not qualify a release.
+- During program migration the archived map-key suite drove 459 calls and
+  the origin suite drove 65. The native controls built and ran 25 scenarios.
+  A Linux SIGINT during a four-million-field exploration used to publish
+  74,888,890 bytes and exit successfully in the initial Rust version.
+  It now exits 2 without publishing. Tests cover cancellation during staging.
+- Rechecking the original files is part of a sweep cache hit. On Linux a
+  two-case local sweep with unoptimized SHA-256 took 12.394 s fresh and
+  3.229 s cached. With `profile.dev.package.sha2.opt-level = 1` the same
+  two cases took 3.973 and 1.195 s. Both matched fresh and reused both
+  checkpoints on repeat. These are single runs on a shared host. Use that
+  setting for the dev profile and its inheritors. It leaves release and
+  emulator execution settings unchanged.
+- Against archived inputs, 217 player comparisons agreed on result and
+  diagnostics. All 1,168 route cases agreed on status and output. Some
+  diagnostics changed wording. A paired-ratio regression distinguishes
+  `1.0000000000000007` and `1.0000000000000009` at a decision boundary.
+  Oversized integer observations fail instead of becoming rounded evidence.
+  A simulated PowerShell helper exited with a valid sample but left a
+  descendant holding stdout for 17 s. The first Rust version waited 17.101 s
+  and started the workload despite the 15 s deadline. Bounded I/O rejected
+  the sample after 15.025 s and skipped the workload. Simulated WSL and
+  Linux tests do not establish Windows timing or UI behavior.
+- At fixed revision and time, all eight site files matched their predecessors
+  byte for byte with zero and 24 releases, 345 revision entries and 458
+  observations. Both reported the same missing archive parent (1191 → 1122).
 - Against the prior C++ decisions at `90871234`, 8,976 feature, memory
   and ranking cases agreed. Each RDRAM path passed 132 tests on Mesa
   llvmpipe 25.0.7. Running the forced-index check separately used two

@@ -529,7 +529,7 @@ An existing empty or damaged card still requires recovery.
 
 See [the producer](../pinch64-slint/src/report.rs),
 [the preview workflow](../pinch64-slint/src/app/diagnostics.rs) and
-[the comparison tool](../../tools/bench/player.py). Use the generated
+[the comparison tool](../../crates/pinch64-bench/src/player). Use the generated
 JSON preview for the selected observation. A successful save publishes
 those bytes to a new `.json` file, even if the session changed during the
 chooser. The report stays local. Review it before sharing.
@@ -949,7 +949,7 @@ latency or speaker output need native playback evidence.
 Run the [service and generated UI checks](../../docs/DEVELOPMENT.md#ci-and-merge-contract) separately.
 Use [report tests](../pinch64-slint/src/report/tests.rs) for field presence,
 failure categories and preview publication, and
-[comparison tests](../../tools/bench/test_player.py) for consumer behavior.
+[comparison tests](../../crates/pinch64-bench/src/player/tests.rs) for consumer behavior.
 A parser accepting an authored observation establishes format coverage.
 Use a real session for timing claims, byte comparisons for persistence
 and an isolated installation for package claims.
