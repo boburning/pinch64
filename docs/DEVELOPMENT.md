@@ -1819,11 +1819,23 @@ can extend notification time. Prefer authenticated reads. Without the CLI,
 or with `--public`, the command uses curl for unauthenticated REST reads.
 The shared public allowance can run out during a long watch. Reconcile and resume when access is available.
 
-On HTTP 503 the waiter can repeat the same GET once after one second,
-within the original read and watch budgets. It counts attempted reads. A
-`Retry-After` header, exhausted quota or another failure stops the wait
-without confirming a result. This recovery leaves workflow attempts,
-subscriptions and release requests alone.
+The waiter repeats a failed GET up to four times, after pauses of 1, 2, 4
+and 8 seconds. It does so when GitHub answers with a server error (HTTP 5xx),
+sends no HTTP response, or gives no answer within the 20-second read limit.
+Each attempt has that limit to itself, and none starts past the watch budget.
+The waiter counts every attempted read. A `Retry-After` header, exhausted
+quota, missing authentication, a refusal or another client error stops the
+wait at once without confirming a result. So does a failure that outlasts the
+four repeats, which reports a longer outage in about two minutes. This
+recovery leaves workflow attempts, subscriptions and release requests alone.
+
+If an expected workflow has no run listed 60 seconds into the wait, the waiter
+rechecks the PR and stops with `Missing CI for this PR and head`. GitHub can
+take a moment to list the runs of a fresh push. After that a missing run will
+not appear by waiting, for example when a path filter missed the change. The
+early stop keeps the rest of the budget. The 60 seconds are a grace value
+from the first waiter and were not measured. Check Actions, then resume the
+printed command if the run is now listed.
 
 The default PR budget is the longest selected job timeout plus ten minutes,
 currently 30 minutes for CI alone and 100 minutes with either player

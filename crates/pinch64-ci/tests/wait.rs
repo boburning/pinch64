@@ -73,7 +73,7 @@ case "$*" in
   *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
   *'/ci.yml/runs?event=push&branch=main&per_page=20')
     test "$MODE" != stop || kill -TERM "$PPID"
-    test "$MAIN" || exit 1
+    test "$MAIN" || { printf 'HTTP/2 404\r\n\r\n'; exit 1; }
     body='{"total_count":9,"workflow_runs":[{"id":6,"run_attempt":1,"path":".github/workflows/ci.yml","head_sha":"'"$HEAD"'","head_branch":"main","event":"push",'"$MAIN"'}]}' ;;
   *'/actions/runs?event='*)
     if ! test -f one; then status='"status":"in_progress","conclusion":null'; >one
@@ -215,7 +215,14 @@ fn transient_unavailability_keeps_the_validator_and_rechecks_the_result() {
 #[test]
 #[cfg(unix)]
 fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
-    for (mode, reads) in [("busy", 2), ("later", 1), ("limited", 1), ("denied", 1)] {
+    // In the 10-second budget an unavailable read is tried at about 0, 1, 3
+    // and 7 seconds. A refusal or a stated limit is read once.
+    for (mode, repeated) in [
+        ("busy", true),
+        ("later", false),
+        ("limited", false),
+        ("denied", false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let result = fixture(dir.path())
             .env("MODE", mode)
@@ -229,7 +236,9 @@ fn an_unavailable_or_limited_read_cannot_confirm_a_merge_message() {
             "{log}"
         );
         let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-        assert_eq!(calls.lines().count(), reads, "{mode} {log} {calls}");
+        let reads = calls.lines().count();
+        assert_eq!(reads > 1, repeated, "{mode} {log} {calls}");
+        assert!(reads <= 4, "{mode} {log} {calls}");
         assert!(log.contains(&format!("{reads} API reads")), "{log}");
     }
 }
