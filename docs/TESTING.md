@@ -1047,6 +1047,12 @@ direction refuses replay before the first request. A declared start
 still excludes `--is-viewer`, `--sd-card`, `--disk-drive-ipl`, `--bio-sensor` and `--snap-station`. Scripts without a start line use the requested
 launch hardware.
 
+The script alone does not identify the timing of its recording. A run
+with `--input` reports `script_timing: null` and unknown script timing in
+text unless you supply [the recording's timing](#routes) separately with
+`--input-timing FILE`. The script bytes and `input.script_sha256` stay the
+same across engines.
+
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
@@ -2116,7 +2122,8 @@ Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
 `--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out`, `--state-out` or `--route-script-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script or movie loading or validation, a movie whose request
+(including image or save rejection), `input` (script, `--input-timing` or movie
+loading or validation, a movie whose request
 count differs from `--fields`, a roundtrip boundary outside the request budget,
 a `--state-out` request given twice, a `--state-out` or
 `--roundtrip-after` request outside the requests the run performs,
@@ -2581,9 +2588,10 @@ the same state on the same machine:
 
 ```sh
 pinch64 cartridge run --fields 9000 --route play.route --render \
-  --route-script-out play.script --format json IMAGE.z64
+  --route-script-out play.script --format json IMAGE.z64 > play.json
+jq -c '{timing, script_out: .route.script_out}' play.json > play.timing
 pinch64 cartridge run --fields 4312 --input play.script --render \
-  --format json IMAGE.z64
+  --input-timing play.timing --format json IMAGE.z64
 ```
 
 where 4312 is the first run's `route.script_out.requests`. JSON
@@ -2592,6 +2600,26 @@ text prints `Route script written N requests SHA-256 …` or `Route script
 not written`. Because the script declares its start, the option is
 refused with what a declared start excludes, such as `--is-viewer` and
 `--sd-card`.
+
+`--input-timing` requires `--input`. Use a trusted route report and keep
+the extracted file private with the script. It must be a JSON object
+of at most 16 KiB with just the two members shown above. Before the first
+request the command checks the script's SHA-256, declared program, boot
+and end, the successful write and request count, and the [timing record](#headless-cartridge-field-runs)
+including the rule versions and costs. A different script, duplicate key
+or unknown profile fails. The digest checks the pairing. It cannot
+authenticate a report or distinguish two recordings of identical inputs.
+
+You can deliberately try another engine. A timing difference is reported
+and the run continues. JSON `script_timing.recorded` gives the original
+`timing` object. `requested_match` compares the requested profiles.
+`effective_match` compares the profile entering the first request that
+ran and every switch through the last, including the request number and
+guest tick. A later switch in the recording does not affect a prefix.
+On `--state`, earlier switches determine the expected profile on entry.
+With no requests performed, `effective_match` is null. Text reports both
+comparisons. Equal timing alone says nothing about matching guest state.
+Use `--verify-trace` or a movie for request-by-request verification.
 
 `--route` excludes what fixes the input or the request count before the
 run: `--input`, `--poll-input`, `--movie`, `--movie-out`,

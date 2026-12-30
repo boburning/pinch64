@@ -909,11 +909,33 @@ mod rendered {
             assert_eq!(fields(&replayed), fields(report), "{name}");
             assert_eq!(replayed["state_digest"], report["state_digest"], "{name}");
             assert!(replayed.get("route").is_none(), "{name}: {replayed}");
+            assert!(replayed.get("script_timing").unwrap().is_null());
             // A state written under the route goes on with that script.
-            let resume = [&replay[..], &["--state", state.to_str().unwrap()]].concat();
+            // Supply the documented extract of the actual route report.
+            let timing = serde_json::json!({
+                "timing": report["timing"],
+                "script_out": report["route"]["script_out"]
+            });
+            let file = scratch.file(&format!("{name}.timing"), timing.to_string().as_bytes());
+            let resume = [
+                &replay[..],
+                &[
+                    "--state",
+                    state.to_str().unwrap(),
+                    "--input-timing",
+                    file.to_str().unwrap(),
+                ],
+            ]
+            .concat();
             let (output, resumed) = run_json(&rom, &resume);
             assert!(output.status.success(), "{name}: {resumed}");
             assert_eq!(resumed["state"]["before_request"], asked + 3, "{name}");
+            assert_eq!(
+                resumed["script_timing"],
+                serde_json::json!({
+                    "recorded": exact_timing(), "requested_match": true, "effective_match": true
+                })
+            );
             // The first picture of a process has none before it.
             assert_eq!(
                 fields(&resumed)[1..],
