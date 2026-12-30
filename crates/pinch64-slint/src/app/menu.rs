@@ -125,6 +125,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
         let reading = || {
             let progress = ui.get_progress();
             !progress.details.is_empty()
+                || progress.showing
                 || ui.get_showing_controls()
                 || ui.get_settings().showing
                 || matches!(

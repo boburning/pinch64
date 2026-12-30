@@ -114,6 +114,8 @@ export component SessionPanel inherits FocusScope {
     callback rename(string);
     // Whether the state's name is being typed.
     in-out property <bool> naming;
+    private property <bool> reading-rows: root.settings-page
+        || (root.progress.showing && !root.asking && !root.naming);
     private property <bool> can-name: root.paused && progress.showing && !root.asking && progress.has-state && !progress.unkept;
     function stop-naming() {
         if (!root.naming) { return; }
@@ -275,7 +277,7 @@ export component SessionPanel inherits FocusScope {
             || (root.speed-page && !root.screen.speed-editable)
             || (root.picture-page && !root.screen.display-editable
                 && root.screen.picture-scope == PictureScope.unreadable);
-        if (root.idle && (scroll.has-notice || root.settings-page)) {
+        if (root.idle && (scroll.has-notice || root.reading-rows)) {
             let more = (event.text == Key.UpArrow && scroll.content-y < -1px)
                 || (event.text == Key.DownArrow
                     && scroll.content-y + scroll.content-height > scroll.visible-height + 1px);
@@ -378,7 +380,7 @@ export component SessionPanel inherits FocusScope {
             edge-padding: items.padding-top;
             content-height: items.preferred-height;
             has-notice: root.menu && root.main-notices;
-            read-tall-rows: root.settings-page;
+            read-tall-rows: root.reading-rows;
             // Saving can insert a result and wrap the slot date above the
             // focused button without changing focus.
             follow: root.progress.showing && !root.asking ? items.preferred-height : 0px;
@@ -720,58 +722,72 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     request(intent) => { root.request(intent); }
                 }
-                if !root.asking && root.progress.showing : current-slot := VerticalLayout {
-                    spacing: root.save-feedback != "" ? 4px : 8px;
-                    MenuButton {
-                        caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.name, root.progress.unkept, root.progress.protected);
-                        enabled: root.paused;
-                        preferred: root.progress.focus == Intent.state-slot;
-                        viewport: scroll.bounds;
-                        reveal(position, size) => { scroll.reveal(position, size); }
-                        clicked => { root.request(Intent.state-slot); }
-                    }
-                    save := VerticalLayout {
-                        spacing: 4px;
-                        if root.save-feedback != "" : Explanation {
-                            text: root.save-feedback;
-                            color: Theme.text;
-                        }
-                        if root.progress.protected : Explanation {
-                            text: root.progress.unkept
+                if !root.asking && root.progress.showing : slot-actions := VerticalLayout {
+                    spacing: items.spacing;
+                    current-slot := VerticalLayout {
+                        spacing: root.save-feedback != "" ? 4px : 8px;
+                        // Replace is disabled. Give the reason on the slot,
+                        // which can have focus while this text is off screen.
+                        property <string> protection: !root.progress.protected ? ""
+                            : root.progress.unkept
                                 ? @tr("The state kept in this slot is protected. To save, choose another slot.")
                                 : root.progress.protection-unknown
                                 ? @tr("Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.")
                                 : @tr("To save, choose another slot or stop protecting this state.");
-                        }
                         MenuButton {
-                            caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
-                            description: root.save-feedback;
-                            enabled: root.paused && !root.progress.protected;
-                            preferred: root.progress.focus == Intent.capture;
+                            caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.name, root.progress.unkept, root.progress.protected);
+                            enabled: root.paused;
+                            preferred: root.progress.focus == Intent.state-slot;
+                            description: current-slot.protection;
+                            // Allow Up to read the save and recovery advice before the slot.
+                            read-above: slot-actions.y;
+                            // Read the instructions and the disabled Replace action
+                            // from either side, without a focus stop on either one.
+                            read-below: root.progress.protected ? current-slot.spacing + save.height : 0px;
                             viewport: scroll.bounds;
-                            // A successful retry can shorten the slot label
-                            // and remove a warning. Keep the whole group in
-                            // sight when it fits, then favor result and action.
-                            reveal(position, size) => {
-                                if (current-slot.height <= scroll.visible-height) {
-                                    current-slot.ensure-visible(ScrollBehavior.instant);
-                                } else if (save.height <= scroll.visible-height) {
-                                    save.ensure-visible(ScrollBehavior.instant);
-                                } else {
-                                    scroll.reveal(position, size);
-                                }
+                            reveal(position, size) => { scroll.reveal(position, size); }
+                            clicked => { root.request(Intent.state-slot); }
+                        }
+                        save := VerticalLayout {
+                            spacing: 4px;
+                            if root.save-feedback != "" : Explanation {
+                                text: root.save-feedback;
+                                color: Theme.text;
                             }
-                            clicked => { root.request(Intent.capture); }
+                            if current-slot.protection != "" : Explanation {
+                                text: current-slot.protection;
+                            }
+                            MenuButton {
+                                caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
+                                description: root.save-feedback;
+                                enabled: root.paused && !root.progress.protected;
+                                preferred: root.progress.focus == Intent.capture;
+                                viewport: scroll.bounds;
+                                // A successful retry can shorten the slot label
+                                // and remove a warning. Keep the whole group in
+                                // sight when it fits, then favor result and action.
+                                reveal(position, size) => {
+                                    if (current-slot.height <= scroll.visible-height) {
+                                        current-slot.ensure-visible(ScrollBehavior.instant);
+                                    } else if (save.height <= scroll.visible-height) {
+                                        save.ensure-visible(ScrollBehavior.instant);
+                                    } else {
+                                        scroll.reveal(position, size);
+                                    }
+                                }
+                                clicked => { root.request(Intent.capture); }
+                            }
                         }
                     }
-                }
-                if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
-                    enabled: root.can-load;
-                    preferred: root.progress.focus == Intent.load;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.load); }
+                    MenuButton {
+                        caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
+                        enabled: root.can-load;
+                        preferred: root.progress.focus == Intent.load;
+                        read-above: root.progress.protected ? current-slot.height + parent.spacing : 0px;
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        clicked => { root.request(Intent.load); }
+                    }
                 }
                 if !root.asking && root.progress.showing && root.progress.undo : MenuButton {
                     caption: root.progress.redo ? @tr("Redo load state") : @tr("Undo load state");
@@ -905,7 +921,7 @@ export component SessionPanel inherits FocusScope {
             MenuButton {
                 width: 320px;
                 caption: @tr("Back to pause menu");
-                short-label: root.compact-page && root.settings-page ? @tr("Back") : "";
+                short-label: root.compact-page ? @tr("Back") : "";
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
                 property <bool> wanted: root.focus-back;

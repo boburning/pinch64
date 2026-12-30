@@ -6829,3 +6829,112 @@ fn a_paged_away_room_setting_needs_a_new_press() {
     assert_eq!(requests.take(), [Intent::Back]);
     ui.hide().unwrap();
 }
+#[test]
+fn read_both_sides_of_a_protected_slot_before_choosing() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let request = Rc::new(RefCell::new(Vec::new()));
+    let log = request.clone();
+    ui.on_request(move |intent| log.borrow_mut().push(intent));
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    let name = "Bridge ".to_owned() + &"A".repeat(33);
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        slot: 2,
+        slots: 5,
+        name: name.clone().into(),
+        protected: true,
+        protection_unknown: true,
+        saved: "2026-12-21 13:04".into(),
+        focus: Intent::StateSlot,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    capture(&ui, "protected-slot");
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let reason = "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.";
+    let slot = format!("State slot 2 of 5 · {name} · Saved 2026-12-21 13:04 · Protected");
+    assert_eq!(
+        button(&ui, &slot).accessible_description().as_deref(),
+        Some(reason)
+    );
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    // Measure the union of visible slices, without assuming font metrics.
+    for down in [true, false] {
+        let target = button(&ui, if down { &slot } else { "Load state" });
+        assert_eq!(target.accessible_enabled(), Some(true));
+        let mut top = f32::INFINITY;
+        let mut end = f32::NEG_INFINITY;
+        let mut height = 0.;
+        let visit = || ElementHandle::find_by_accessible_label(&ui, reason).next();
+        let mut ranges = Vec::new();
+        for _ in 0..32 {
+            if let Some(note) = visit() {
+                height = note.size().height;
+                let start = list.absolute_position().y - note.absolute_position().y;
+                top = top.min(start);
+                end = end.max(start + list.size().height);
+                ranges.push(start);
+            }
+            if height > 0. && top <= 1. && end + 1. >= height {
+                break;
+            }
+            if down {
+                route(MenuCommand::ScrollDown)
+            } else {
+                keystroke(&ui, Key::UpArrow)
+            }
+        }
+        assert!(height > 0. && top <= 1. && end + 1. >= height);
+        if down {
+            capture(&ui, "protected-slot-reading");
+        }
+        assert!(
+            ranges
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).abs() < list.size().height)
+        );
+        assert!(request.borrow().is_empty());
+        // The hidden command must still have focus, and a first
+        // activation only reveals it. A new press can now act.
+        let y = target.absolute_position().y - list.absolute_position().y;
+        assert!(
+            y + target.size().height < 1. || y >= list.size().height - 1.,
+            "expected distant command {down}, {y}, {ranges:?}"
+        );
+        route(MenuCommand::Activate);
+        assert!(
+            request.borrow().is_empty(),
+            "unexpected command {:?} direction {down}",
+            request.borrow()
+        );
+        route(MenuCommand::Activate);
+        assert_eq!(
+            request.take(),
+            [if down {
+                Intent::StateSlot
+            } else {
+                Intent::Load
+            }]
+        );
+        if down {
+            route(MenuCommand::Next);
+            within_list(&ui, "SessionPanel::scroll", "Load state");
+        }
+    }
+    route(MenuCommand::Previous);
+    assert!(button(&ui, &slot).absolute_position().y >= list.absolute_position().y - 1.);
+    ui.hide().unwrap();
+}

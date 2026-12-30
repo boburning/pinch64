@@ -3955,14 +3955,19 @@ fn desktop_controls_on_the_semantic_backend() {
         ..open.clone()
     };
     ui.set_progress(protected.clone());
-    button(
-        &ui,
-        "State slot 2 of 5 · Saved 2026-12-22 17:05 · Protected",
-    );
+    let check_protection = |label: &str, reason: &str| {
+        assert!(shown(reason));
+        assert_eq!(
+            button(&ui, label).accessible_description().as_deref(),
+            Some(reason)
+        );
+    };
+    let locked = "State slot 2 of 5 · Saved 2026-12-22 17:05 · Protected";
     assert!(shown("Saving won’t replace the state in slot 2 now."));
-    assert!(shown(
-        "To save, choose another slot or stop protecting this state."
-    ));
+    check_protection(
+        locked,
+        "To save, choose another slot or stop protecting this state.",
+    );
     let replace = button(&ui, "Replace state…");
     assert_eq!(replace.accessible_enabled(), Some(false));
     requested.set(Intent::Quit);
@@ -3970,16 +3975,23 @@ fn desktop_controls_on_the_semantic_backend() {
     assert_eq!(requested.get(), Intent::Protect);
     protected.unkept = true;
     ui.set_progress(protected.clone());
-    assert!(shown(
-        "The state kept in this slot is protected. To save, choose another slot."
-    ));
+    check_protection(
+        "State slot 2 of 5 · Saved 2026-12-22 17:05, only until you end the game",
+        "The state kept in this slot is protected. To save, choose another slot.",
+    );
     protected.unkept = false;
     protected.protection_unknown = true;
     ui.set_progress(protected);
-    assert!(shown(
-        "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it."
-    ));
+    check_protection(
+        locked,
+        "Pinch64 can’t read which states are protected, so it won’t replace this one until you stop protecting it.",
+    );
     ui.set_progress(open);
+    assert!(
+        button(&ui, "State slot 2 of 5 · Saved 2026-12-22 17:05")
+            .accessible_description()
+            .is_none_or(|s| s.is_empty())
+    );
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
         slot: 1,
