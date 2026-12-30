@@ -4,7 +4,9 @@
 //! A workflow conclusion by itself cannot qualify a revision.
 
 mod github;
+mod pr;
 pub use github::{GitHub, capture};
+pub use pr::{associated, pr_run, pr_runs, successful};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -52,7 +54,7 @@ pub fn run_url(run: &Value) -> Result<String> {
     ))
 }
 
-fn main_push(data: &Value, sha: &str) -> Result<Option<Value>> {
+pub fn main_push(data: &Value, sha: &str) -> Result<Option<Value>> {
     let runs = records(data, "workflow_runs", "main push runs")?;
     ensure!(runs.len() <= 1, "Ambiguous main CI runs");
     let Some(run) = runs.first() else {
@@ -80,7 +82,7 @@ fn completion_time(value: &Value) -> Result<time::PrimitiveDateTime> {
     Ok(when)
 }
 
-fn required(run: &Value, jobs: &Value) -> Result<Value> {
+pub fn required(run: &Value, jobs: &Value) -> Result<Value> {
     let attempt = run_url(run)?;
     let mut matches = records(jobs, "jobs", "Required job list")?
         .iter()

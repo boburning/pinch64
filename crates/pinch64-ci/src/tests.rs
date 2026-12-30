@@ -112,3 +112,27 @@ fn public_reads_cannot_mutate_issues() {
     assert!(api.write("POST", "issues", &json!({})).is_err());
     assert_eq!(api.writes, 0);
 }
+
+#[test]
+fn an_associated_ci_run_alone_cannot_override_a_failing_platform() -> Result<()> {
+    let mut run = push();
+    run["event"] = json!("pull_request");
+    run["pull_requests"] = json!([{"number":77,"base":{"ref":"main"},"head":{"sha":SHA}}]);
+    let mut platform = run.clone();
+    platform["id"] = json!(92);
+    let pair = |other: &Value| json!({"total_count":2,"workflow_runs":[run,other]});
+    assert!(pr_run(&pair(&platform), 77, SHA).is_err());
+    platform["path"] = json!(".github/workflows/windows-service.yml");
+    assert_eq!(pr_run(&pair(&platform), 77, SHA)?, Some(run.clone()));
+    assert_eq!(pr_run(&pair(&platform), 78, SHA)?, None);
+    platform["status"] = json!("in_progress");
+    assert_eq!(pr_run(&pair(&platform), 77, SHA)?, None);
+    platform["status"] = json!("completed");
+    platform["conclusion"] = json!("cancelled");
+    assert!(pr_run(&pair(&platform), 77, SHA).is_err());
+    platform["pull_requests"][0]["base"]["ref"] = json!("other");
+    assert_eq!(pr_run(&pair(&platform), 77, SHA)?, Some(run.clone()));
+    platform["pull_requests"] = Value::Null;
+    assert!(pr_run(&pair(&platform), 77, SHA).is_err());
+    Ok(())
+}
