@@ -5,7 +5,7 @@ import { ActionList, Button, WrappedButton } from "button.slint";
 import { PanelSurface, Theme } from "theme.slint";
 
 export enum KeyboardAction { choose, reset, back, left-hand, right-hand, edit }
-export enum KeyboardStatus { ready, saving, saved, reset, left-hand, right-hand, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
+export enum KeyboardStatus { ready, saving, saved, reset, game-keys-reset, game-keys-unsynced, left-hand, right-hand, canceled, unsupported, unavailable, failed, unsynced, speed-failed, speed-unreadable, taken }
 export struct KeyboardView {
     key: string,
     showing: bool,
@@ -13,6 +13,8 @@ export struct KeyboardView {
     controls: bool,
     return-focus: bool,
     readable: bool,
+    // The speed file also owns the hotkeys. Game keys can still change.
+    speed-unreadable: bool,
     // One-based while capturing. Zero leaves the keyboard in menu mode.
     capture: int,
     // The one-handed layout saving: 1 left, 2 right, 0 none.
@@ -191,11 +193,16 @@ export component KeyboardPanel inherits FocusScope {
     private property <length> vertical-gap: root.tight ? 6px : root.gap;
     private property <length> space: root.height - 2 * (root.vertical-inset + root.vertical-gap) - footer.height;
     private property <string> message: root.feedback(root.keyboard.status);
+    private property <string> reset-scope: root.keyboard.speed-unreadable
+        ? @tr("Resets only game keys. Can’t read speed keys or hotkeys.")
+        : @tr("Resets game keys, speed keys and hotkeys for this profile.");
+    private property <bool> preview-reset: reset.enabled && (reset.has-focus || reset.hovered);
     private property <bool> result: root.keyboard.readable && !root.capturing && !root.saving
         && root.keyboard.status != KeyboardStatus.ready;
     private property <bool> problem: root.result && (root.keyboard.status == KeyboardStatus.taken
         || root.keyboard.status == KeyboardStatus.unsupported || root.keyboard.status == KeyboardStatus.unavailable
         || root.keyboard.status == KeyboardStatus.failed || root.keyboard.status == KeyboardStatus.unsynced
+        || root.keyboard.status == KeyboardStatus.game-keys-reset || root.keyboard.status == KeyboardStatus.game-keys-unsynced
         || root.keyboard.status == KeyboardStatus.speed-failed || root.keyboard.status == KeyboardStatus.speed-unreadable);
     // Reserve three lines for a wrapped mapping, its padding and the reveal
     // margin. If the result is longer, keep it scrollable with a short title.
@@ -207,21 +214,24 @@ export component KeyboardPanel inherits FocusScope {
     // and layout are already zero when the save finishes or a key is rejected.
     private property <KeyboardAction> source: KeyboardAction.back;
     private property <int> source-index;
-    // When a damaged speed file prevents capture, neither focus nor the
-    // description changes on retry. Speak each deliberate repeat once.
-    private property <int> retry;
-    // Leave ordinary edits out of the live regions. Keep both nodes
-    // stable across retries so an identical message is heard again.
-    if root.keyboard.status == KeyboardStatus.speed-unreadable : Rectangle {
+    // A reader can cache a previous reset error and speak it on the next
+    // visit. Keep the button description stable. Prepare the live regions
+    // on approach so even a reset that finishes in one frame is heard.
+    private property <bool> announce: root.source == KeyboardAction.reset
+        || root.keyboard.status == KeyboardStatus.speed-unreadable;
+    private property <int> voice;
+    if root.preview-reset || root.announce : Rectangle {
         width: 0px;
         height: 0px;
-        Announcement { text: root.retry == 1 ? root.message : ""; }
-        Announcement { text: root.retry == 2 ? root.message : ""; }
+        Announcement { text: root.announce && root.result && root.voice == 1 ? root.message : ""; }
+        Announcement { text: root.announce && root.result && root.voice == 2 ? root.message : ""; }
     }
     function edit(kind: KeyboardAction, index: int) {
-        root.retry = root.keyboard.status == KeyboardStatus.speed-unreadable
-            && kind == root.source && index == root.source-index
-            ? (root.retry == 1 ? 2 : 1) : 0;
+        // A damaged speed file also leaves the same row focused on retry.
+        // Alternate nodes so identical results are spoken once per action.
+        let retry = root.keyboard.status == KeyboardStatus.speed-unreadable
+            && kind == root.source && index == root.source-index;
+        root.voice = kind == KeyboardAction.reset || retry ? (root.voice == 1 ? 2 : 1) : 0;
         root.source = kind;
         root.source-index = index;
         root.action(kind, index, root.keyboard.key);
@@ -235,7 +245,8 @@ export component KeyboardPanel inherits FocusScope {
             : status == KeyboardStatus.unsupported ? @tr("Invalid key")
             : status == KeyboardStatus.canceled ? @tr("Canceled")
             : status == KeyboardStatus.failed ? @tr("Not saved · Keys unchanged")
-            : status == KeyboardStatus.speed-failed ? @tr("Partial reset")
+            : status == KeyboardStatus.speed-failed || status == KeyboardStatus.game-keys-reset ? @tr("Only game keys restored")
+            : status == KeyboardStatus.game-keys-unsynced ? @tr("Game key save unconfirmed")
             : status == KeyboardStatus.unsynced ? @tr("Save unconfirmed")
             : status == KeyboardStatus.speed-unreadable ? @tr("Can’t read speed settings")
             : status == KeyboardStatus.unavailable ? @tr("Unavailable")
@@ -291,8 +302,10 @@ export component KeyboardPanel inherits FocusScope {
             : status == KeyboardStatus.taken ? @tr("A hotkey has that key and can’t move to this one. Change the hotkey first.")
             : status == KeyboardStatus.unavailable ? @tr("The keys can’t change right now.")
             : status == KeyboardStatus.failed ? @tr("Couldn’t save. Check the profile folder. Your keys are unchanged.")
-            : status == KeyboardStatus.speed-failed ? @tr("Game keys restored. Couldn’t save the speed keys. Check the profile folder.")
-            : status == KeyboardStatus.speed-unreadable ? @tr("Couldn’t read the speed settings, so the speed keys can’t change. Check the profile folder.")
+            : status == KeyboardStatus.game-keys-reset ? @tr("Game keys restored. Couldn’t read speed keys or hotkeys. Check the profile folder.")
+            : status == KeyboardStatus.game-keys-unsynced ? @tr("Game keys updated. Couldn’t confirm the save. Speed keys and hotkeys are unchanged.")
+            : status == KeyboardStatus.speed-failed ? @tr("Game keys restored. Couldn’t save the speed keys or hotkeys. Check the profile folder.")
+            : status == KeyboardStatus.speed-unreadable ? @tr("Couldn’t read speed settings. Hotkeys and speed keys can’t change. Check the profile folder.")
             : status == KeyboardStatus.unsynced ? @tr("Keys updated. Storage could not confirm the save. Check your settings next time.")
             : @tr("Choose a control, then press a key. Keys swap when possible. Changes save immediately.");
     }
@@ -329,12 +342,17 @@ export component KeyboardPanel inherits FocusScope {
         spacing: root.vertical-gap;
         header := Rectangle {
             width: root.width - 2 * root.inset;
-            height: root.brief ? short-title.preferred-height
+            height: root.brief ? short-title.y + short-title.preferred-height
                 : title.preferred-height + (root.pin ? root.gap + notice.preferred-height
                     : hint.visible ? hint.preferred-height : 0px);
+            // A pointer resting on Reset must leave the result of a
+            // keyboard or controller edit in sight, even in a short panel.
             title := KeyboardHeading {
-                visible: !root.brief;
-                text: root.capturing ? @tr("Key for {}", root.names[root.binding - 1])
+                visible: !root.brief || root.preview-reset;
+                text: root.preview-reset && root.result ? (root.keyboard.speed-unreadable
+                        ? @tr("Game keys only") : @tr("Game keys, speed keys, hotkeys"))
+                    : root.preview-reset ? root.reset-scope
+                    : root.capturing ? @tr("Key for {}", root.names[root.binding - 1])
                     : @tr("Keyboard · Controller 1");
             }
             // Keep both scrolling methods visible while reading a long prompt.
@@ -347,6 +365,7 @@ export component KeyboardPanel inherits FocusScope {
             }
             short-title := KeyboardHeading {
                 visible: root.brief;
+                y: root.preview-reset ? title.preferred-height : 0px;
                 text: root.summary(root.keyboard.status);
                 color: root.problem ? Theme.error : Theme.text;
             }
@@ -416,16 +435,18 @@ export component KeyboardPanel inherits FocusScope {
             reset := WrappedButton {
                 width: max(1px, (footer.width - root.gap) / 2);
                 height: footer.height;
-                caption: @tr("Reset all keys");
-                // This keyboard-only panel makes “Reset all” unambiguous.
-                // Keep the full accessible name and room for the mappings.
-                short-label: root.compact ? @tr("Reset all") : "";
-                description: root.result && root.source == KeyboardAction.reset ? root.message : "";
+                caption: root.keyboard.speed-unreadable ? @tr("Reset game keys") : @tr("Reset all keys");
+                short-label: !root.compact ? "" : root.keyboard.speed-unreadable ? @tr("Reset") : @tr("Reset all");
+                description: self.enabled ? root.reset-scope : "";
                 enabled: root.keyboard.readable && !root.capturing && !root.saving;
                 private property <bool> restoring: root.saving && root.keyboard.capture == 0 && root.keyboard.layout == 0;
                 changed restoring => { if (!self.restoring && root.keyboard.showing) { self.focus(); } }
                 revision: root.keyboard.key;
-                clicked => { root.edit(KeyboardAction.reset, 0); }
+                clicked => {
+                    // A fast write can finish without a visible saving state.
+                    self.focus();
+                    root.edit(KeyboardAction.reset, 0);
+                }
             }
             // Give Cancel its own accessible identity. Renaming the focused
             // button to Done can speak the result before focus returns to the key.
@@ -440,7 +461,9 @@ export component KeyboardPanel inherits FocusScope {
                     caption: @tr("Done");
                     // Give the introduction or a panel-wide problem on entry.
                     // Each edit result already belongs to the control that made it.
-                    description: self.visible && (!root.result || root.source == KeyboardAction.back)
+                    // A reader can retain the disabled button’s last description.
+                    // Never identify Done with a save that has since finished.
+                    description: self.enabled && (!root.result || root.source == KeyboardAction.back)
                         ? root.message : "";
                     emphasize: true;
                     init => { if (self.enabled) { self.focus(); } }

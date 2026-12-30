@@ -783,7 +783,11 @@ unmodified key. While waiting for a key, use Page Up and Page Down
 or Up and Down on the D-pad to read the prompt. Escape or Back cancels.
 Using an assigned key swaps the two controls. If a hotkey cannot take
 the old key, change that hotkey first. Changes save immediately.
-**Reset all keys** restores the defaults.
+**Reset all keys** restores this profile’s game keys, speed keys and hotkeys
+immediately. It leaves gamepad bindings and speed limits alone. If the speed
+settings can’t be read, **Reset game keys** restores only the game controls.
+The game keys save first. If the second save fails, the game keys stay
+restored and the panel says which keys it couldn’t save.
 **Left-hand keys** and **Right-hand keys** move every game control within
 reach of one hand: the stick on W A S D with Start on R, or on I J K L with
 Start on Enter, and A on Space in both. Change any key afterwards as usual.

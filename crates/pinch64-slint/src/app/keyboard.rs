@@ -133,7 +133,7 @@ fn labels(player: &Player) -> ModelRc<SharedString> {
 }
 
 impl Editor {
-    pub fn new(readable: bool) -> Self {
+    pub fn new(readable: bool, speed_readable: bool) -> Self {
         Self {
             serial: 0,
             reset_speed: false,
@@ -141,6 +141,7 @@ impl Editor {
             layout: None,
             view: KeyboardView {
                 readable,
+                speed_unreadable: !speed_readable,
                 ..KeyboardView::default()
             },
         }
@@ -197,7 +198,7 @@ impl Editor {
             self.view.status = Status::Ready;
             self.clear_focus();
         } else if self.view.status == Status::Saving {
-            let reset = self.view.capture == 0;
+            let reset = self.view.capture == 0 && self.layout.is_none();
             self.view.capture = 0;
             let result = next.edit_result.unwrap_or(EditResult::Invalid);
             if matches!(result, EditResult::Saved | EditResult::Unsynced) {
@@ -222,10 +223,12 @@ impl Editor {
                 EditResult::Invalid | EditResult::Failed if second => Status::SpeedFailed,
                 EditResult::Saved if layout == Some(KeyLayout::LeftHand) => Status::LeftHand,
                 EditResult::Saved if layout == Some(KeyLayout::RightHand) => Status::RightHand,
+                EditResult::Saved if reset && self.view.speed_unreadable => Status::GameKeysReset,
                 EditResult::Saved if reset => Status::Reset,
                 EditResult::Saved => Status::Saved,
                 EditResult::Invalid => Status::Unavailable,
                 EditResult::Failed => Status::Failed,
+                EditResult::Unsynced if reset && !second => Status::GameKeysUnsynced,
                 EditResult::Unsynced => Status::Unsynced,
             };
         }
@@ -556,7 +559,7 @@ mod tests {
             (KeyLayout::LeftHand, EditResult::Failed, Status::Failed),
             (KeyLayout::RightHand, EditResult::Unsynced, Status::Unsynced),
         ] {
-            let mut editor = Editor::new(true);
+            let mut editor = Editor::new(true, true);
             assert!(editor.open(&player, &view, false));
             editor.layout = Some(layout);
             editor.view.layout = hand_row(Some(layout));
@@ -573,7 +576,7 @@ mod tests {
         }
         // Closing as a layout save ends forgets the layout, so a later key
         // save reports itself.
-        let mut editor = Editor::new(true);
+        let mut editor = Editor::new(true, true);
         assert!(editor.open(&player, &view, false));
         editor.layout = Some(KeyLayout::LeftHand);
         editor.view.layout = 1;
@@ -588,6 +591,63 @@ mod tests {
         assert_eq!(editor.view.status, Status::Saved);
         player.finish().unwrap();
         assert!(!profile.exists());
+    }
+
+    #[cfg(slint_inspection)]
+    #[test]
+    fn reset_does_not_claim_unreadable_shortcuts_were_restored() {
+        use crate::app::Desktop;
+        use crate::app::setup::folder::tests::{connect, press};
+        use slint::Model;
+        use std::time::{Duration, Instant};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path();
+        let speed = profile.join("speed.bin");
+        std::fs::write(&speed, b"unreadable").unwrap();
+        let (ui, app) = connect(profile, false, None);
+        press(&ui, "Controls…");
+        press(&ui, "Change keys…");
+        let save = |label| {
+            let scope = press(&ui, label);
+            let started = Instant::now();
+            while ui.get_keyboard().status == Status::Saving {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(2));
+                app.borrow_mut().observe(&ui, false);
+            }
+            (scope, ui.get_keyboard())
+        };
+        let (_, left) = save("Left-hand keys");
+        assert_eq!(left.keys.row_data(0).unwrap(), "A");
+        let (scope, result) = save("Reset game keys");
+        assert_eq!(result.keys.row_data(0).unwrap(), "<");
+        assert_eq!(std::fs::read(&speed).unwrap(), b"unreadable");
+        assert_eq!(result.status, Status::GameKeysReset);
+        assert!(scope.contains("only game keys"));
+        Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn an_unconfirmed_first_save_stops_before_resetting_shortcuts() {
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path();
+        let initial = SpeedSettings::default()
+            .bind(Control::Rewind, key::F12)
+            .unwrap();
+        initial.save(profile, SpeedSettings::default()).unwrap();
+        let (mut player, _) = Player::connect(profile, || {}).unwrap();
+        let mut view = player.observe(false);
+        let mut editor = Editor::new(true, true);
+        assert!(editor.open(&player, &view, false));
+        editor.reset_speed = true;
+        editor.view.status = Status::Saving;
+        view.edit_result = Some(EditResult::Unsynced);
+        editor.reconcile(&mut player, profile, &view, false);
+        assert_eq!(editor.view.status, Status::GameKeysUnsynced);
+        player.finish().unwrap();
+        assert_eq!(SpeedSettings::load(profile).unwrap(), initial);
     }
 
     #[cfg(slint_inspection)]

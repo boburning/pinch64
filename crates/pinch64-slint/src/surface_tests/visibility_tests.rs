@@ -2739,6 +2739,174 @@ fn enlarged_keyboard_rows_scroll_once_per_tab() {
 }
 
 #[test]
+fn reset_shows_its_scope_before_a_key_press_or_click() {
+    use i_slint_backend_testing::AccessibleLiveness;
+
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        readable: true,
+        key: "keyboard".into(),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 32])),
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_keyboard_action(move |action, _, _| seen.borrow_mut().push(action));
+    ui.show().unwrap();
+    draw(&ui);
+    for (unreadable, label, scope, short) in [
+        (
+            false,
+            "Reset all keys",
+            "Resets game keys, speed keys and hotkeys for this profile.",
+            "Game keys, speed keys, hotkeys",
+        ),
+        (
+            true,
+            "Reset game keys",
+            "Resets only game keys. Can’t read speed keys or hotkeys.",
+            "Game keys only",
+        ),
+    ] {
+        let mut view = ui.get_keyboard();
+        view.speed_unreadable = unreadable;
+        view.status = KeyboardStatus::Ready;
+        ui.set_keyboard(view);
+        draw(&ui);
+        let reset = button(&ui, label);
+        let before = reset.absolute_position();
+        let check = |title: &str| {
+            draw(&ui);
+            inside(&ui, label);
+            inside(&ui, "Done");
+            assert_eq!(reset.absolute_position(), before);
+            assert_eq!(reset.accessible_description().as_deref(), Some(scope));
+            let heading = ElementHandle::find_by_accessible_label(&ui, title)
+                .next()
+                .unwrap();
+            let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
+                .next()
+                .unwrap();
+            assert!(heading.absolute_position().y > 0.);
+            assert!(
+                heading.absolute_position().y + heading.size().height <= list.absolute_position().y
+            );
+        };
+        let position = slint::LogicalPosition::new(before.x + 20., before.y + 12.);
+        let hover = || {
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position })
+        };
+        hover();
+        check(scope);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        keystroke(&ui, Key::Backtab);
+        check(scope);
+        capture(
+            &ui,
+            if unreadable {
+                "keyboard-reset-game"
+            } else {
+                "keyboard-reset-all"
+            },
+        );
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, scope)
+                .next()
+                .is_none()
+        );
+
+        // A failed first write leaves every custom mapping at stake on retry.
+        let announcement = |message: &str| {
+            let mut active = ElementHandle::find_by_element_type_name(&ui, "KeyboardPanel")
+                .next()
+                .unwrap()
+                .query_descendants()
+                .match_predicate(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+                .find_all();
+            assert_eq!(active.len(), 1);
+            let node = active.pop().unwrap();
+            assert_eq!(node.accessible_label().as_deref(), Some(message));
+            node
+        };
+        keystroke(&ui, Key::Backtab);
+        reset.invoke_accessible_default_action();
+        assert_eq!(requests.take(), [KeyboardAction::Reset]);
+        let mut view = ui.get_keyboard();
+        view.status = KeyboardStatus::Failed;
+        ui.set_keyboard(view.clone());
+        draw(&ui);
+        let error = "Couldn’t save. Check the profile folder. Your keys are unchanged.";
+        let first = announcement(error);
+        keystroke(&ui, Key::Tab);
+        hover();
+        check(short);
+        let failure = "Not saved · Keys unchanged";
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, failure)
+                .next()
+                .is_some()
+        );
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        keystroke(&ui, Key::Backtab);
+        check(short);
+        assert_eq!(
+            first.accessible_live_region(),
+            Some(AccessibleLiveness::Polite)
+        );
+        // Retrying with the same error speaks it on a different node.
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [KeyboardAction::Reset]);
+        check(short);
+        assert_eq!(
+            first.accessible_live_region(),
+            Some(AccessibleLiveness::Off)
+        );
+        announcement(error);
+        keystroke(&ui, Key::Tab);
+
+        // A click from Done can move focus and complete the retry in one
+        // frame. Report the new result once, without the cached failure.
+        hover();
+        draw(&ui);
+        let mouse = slint::platform::PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: mouse,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: mouse,
+        });
+        assert_eq!(requests.take(), [KeyboardAction::Reset]);
+        let (status, message) = if unreadable {
+            (
+                KeyboardStatus::GameKeysReset,
+                "Game keys restored. Couldn’t read speed keys or hotkeys. Check the profile folder.",
+            )
+        } else {
+            (KeyboardStatus::Reset, "Default keys restored.")
+        };
+        view.status = status;
+        ui.set_keyboard(view);
+        check(short);
+        announcement(message);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        keystroke(&ui, Key::Tab);
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [KeyboardAction::Back]);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
     let ui = compact();
     ui.set_screen(Screen {
@@ -2811,13 +2979,22 @@ fn enlarged_keyboard_keeps_footer_and_mapping_reachable() {
             button(&ui, "Reset all keys").accessible_enabled(),
             Some(status != KeyboardStatus::Saving && capture_key == 0)
         );
-        // The full status remains in the scroll body and on the exits.
-        let feedback = button(&ui, exit).accessible_description().unwrap();
+        // Keep progress in the scroll body. A disabled Done must not
+        // leave "Saving" behind in the reader's description cache.
+        let feedback = button(&ui, exit).accessible_description();
         wheel(&ui, &list, true, 100_000.);
         let message = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::feedback-text")
             .next()
             .unwrap();
-        assert_eq!(message.accessible_label().unwrap(), feedback);
+        if status == KeyboardStatus::Saving {
+            assert_eq!(
+                message.accessible_label().as_deref(),
+                Some("Saving keyboard settings…")
+            );
+            assert!(feedback.unwrap_or_default().is_empty());
+        } else {
+            assert_eq!(message.accessible_label().unwrap(), feedback.unwrap());
+        }
         let list_top = list.absolute_position().y;
         let list_bottom = list_top + list.size().height;
         assert!(message.absolute_position().y >= list_top - 1.);
@@ -3044,11 +3221,12 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
             button(&ui, mapping).accessible_description().as_deref(),
             Some(reason)
         );
-        assert!(
+        // The neighboring action keeps its scope, never the mapping error.
+        assert_eq!(
             button(&ui, "Reset all keys")
                 .accessible_description()
-                .unwrap_or_default()
-                .is_empty()
+                .as_deref(),
+            Some("Resets game keys, speed keys and hotkeys for this profile.")
         );
         let list = ElementHandle::find_by_element_id(&ui, "KeyboardPanel::scroll")
             .next()
@@ -3057,7 +3235,7 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
         let header = |label| {
             let text = ElementHandle::find_by_accessible_label(&ui, label)
                 .next()
-                .unwrap();
+                .unwrap_or_else(|| panic!("hidden {label} at {w}×{h}, {size}px"));
             let y = text.absolute_position().y;
             let bottom = y + text.size().height;
             assert!(
@@ -3073,6 +3251,24 @@ fn a_key_conflict_stays_visible_with_its_mapping() {
             let (start, _) = header(reason);
             assert!(start > end, "result overlaps the heading at {w}×{h}");
         }
+        // Reaching for Reset must leave the current mapping error readable.
+        let pos = button(&ui, "Reset all keys").absolute_position();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(pos.x + 20., pos.y + 12.),
+        });
+        draw(&ui);
+        capture(&ui, &format!("{name}-reset"));
+        let (_, end) = header("Game keys, speed keys, hotkeys");
+        let (start, _) = header(if size > 30. {
+            "F2 in use by Quick save"
+        } else {
+            reason
+        });
+        assert!(start >= end);
+        within_scroll(&ui, "KeyboardPanel", mapping);
+        assert_eq!(button(&ui, "Reset all keys").absolute_position(), pos);
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        draw(&ui);
     }
     assert!(
         button(&ui, "Done")
