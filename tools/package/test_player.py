@@ -488,6 +488,24 @@ class Rebuild(TemporaryFiles):
 
 
 class PlainBuild(TemporaryFiles):
+    def test_training_gets_the_players_graph_without_its_binary(self):
+        # Cargo builds every --bin it is given, so passing the player's would
+        # compile the whole desktop interface with instrumentation as well.
+        with patch.object(player, "run", return_value=player.TARGET), \
+                patch.object(player, "metadata", return_value=[]), \
+                patch.object(player, "package", return_value=("1.19.1", self.root)), \
+                patch.object(player, "map_paths", return_value=[]), \
+                patch.object(player, "player_features", return_value={}), \
+                patch.object(player, "crates", return_value=[]), \
+                patch.object(player.training, "train", side_effect=player.Failure("stop")) as train:
+            with self.assertRaisesRegex(player.Failure, "stop"):
+                player.build(self.root / "src", self.root, COMMIT, RENDERER, EPOCH,
+                             offline=False, pgo=True)
+        command, package_args = train.call_args.args[4:]
+        self.assertEqual(command, [
+            "cargo", "build", "--locked", "--release", *player.PACKAGE_ARGS])
+        self.assertEqual(package_args, player.PACKAGE_ARGS)
+
     def test_a_plain_build_still_refuses_a_graph_that_training_changes(self):
         # Pull requests skip training, so this is their only check of it.
         package = ("1.19.1", self.root / "registry/slint")

@@ -249,6 +249,9 @@ class BuildEnv(unittest.TestCase):
 
         def train(source, work, env, offline, build, package_args):
             self.assertEqual((offline, package_args), (True, libretro.PACKAGE_ARGS))
+            # A target here would also build the core with instrumentation.
+            self.assertEqual(build, ["cargo", "build", *libretro.CARGO_ARGS])
+            self.assertFalse({"--lib", "--bin", "--bins", "--all-targets"} & set(build))
             return {**env, "RUSTFLAGS": env["RUSTFLAGS"] + " -Cprofile-use=/w/p"}, record
 
         with patch.object(libretro.training, "train", side_effect=train) as trained, patch.object(

@@ -14,13 +14,14 @@ from package_inputs import Failure, run
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
-TRAINER = "pinch64.exe" if WINDOWS else "pinch64"
+TRAINER = "pinch64-trainer"
 # Training runs public images only: the generated
 # benchmark images and a homebrew 3D scene, because the former draw nothing.
 # No image needs a graphics device: the trainer discards the draws. The headless
 # trainer shares the package's feature graph, so its core crates and their
 # profile names match the package's.
-TRAINER_ARGS = ["-p", "pinch64-headless", "--features", "pinch64-headless/rdp,pinch64-headless/native-rsp"]
+TRAINER_ARGS = ["-p", "pinch64-headless", "--features",
+                "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer"]
 TRAINING_FIELDS = 45
 TRAINING_SCENE = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64"
 SCENE_FIELDS = 300
@@ -35,13 +36,11 @@ def command_line(args):
 
 
 def trainer(target):
-    """The headless executable of a combined build. The player's binary is also
-    called pinch64, so the uplifted copy can be either one. Cargo warns about this
-    collision (rust-lang/cargo#6313); the copy under build/ stays separate."""
-    found = sorted((target / "release/build").glob(f"pinch64-headless/*/out/{TRAINER}"))
-    if len(found) != 1:
-        raise Failure(f"expected one headless trainer, found {len(found)}")
-    return found[0]
+    """The headless executable of a training build."""
+    found = target / "release" / (TRAINER + (".exe" if WINDOWS else ""))
+    if not found.is_file():
+        raise Failure("the training build wrote no headless trainer")
+    return found
 
 
 def graph(source, env, args):
@@ -112,9 +111,11 @@ def add_flag(env, flag):
 
 
 def train(source, work, env, offline, build, package_args):
-    """Build an instrumented package and headless trainer in one feature graph,
-    run the trainer on the public images and merge one profile. `build` is the
-    package's Cargo command and `package_args` select its crate and features.
+    """Build an instrumented headless trainer in the package's feature graph, run
+    it on the public images and merge one profile. `build` is the package's Cargo
+    command without a target, and `package_args` select its crate and features.
+    Cargo resolves features for every selected package but builds only the
+    trainer and what it uses, not the package's own binary or library.
     Returns `env` with the profile in use, and the training record."""
     tools = Path(run(["rustc", "--print", "sysroot"], source, env).strip())
     profdata = tools / "lib/rustlib" / TARGET / "bin" / (
@@ -130,7 +131,7 @@ def train(source, work, env, offline, build, package_args):
         directory.mkdir()
     instrumented = dict(clean, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target))
     instrumented = add_flag(instrumented, f"-Cprofile-generate={raw}")
-    command = build + TRAINER_ARGS
+    command = build + TRAINER_ARGS + ["--bin", TRAINER]
     subprocess.run(command + (["--offline"] if offline else []), cwd=source,
                    env=instrumented, check=True)
     headless = trainer(target)
@@ -167,7 +168,7 @@ def train(source, work, env, offline, build, package_args):
     drop_generated_targets(text)
     drop_unreached(text)
     run([str(profdata), "merge", "-o", str(merged), str(text)], source, clean)
-    # The instrumented build is a second full release tree. Keep only the profile.
+    # The instrumented build is a separate release tree. Keep only the profile.
     for directory in (target, raw):
         shutil.rmtree(directory)
     return add_flag(env, f"-Cprofile-use={merged}"), {

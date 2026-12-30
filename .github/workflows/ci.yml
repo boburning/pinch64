@@ -216,10 +216,11 @@ jobs:
       - name: Lint the core without native RSP blocks and headless with them
         # The player frontends enable native-rsp by default, so the workspace
         # lint unifies it into the core. Keep the interpreter-only core, and
-        # headless's own feature.
+        # headless's own feature. Only release builds use the trainer binary,
+        # so compile it here too.
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
-          cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-headless --features native-rsp,trainer --all-targets -- -D warnings
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
       - name: Lint the opt-in whole-function compiler and interpreters

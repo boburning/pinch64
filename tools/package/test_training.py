@@ -12,7 +12,7 @@ from unittest.mock import patch
 import training
 
 PACKAGE_ARGS = ["-p", "pinch64-slint", "--no-default-features", "--features", "player"]
-BUILD = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS, "--bin", "pinch64"]
+BUILD = ["cargo", "build", "--locked", "--release", *PACKAGE_ARGS]
 TREE = """\
 pinch64-slint v0.1.0 (/src/crates/pinch64-slint)|player
 pinch64-core v0.1.0 (/src/crates/pinch64-core)|native-rsp (*)
@@ -74,8 +74,8 @@ class ProfileGuided(unittest.TestCase):
         return run
 
     def built(self, cmd, cwd, env, check):
-        trainer = Path(env["CARGO_TARGET_DIR"]) / "release/build/pinch64-headless/0a/out"
-        self.write(trainer / training.TRAINER)
+        suffix = ".exe" if training.WINDOWS else ""
+        self.write(Path(env["CARGO_TARGET_DIR"]) / "release" / (training.TRAINER + suffix))
         self.commands.append((cmd, env))
 
     def test_trainer_shares_the_package_graph_and_profile_is_ordered_and_filtered(self):
@@ -83,7 +83,10 @@ class ProfileGuided(unittest.TestCase):
                 patch.object(subprocess, "run", side_effect=self.built):
             used, info = self.train(offline=True)
         build, build_env = next((c, e) for c, e in self.commands if c[:2] == ["cargo", "build"])
-        self.assertEqual(build, BUILD + training.TRAINER_ARGS + ["--offline"])
+        # Every selected package shapes the features, but only the trainer is built.
+        self.assertEqual(build, BUILD + training.TRAINER_ARGS + ["--bin", "pinch64-trainer", "--offline"])
+        # Cargo refuses the trainer without its feature.
+        self.assertIn("pinch64-headless/trainer", build[build.index("pinch64-headless") + 2].split(","))
         self.assertEqual(self.env["CARGO_ENCODED_RUSTFLAGS"], "--remap-path-prefix=/a=/b")
         for cmd, env in self.commands:
             if cmd[:2] not in (["rustc", "--print"], ["cargo", "tree"]):
@@ -107,7 +110,7 @@ class ProfileGuided(unittest.TestCase):
         for cmd, _ in runs:
             self.assertEqual(self.directories[tuple(cmd)], self.root / "pgo-images")
         for cmd, env in runs:
-            self.assertIn("pinch64-headless", cmd[0])
+            self.assertEqual(Path(cmd[0]).stem, "pinch64-trainer")
             # Hosted Windows runners have no Vulkan device.
             self.assertNotIn("--render", cmd)
             self.assertIn("--discard-draws", cmd)
@@ -206,7 +209,7 @@ class ProfileGuided(unittest.TestCase):
                     self.train(Path(work))
         with patch.object(training, "run", side_effect=self.fake_run()), \
                 patch.object(subprocess, "run"):
-            with self.assertRaisesRegex(training.Failure, "expected one headless trainer"):
+            with self.assertRaisesRegex(training.Failure, "wrote no headless trainer"):
                 self.train()
         self.profdata.unlink()
         with patch.object(training, "run", side_effect=self.fake_run()), \
