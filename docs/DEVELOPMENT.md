@@ -1735,33 +1735,45 @@ rules apply to Codex as to any runner.
 ```sh
 # Hosted by OpenAI. The first event holds the thread UUID.
 codex exec --cloud --json --env ENV_ID - <BRIEF >LOG
-codex exec resume --cloud --json UUID "FOLLOW-UP"
+codex exec resume --cloud --json UUID - <FOLLOW_UP >>LOG
 # Local, in an owned worktree.
 codex exec --json --approve-for-me -C WORKTREE -o RESULT - <BRIEF >LOG
-codex exec resume --json UUID "FOLLOW-UP"
+codex exec resume --json UUID - <FOLLOW_UP >>LOG
 ```
 
 - **Brief it fully.** Codex does not inherit the caller's memory. Name the
   issue, base commit, limits and where the task ends, and tell it to read
-  `AGENTS.md`. A Cloud checkout can be behind `main`.
-- **Say what it may ask for.** An automatic reviewer grants access beyond the
-  sandbox. Cloud threads start read-only, so allow requests for the checkout,
-  its build folders and its own issue, branch and pull request. Told not to
-  ask, Codex can't edit or build there.
+  `AGENTS.md`. A Cloud checkout can be behind `main`. Leave the model at its
+  default. Leave out private inputs and secrets, and keep the brief and log
+  outside the checkout.
+- **Let it finish.** A Cloud task can run from the claim to the merge. Tell it
+  to start its own fresh subagent for the [independent review](#independent-review)
+  at the effort the risk calls for, then repair, wait for CI and
+  [merge](#ci-and-merge-contract). If it can't get a qualifying review it
+  leaves the merge pending and reports.
+- **Say what it may ask for.** An automatic reviewer decides requests for
+  access beyond the sandbox, and a refusal stands. Cloud threads start
+  read-only, so allow requests for the checkout, its build folders and its
+  own issue, branch and pull request. Told not to ask, Codex can't edit or
+  build there.
 - **Keep the UUID** with the issue and branch in the existing handoff. Resume
   by UUID, since `--last` can pick another runner's thread. After a timeout
   read the log before starting again. Losing the client leaves a Cloud turn
-  running. Ctrl-C interrupts it.
-- **Select the environment by ID.** `--env` refuses a name. Without it Cloud
-  uses the repository in `origin`, which may lack the toolchain. Sandbox and
-  worktree flags are refused, and a resumed thread keeps its environment.
+  running. An interrupt (Ctrl-C or `SIGINT`) stops it.
+- **Select the environment by ID.** `--env` refuses a name. Take the ID from
+  the private project notes and keep it out of the repository. Without `--env`
+  Cloud uses the repository in `origin`, which may lack the toolchain.
+  `--cloud` refuses local permission and worktree flags, and a resumed thread
+  keeps its environment.
 - **Signing in** takes a person: `codex login --device-auth`. The sign-in stays
-  on that machine's disk, so each fresh cloud container starts signed out.
-  Start Cloud tasks from one signed-in session. Never copy the sign-in file
-  into a repository, shared folder or memory.
-- **Find the program** in WSL at
-  `~/.local/share/codex/desktop-cli/public/current/codex` when the Codex
-  desktop app manages it. Leave its updates and shared server to the app.
+  on that machine's disk, so a fresh cloud container starts signed out and
+  without the CLI. Start Cloud tasks from one signed-in session. Never copy
+  the sign-in file into a repository, shared folder or memory.
+- **Local jobs** suit work that needs a machine's own files or hardware. On the
+  owner's PC the desktop app manages the program in WSL, at
+  `~/.local/share/codex/desktop-cli/public/current/codex`. Leave its updates
+  and shared server to the app. The Steam Deck has no Codex yet. Set it up
+  when a task needs that hardware and its measurement queue has room.
 
 ### Wait for CI
 
