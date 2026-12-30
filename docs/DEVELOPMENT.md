@@ -417,8 +417,9 @@ existing record without a write. A different body needs an explicit guarded edit
 multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
-`request-status` requests a Project move through the status-label route.
-On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+`request-status` requests a Project move through the
+[status-label route](#project-status-labels). For a pending attempt or an
+acknowledgement, `receipt` includes the parsed fields and `comment_id`.
 Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
@@ -607,8 +608,7 @@ issue on the Project. Adding `status:ready`, `status:in-progress`, `status:revie
 or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
 each new labeling event identifies a request. Labels on pull requests have no
-effect. The Project owns status. To make a new request whose label is already
-present, remove and re-add it. Backlog and Done have no labels.
+effect. The Project owns status. Backlog and Done have no labels.
 
 The remaining label records the last request. The workflow's single bot-owned
 receipt comment records an attempt as `pending` before mutation and `applied`
@@ -627,8 +627,23 @@ read-back.
 A label by itself proves only that a move was requested. If only
 `Publish Project snapshot` failed, refresh the snapshot without repeating the
 move. For an uncertain or failed mutation, first reread the issue, request and
-card. Retrying a pending attempt confirms a matching current result without
-replaying its Project mutation; a mismatch requires guarded repair.
+card. With a pending receipt, `request-status` returns `unconfirmed`
+and exits 1 before submitting a new request, even for a different phase.
+Inspect the original `event_id`, receipt and `run_url`. Leave the labels
+in place. The receipt identifies the attempt even if the issue closed
+or its current history cannot be verified.
+
+For an issue event with an unchanged source, a retry of the original
+workflow can confirm a matching card without repeating its Project
+mutation. A pending manual repair has no issue event ID. Do not replay
+its dispatch. Establish the current source, card and intended outcome
+before considering a new guarded repair. If the card is archived and
+the attempt cannot be confirmed, leave the pending receipt intact and
+report the conflict on the issue for reconciliation.
+
+Once resolved, use `request-status` for an intended fresh move. It removes
+and re-adds a retained label when necessary. A retained label without a
+receipt does not establish a pending attempt. Confirm current intent first.
 A repair must name its intended target and the freshly observed current
 Status; refuse the repair if that observation changed. Do not infer a repair
 target from an old standing label. Ignore the native REST `status` field, which
