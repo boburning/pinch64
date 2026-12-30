@@ -788,18 +788,19 @@ see while you go back with rewind to before the change.
 It works without knowing the game, so check it in yours:
 
 - Scores, menus, text and painted backgrounds look a third too wide, because the
-  game still draws them for 4:3. In a few games their pieces move apart.
+  game still draws them for 4:3. In about one game in four, some pieces move
+  apart, such as a name label and its player.
 - Some games leave out objects or scenery at the sides, because they don't expect
   them to be in view. With painted backgrounds, characters can stand in the wrong
   place.
 - In some games nothing more is shown, and the whole picture is stretched. In a few,
   menus or a sky get narrower and leave black bars. Turn it off for those.
 
-In a [trial with 40 games](https://github.com/boburning/pinch64/issues/499), 33
-reached a 3D scene that could be judged: 25 showed more, two more did so with
-gaps at the sides, five didn't change, and one changed only in part. Three of the
-other seven, without a 3D scene to judge, looked worse, with narrower menus or skies
-between bars.
+In a [check with 30 games](https://github.com/boburning/pinch64/issues/499) that had
+no part in making it, 24 reached a 3D scene. 14 showed more, six more did so with gaps
+at the sides, and four changed only in part. An independent look at still pictures
+found 17 of the 24 better on a 16:9 screen than with black bars, five no different
+and two worse. An earlier trial with 40 other games had five that didn't change.
 
 Unlike the other picture settings, it changes what the game draws and can change
 its timing a little. Saves and states work with it on or off, but a state keeps
