@@ -6382,7 +6382,14 @@ fn a_missing_controller_leaves_the_center_of_the_game_visible() {
     // A missing player 1 can pause the game. After deliberately resuming
     // with the keyboard, the controller may stay missing indefinitely.
     let reconnect = "To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad. Press Esc for Gamepads.";
-    for (size, full) in [(28., false), (28., true), (35., false), (35., true)] {
+    for (size, full) in [
+        (28., false),
+        (28., true),
+        (35., false),
+        (35., true),
+        (56., false),
+    ] {
+        ui.on_desktop_text(move || size / 2.);
         ui.set_text_size(size);
         let color = if full {
             slint::Rgba8Pixel::new(247, 244, 241, 255)
@@ -6421,6 +6428,8 @@ fn a_missing_controller_leaves_the_center_of_the_game_visible() {
                         "game-recovery"
                     },
                 );
+            } else if no_audio && size == 56. {
+                capture(&ui, "game-recovery-menu");
             }
             assert_eq!(
                 ElementHandle::find_by_accessible_label(&ui, reconnect).count(),

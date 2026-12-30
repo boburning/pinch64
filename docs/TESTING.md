@@ -4879,9 +4879,11 @@ For the running game, substitute these tests in the capture command.
 
 Compare both `game-header-*` views. On the desktop, hold Fullscreen,
 resize across the change from symbol to label and release outside.
-Try again and leave fullscreen with a remapped key. The two
+Try again and leave fullscreen with a remapped key. The
 `game-recovery*` views should leave the center visible on bright and
-dark fields. Disconnect a controller, choose Resume with the keyboard,
+dark fields. In `game-recovery-menu.png`, look for “Esc for menu”
+on the same line as the controller warning where the font allows it.
+Disconnect a controller, choose Resume with the keyboard,
 then pause to read the whole instruction. Reconnect and check that
 Resume still takes a separate press. Compare `game-step-feedback.png`
 with a step, a volume change and a persistent warning during play.

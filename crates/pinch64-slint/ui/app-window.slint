@@ -1202,7 +1202,12 @@ export component AppWindow inherits Window {
                         if notices.reconnect != "" : PlayNotice {
                             font-size: notices.message-size;
                             accessible-label: notices.reconnect;
-                            text: notices.compact ? notices.short-pad : self.accessible-label;
+                            // Recheck at the displayed size before dropping
+                            // the explanation of what Esc opens.
+                            text: !notices.compact ? self.accessible-label
+                                : notices.brief && menu-hint.preferred-width <= self.width
+                                    ? pad-menu.text : notices.short-pad;
+                            menu-hint := Text { visible: false; font-size: stage.note-size; text: pad-menu.text; }
                         }
                     }
                 }
