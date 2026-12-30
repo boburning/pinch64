@@ -122,6 +122,15 @@ fn either_save_can_fail_without_losing_the_other_or_advancing_on_retry() {
 
 #[test]
 fn a_new_window_can_retry_the_same_pending_pak_write_on_the_same_worker() {
+    pending_after_detach(true);
+}
+
+#[test]
+fn retiring_an_unclaimed_worker_retries_progress_and_releases_both_locks() {
+    pending_after_detach(false);
+}
+
+fn pending_after_detach(reattach: bool) {
     use super::worker::{Mounted, Worker};
     use std::sync::mpsc;
     use std::thread;
@@ -166,28 +175,30 @@ fn a_new_window_can_retry_the_same_pending_pak_write_on_the_same_worker() {
     }
     assert_eq!(fs::read(&card).unwrap()[0x7fe0], 0);
     fs::rename(hidden, owner).unwrap();
-    let final_window = worker
-        .attach(move |prior| {
-            let mut mounted = prior.unwrap();
-            assert_eq!(thread::current().id(), thread_id);
-            mounted.attach(|_| true);
-            assert!(
-                mounted
-                    .stopped
-                    .unwrap()
-                    .starts_with("Could not save the Controller Pak.")
-            );
-            let game = &mut mounted.game;
-            assert_eq!((game.held, game.pressed), (0, 0));
-            assert!(game.pcm.is_empty());
-            assert_eq!(game.session.machine().state_digest(), digest);
-            assert_eq!(game.prepare_end().unwrap(), End::Ready);
-            game.recheck_end(End::Ready, false).unwrap();
-            assert_eq!(game.session.machine().state_digest(), digest);
-            None
-        })
-        .unwrap();
-    assert!(!final_window.recv_timeout(Duration::from_secs(10)).unwrap());
+    if reattach {
+        let final_window = worker
+            .attach(move |prior| {
+                let mut mounted = prior.unwrap();
+                assert_eq!(thread::current().id(), thread_id);
+                mounted.attach(|_| true);
+                assert!(
+                    mounted
+                        .stopped
+                        .unwrap()
+                        .starts_with("Could not save the Controller Pak.")
+                );
+                let game = &mut mounted.game;
+                assert_eq!((game.held, game.pressed), (0, 0));
+                assert!(game.pcm.is_empty());
+                assert_eq!(game.session.machine().state_digest(), digest);
+                assert_eq!(game.prepare_end().unwrap(), End::Ready);
+                game.recheck_end(End::Ready, false).unwrap();
+                assert_eq!(game.session.machine().state_digest(), digest);
+                None
+            })
+            .unwrap();
+        assert!(!final_window.recv_timeout(Duration::from_secs(10)).unwrap());
+    }
     worker.join().unwrap();
     assert_eq!(fs::read(&card).unwrap()[0x7fe0], 1);
     assert_eq!(fs::read(card.with_extension("sav")).unwrap()[..4], [0; 4]);

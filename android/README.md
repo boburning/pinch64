@@ -215,6 +215,10 @@ and the same process. A surface change alone is insufficient.
   error and both locks. The game must stay stopped until retry. Repair
   and repeat the checks above. Confirm End, check lock release and cold
   open. Verify both boot increments, retained progress and card identity.
+* In a separate run, make the new activity fail before claiming the
+  incoming worker. Check that teardown performs the final progress
+  check once, releases both locks and permits a cold open. A successful
+  replacement must never trigger that fallback for its claimed worker.
 
 This checks a live handoff when Android supplies it. It cannot recover
 uncommitted changes after process death.

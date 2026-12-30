@@ -68,7 +68,6 @@ fn android_main(app: AndroidApp) {
 
 fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let platform = Arc::new(Platform::new(&app)?);
-    let previous = platform.previous_player()?;
     let root = app.internal_data_path().ok_or("no app storage")?;
     let (sender, requests) = mpsc::channel();
     let events = sender.clone();
@@ -124,7 +123,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let view = ui.as_weak();
-    let worker = match previous {
+    // Leave the incoming connection in its slot until the new window
+    // exists. The Activity retires it if initialization failed.
+    let worker = match platform.previous_player()? {
         Some(worker) => {
             ui.set_playing(true);
             ui.set_busy(true);

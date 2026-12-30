@@ -66,6 +66,9 @@ activity loads the native library through the app class loader before
 starting the native loop. A private JVM field holds the channel and
 join handle through JNI until the replacement takes them once. This
 handoff has no activity, view, document bytes or serialized pointers.
+If the new window fails to start before taking the connection, the
+activity retires that incoming worker after the native loop exits.
+It makes the usual final save check and releases both locks.
 The new activity starts with fresh commands, focus tracking and picture
 delivery. A game stopped on a save error still requires a retry.
 Without a successor the worker makes its final progress check and exits.
@@ -86,6 +89,10 @@ accepts a picker result.
 Activity replacement cancels a pending choice. The next request code
 and the file identities for a consumed game and the last clean End
 can pass to the successor. A late result cannot satisfy its first Open.
+Stop accepting choices before teardown, but transfer the file identities
+only after the worker finishes any End already in flight. A confirmed
+Forget clears the shared Remember eligibility before the shortcut can
+appear empty in another activity.
 
 After a failed open, both file actions stay available for retry. In a
 short window the player tightens the spacing and can omit the secondary

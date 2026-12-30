@@ -109,7 +109,9 @@ class CartridgeActivity : NativeActivity() {
 
     // Only Android's immediate successor gets this object. Never put it
     // in saved state or an intent, or retain a window or Activity here.
-    private class Replacement(val choices: DocumentChoice) {
+    private class Replacement {
+        lateinit var choices: DocumentChoice
+
         // Exclusively for jni's set_rust_field / take_rust_field pair.
         @Suppress("unused")
         private var worker: Long = 0
@@ -120,9 +122,10 @@ class CartridgeActivity : NativeActivity() {
 
     fun previousPlayer(): Any? = previous
     fun nextPlayer(): Any? = successor
+    private external fun retireUnclaimed(slot: Replacement)
 
     override fun onRetainNonConfigurationInstance(): Any =
-        Replacement(choices.replacement()).also { successor = it }
+        Replacement().also { successor = it }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Pin the library to the app class loader across NativeActivity
@@ -265,8 +268,7 @@ class CartridgeActivity : NativeActivity() {
                     Selection(null, "File shortcut saved.")
                 }
                 Action.Forget -> {
-                    shortcut.forget(file) { ensureActive() }
-                    choices.forget(file)
+                    shortcut.forget(file, choices::forget) { ensureActive() }
                     Selection(null, "File shortcut removed. Game saves kept.")
                 }
             }
@@ -276,10 +278,16 @@ class CartridgeActivity : NativeActivity() {
     fun takeSelection(): Selection? = choices.take()
 
     override fun onDestroy() {
-        choices.close()
+        choices.stopPicker()
         scope.cancel()
         opening?.cancel()
         sound.stop()
         super.onDestroy()
+        // NativeActivity waited for android_main. Only now is the End
+        // decision final. An incoming worker still in its slot means the
+        // native loop failed to start. Never retire the outgoing slot here.
+        val next = successor
+        if (next == null) choices.close() else next.choices = choices.replacement()
+        previous?.let { retireUnclaimed(it) }
     }
 }

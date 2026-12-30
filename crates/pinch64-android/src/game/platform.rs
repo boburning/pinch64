@@ -4,13 +4,50 @@
 //! session pointer and no callbacks into Rust from provider or audio threads.
 
 use super::worker::Worker;
-use jni::errors::Result;
+use jni::errors::{Result, ThrowRuntimeExAndDefault};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::refs::Global;
-use jni::{JValue, JavaVM, jni_sig, jni_str};
+use jni::{Env, EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
 pub(super) struct Platform(Global<JObject<'static>>);
+
+// A private CartridgeActivity.Replacement. NativeActivity waits for the
+// previous android_main before starting the new one and for the new one
+// before final cleanup. The three accesses never overlap.
+fn take_worker(env: &mut Env, slot: JObject) -> Result<Option<Worker>> {
+    if slot.is_null()
+        || env
+            .get_field(&slot, jni_str!("worker"), jni_sig!("J"))?
+            .j()?
+            == 0
+    {
+        return Ok(None);
+    }
+    // SAFETY: Only retain_player sets this private long. A successful
+    // take clears the field, so cleanup cannot take a claimed worker.
+    unsafe { env.take_rust_field(slot, jni_str!("worker")) }.map(Some)
+}
+
+// A failure even before creating a Platform must not strand the worker.
+// Kotlin passes only the incoming slot, after super.onDestroy returns.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_boburning_pinch64_CartridgeActivity_retireUnclaimed<'a>(
+    mut env: EnvUnowned<'a>,
+    _activity: JObject<'a>,
+    slot: JObject<'a>,
+) {
+    env.with_env(|env| -> Result<()> {
+        if let Some(worker) = take_worker(env, slot)? {
+            eprintln!("Pinch64: retiring unclaimed cartridge worker");
+            if let Err(error) = worker.join() {
+                eprintln!("Pinch64: {error}");
+            }
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
 
 impl Platform {
     pub(super) fn new(app: &AndroidApp) -> Result<Self> {
@@ -36,18 +73,7 @@ impl Platform {
                     &[],
                 )?
                 .l()?;
-            if slot.is_null()
-                || env
-                    .get_field(&slot, jni_str!("worker"), jni_sig!("J"))?
-                    .j()?
-                    == 0
-            {
-                return Ok(None);
-            }
-            // SAFETY: Only retain_player writes Replacement.worker, a private
-            // JVM long. NativeActivity waits for the old android_main to exit
-            // before starting its successor. This sole take clears the field.
-            unsafe { env.take_rust_field(slot, jni_str!("worker")) }.map(Some)
+            take_worker(env, slot)
         })
     }
 

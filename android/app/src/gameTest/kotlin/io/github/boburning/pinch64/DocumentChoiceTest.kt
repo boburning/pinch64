@@ -16,6 +16,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentChoiceTest {
+    private fun DocumentChoice.consume(file: GameFile) {
+        val request = launch()
+        assertTrue(accept(request))
+        val selection = Selection(byteArrayOf(42), "")
+        finish(request, selection, file)
+        assertSame(selection, take())
+    }
+
+    @Test
+    fun aClosingWorkerDecidesWhichFileTheReplacementCanRemember() {
+        val first = GameFile("content://test/a", byteArrayOf(42))
+        val second = GameFile("content://test/b", byteArrayOf(42))
+        for (eligible in listOf(true, false)) {
+            val old = foregroundChoices()
+            old.consume(first)
+            old.gameClosed(true)
+            old.consume(second)
+            assertEquals(first, old.lastPlayed())
+            old.stopPicker()
+            assertNull(old.begin())
+            old.gameClosed(eligible)
+            val fresh = old.replacement()
+            fresh.setForeground(true)
+            checkNotNull(fresh.begin())
+            assertEquals(if (eligible) second else null, fresh.lastPlayed())
+        }
+    }
+
+    @Test
+    fun forgetCompletingAfterReplacementCannotOfferTheRemovedFile() {
+        val old = foregroundChoices()
+        val file = GameFile("content://test/a", byteArrayOf(42))
+        old.consume(file)
+        old.gameClosed(true)
+        val fresh = old.replacement()
+        assertEquals(file, fresh.lastPlayed())
+        old.forget(file.copy())
+        assertNull(fresh.lastPlayed())
+
+        val other = GameFile("content://test/b", byteArrayOf(42))
+        fresh.setForeground(true)
+        fresh.consume(other)
+        fresh.gameClosed(true)
+        old.forget(file)
+        assertEquals(other, fresh.lastPlayed())
+    }
+
     @Test
     fun replacementRejectsThePreviousPickerEvenDuringAnotherOpen() {
         val old = DocumentChoice()
