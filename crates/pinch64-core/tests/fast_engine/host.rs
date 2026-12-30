@@ -638,15 +638,16 @@ fn data_that_shares_a_cache_line_index_pays_for_its_fills() {
         let (ticks, passes) = run.passes(8_000_000);
         ticks as f64 / passes as f64
     };
-    for (distance, invalidates, fills) in [
+    for (distance, invalidates, waits) in [
         (0x2010, false, 0.0),
-        (0x2000, false, 2.0),
-        (0x2010, true, 1.0),
+        (0x2000, false, 2.0 * 44.0),
+        (0x2010, true, 44.0 + 6.0),
     ] {
-        // Six instructions a pass, and 44 ticks for each fill.
+        // Six instructions a pass, 44 ticks for each fill and 6 more for the
+        // Hit Invalidate.
         let ticks = pass_ticks(distance, invalidates);
         assert!(
-            (ticks - 6.0 - 44.0 * fills).abs() < 0.1,
+            (ticks - 6.0 - waits).abs() < 0.1,
             "{ticks} at {distance:#x}, {invalidates}"
         );
     }

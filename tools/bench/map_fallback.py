@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Private, partial map evidence from a prepared Fast v3 cartridge run.
+"""Private, partial map evidence from a prepared Fast v4 cartridge run.
 
 Use only through map_build.py. The separate stdout of a trusted run is
 the authority for the file, runtime and guest interval. Recreate its map

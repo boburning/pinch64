@@ -10,6 +10,7 @@
 
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
+use crate::cpu_stall;
 
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -38,6 +39,10 @@ pub(super) const CHANGED: u32 = 1 << 30;
 pub(super) const UNWRITTEN: u32 = 1 << 29;
 /// The rest of the record.
 pub(super) const LINE: u32 = !(CHANGED | UNWRITTEN);
+
+/// What CACHE takes to write back a changed line in a row of them, with a loop
+/// of four instructions: 17. One on its own takes 10.
+const WRITE_BACK_IN_A_ROW: u32 = cpu_stall::IndexWriteback::SERVICE as u32 - 4;
 
 /// The most entries in [`Burst::posted`].
 pub(super) const POSTED: usize = 128;
@@ -1440,53 +1445,66 @@ impl Burst<'_> {
         }
         let code = &mut self.fetched[(address >> 5) as usize % FETCH_LINES];
         let data = &mut self.data[(address >> 4) as usize % DATA_LINES];
-        let clocks = match word.rt() {
-            // Index Invalidate, and then as Index Store Tag.
+        // The costs are the exact engine's, which depend on the write-backs
+        // just before. Here Index Writeback Invalidate and Hit Writeback, which
+        // mostly run over ranges, count as one of a row. Hit Writeback
+        // Invalidate, mostly for the ends of a range, counts as alone.
+        let operation = word.rt();
+        let clocks = match operation {
+            // Index Invalidate and Index Store Tag.
             0x00 => {
                 *code = 0;
-                5
+                cpu_stall::INSTRUCTION_INDEX_INVALIDATE
             }
             0x08 => {
                 *code = 0;
-                0
-            }
-            // Hit Invalidate.
-            0x10 => {
-                if *code == code_line {
-                    *code = 0;
-                }
-                0
-            }
-            // Index Writeback Invalidate. The core takes 10 for a changed line
-            // on its own and 17 for each of a row of them with a loop of four
-            // instructions.
-            0x01 => {
-                *data = 0;
-                if changed { 17 } else { 6 }
+                cpu_stall::index_tag(operation)
             }
             0x09 => {
                 *data = 0;
-                0
+                cpu_stall::index_tag(operation)
             }
+            // Hit Invalidate.
+            0x10 if *code == code_line => {
+                *code = 0;
+                cpu_stall::INSTRUCTION_LINE_INVALIDATE
+            }
+            0x10 | 0x18 => cpu_stall::INSTRUCTION_HIT_OPERATION,
+            // Fill I. The next fetch pays for the line.
+            0x14 => 0,
+            // Index Writeback Invalidate.
+            0x01 => match (std::mem::take(data), changed) {
+                (0, _) => cpu_stall::DATA_LINE_ABSENT,
+                (_, true) => WRITE_BACK_IN_A_ROW,
+                (_, false) => cpu_stall::data_write_back_invalidate(false),
+            },
             // Create Dirty Exclusive.
             0x0d => {
                 *data = if held { *data } else { data_line } | CHANGED;
-                0
+                match (changed, held) {
+                    (true, true) => cpu_stall::DATA_LINE_KEPT_DIRTY,
+                    (true, false) => cpu_stall::data_write_back_invalidate(true),
+                    (false, _) => cpu_stall::DATA_LINE_PRESENT,
+                }
             }
             // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.
-            0x11 if held => {
+            _ if !held => cpu_stall::DATA_LINE_ABSENT,
+            0x11 => {
                 *data = 0;
-                0
+                cpu_stall::DATA_LINE_PRESENT
             }
-            0x15 if held => {
+            0x15 => {
                 *data = 0;
-                if changed { 10 } else { 6 }
+                cpu_stall::data_write_back_invalidate(changed)
             }
-            0x19 if held => {
+            _ => {
                 *data = data_line;
-                if changed { 44 } else { 0 }
+                if changed {
+                    WRITE_BACK_IN_A_ROW
+                } else {
+                    cpu_stall::data_write_back(false)
+                }
             }
-            _ => 0,
         };
         self.stall(clocks);
         Ok(())

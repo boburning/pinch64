@@ -145,8 +145,9 @@ def program_of(report):
     return program
 
 
-# The costs of all fast versions are the same. They differ in what SP DMA reads.
-PROFILES = (("exact", 1), ("fast", 1), ("fast", 2), ("fast", 3))
+# All fast versions list the same costs. They differ in what SP DMA reads, and
+# the last in what CACHE takes.
+PROFILES = (("exact", 1), ("fast", 1), ("fast", 2), ("fast", 3), ("fast", 4))
 
 
 def profile_name(profile):

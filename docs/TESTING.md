@@ -1680,7 +1680,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 3`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 4`,
 the name and version of the [timing profile](#headless-cartridge-field-runs) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2241,7 +2241,7 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 3 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 4 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
 
 Each entry in `effective` gives an `event`, zero-based `request`, guest
 `ticks` and the `profile` in effect from that point. The first request

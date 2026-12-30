@@ -74,7 +74,7 @@ def one(name, kind, armed, request=None, status=None):
             "best": {"request": request, "distance": 0}}
 
 
-def timed(*, fast=False, switch=None, reset=False, version=3):
+def timed(*, fast=False, switch=None, reset=False, version=4):
     """Two matches after boot. The last two requests can be a new boot."""
     exact = {"name": "exact", "version": 1, "costs": {}}
     coarse = {"name": "fast", "version": version, "costs": {
@@ -160,7 +160,7 @@ class RouteCompare(unittest.TestCase):
         # Another version of the profile is another timing.
         older = timed(fast=True, switch=617, version=1)
         self.assertEqual(self.judge(older, first)["timing"], "different")
-        self.refused(first, timed(fast=True, switch=617, version=4), "version")
+        self.refused(first, timed(fast=True, switch=617, version=5), "version")
         mixed = timed(fast=True, switch=617)
         mixed["timing"]["requested"] = older["timing"]["requested"]
         mixed["route"]["timing"] = mixed["timing"]
@@ -178,8 +178,8 @@ class RouteCompare(unittest.TestCase):
         first, second = timed(), timed(fast=True, switch=617)
         code, out, err = self.call(first, second)
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("Candidate requested fast v3", out)
-        self.assertIn("switch at request 1 tick 617: fast v3", out)
+        self.assertIn("Candidate requested fast v4", out)
+        self.assertIn("switch at request 1 tick 617: fast v4", out)
         for options in ([], ["--json"]):
             code, out, err = self.call(first, second, "--counts-only", *options)
             self.assertEqual((code, err), (0, ""))
@@ -228,7 +228,7 @@ class RouteCompare(unittest.TestCase):
             self.refused(first, dict(first, **change), "timing")
         for path, value in (
                 (["schema"], 2), (["schema"], True), (["requested", "name"], "flag"),
-                (["requested", "version"], 4), (["requested", "version"], True),
+                (["requested", "version"], 5), (["requested", "version"], True),
                 (["requested", "costs", "burst_instruction_ticks"], 1.0),
                 (["requested", "costs", "line_fill_ticks"], 43),
                 (["requested", "costs", "private"], 42), (["effective"], []),
