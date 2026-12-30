@@ -4566,10 +4566,16 @@ fn open_game_carries_the_home_result() {
     let request = seen.clone();
     ui.on_request(move |intent| request.borrow_mut().push(intent));
     ui.show().unwrap();
-    assert_eq!(
-        button(&ui, "Open game").accessible_description().unwrap(),
-        ""
-    );
+    // Attaching the drop handler can change the instruction on screen.
+    // Repeating the file list on a focused button interrupts the reader.
+    let types = "Choose a game, ZIP, 7z, BPS or cheat\u{a0}file.";
+    for available in [false, true, false] {
+        ui.set_accepts_drops(available);
+        assert_eq!(
+            button(&ui, "Open game").accessible_description().as_deref(),
+            Some(types)
+        );
+    }
     // Focus returns here after a failed open, so the reason goes with it.
     ui.set_screen(Screen {
         waiting: true,
@@ -4669,6 +4675,7 @@ fn open_game_carries_the_home_result() {
     );
     ui.set_recovery(RecoveryView::default());
     ui.set_settings_warning("".into());
+    assert_eq!(open.accessible_description().as_deref(), Some(types));
     ui.hide().unwrap();
 }
 

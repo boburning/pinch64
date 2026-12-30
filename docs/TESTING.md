@@ -4819,6 +4819,27 @@ wrapping, focus and held feedback. Match the host, fonts, viewport and theme
 when comparing renders. Use the assertions for regressions and inspect the
 affected journey in the native player for real input and presentation.
 
+To compare Home with and without file drops, capture
+`surface_tests::visibility_tests::home_offers_drops_only_while_available`
+and
+`surface_tests::visibility_tests::read_file_hints_and_reveal_open_game_before_acting`.
+Check `home-drop.png` and `home-picker.png` against the current window’s
+ability to accept one local file. Hold a press on Open game while drop
+availability changes. It should stay under the pointer and activate
+once on release. Its accessible description names the file types once,
+even if the drop handler arrives late. Check that a failed open or save
+result replaces the description and clearing it restores the file types.
+At large sizes, compare
+`home-file-hint.png` with `home-open-return.png`. Read up from Open game
+and check that a first press on an offscreen command only reveals it.
+
+Try a BPS patch first, then a separate run with an unnamed cheat
+code in a text file. Try both Open game and a single local file drop
+where supported. Expect “Choose the game this patch is for” or
+“Choose the game these cheats are for, or its patch”. Cancel to check
+focus on Open game. Then repeat with the matching game, check its
+title and the added file in Pause and end the game.
+
 For settings and the menu edges, substitute
 `surface_tests::visibility_tests::settings_align_the_name_and_value_but_keep_one_target`
 and

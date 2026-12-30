@@ -33,7 +33,13 @@ use windows_core::{Ref, Result, implement};
 
 use super::{Offer, Target};
 
-pub(super) fn install(hwnd: NonZeroIsize, target: Target) -> Result<()> {
+pub(super) fn install(hwnd: NonZeroIsize, target: &Target) -> Result<()> {
+    let result = register(hwnd, target.clone());
+    target.set_available(result.is_ok());
+    result
+}
+
+fn register(hwnd: NonZeroIsize, target: Target) -> Result<()> {
     let window = HWND(hwnd.get() as _);
     let handler: IDropTarget = Files::new(target).into();
     // Winit initialized OLE and registered a per-path handler on this HWND.
@@ -225,6 +231,7 @@ mod tests {
 
     #[test]
     fn replacing_the_target_keeps_legacy_file_drops_off_across_style_changes() -> Result<()> {
+        use slint::ComponentHandle;
         use windows::Win32::{
             Foundation::E_NOINTERFACE,
             System::Com::IAgileObject,
@@ -235,7 +242,13 @@ mod tests {
         };
         use windows_core::{Interface, w};
 
-        let target = target();
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = super::super::AppWindow::new().unwrap();
+        let target = Target {
+            window: ui.as_weak(),
+            ..target()
+        };
+        assert!(!ui.get_accepts_drops());
         let original: IDropTarget = Files::new(target.clone()).into();
         // A private hidden window with the two registrations Winit supplies.
         unsafe {
@@ -263,12 +276,18 @@ mod tests {
             let styles = || GetWindowLongW(window, GWL_EXSTYLE) as u32;
             let before = styles();
             assert_ne!(before & WS_EX_ACCEPTFILES.0, 0);
-            install(NonZeroIsize::new(window.0 as isize).unwrap(), target)?;
+            let handle = NonZeroIsize::new(window.0 as isize).unwrap();
+            install(handle, &target)?;
+            assert!(ui.get_accepts_drops());
             assert_eq!(styles(), before & !WS_EX_ACCEPTFILES.0);
             let proposed = before ^ WS_EX_APPWINDOW.0;
             SetWindowLongW(window, GWL_EXSTYLE, proposed as i32);
             assert_eq!(styles(), proposed & !WS_EX_ACCEPTFILES.0);
             RevokeDragDrop(window)?;
+            // Without a Winit registration to replace, the same call
+            // fails and Home must stop offering a drop.
+            assert!(install(handle, &target).is_err());
+            assert!(!ui.get_accepts_drops());
             DestroyWindow(window)?;
             OleUninitialize();
         }

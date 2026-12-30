@@ -924,7 +924,7 @@ fn main_menu_notices_are_readable_without_a_pointer(home: bool, translated: bool
         .next()
         .unwrap();
     within_list(&ui, list_id, action);
-    assert!(ui.get_menu_has_notices());
+    assert!(ui.get_menu_reads_arrows());
     let row = button(&ui, action);
     let origin = || row.absolute_position().y - list.absolute_position().y;
     let extent = list.size().height;
@@ -1046,7 +1046,9 @@ fn main_menu_notices_are_readable_without_a_pointer(home: bool, translated: bool
         requests.borrow().is_empty(),
         "clearing notice activated a command"
     );
-    assert!(!ui.get_menu_has_notices());
+    // Home still routes arrows for the file hint. Once the long
+    // result clears it fits, so Down moves to Game setup immediately.
+    assert_eq!(ui.get_menu_reads_arrows(), home);
     route(MenuCommand::ScrollDown);
     route(MenuCommand::Activate);
     assert_eq!(requests.take(), [neighbour]);
@@ -1119,7 +1121,7 @@ fn main_menu_reading_keeps_controller_routing_current_before_a_frame() {
             [action],
             "new long notice changed focused command (home {home})"
         );
-        assert!(ui.get_menu_has_notices());
+        assert!(ui.get_menu_reads_arrows());
         ui.set_screen(ordinary.clone());
         route(MenuCommand::ScrollDown);
         draw(&ui);
@@ -1172,7 +1174,7 @@ fn home_notice_reading_does_not_steal_folder_navigation() {
     });
     ui.show().unwrap();
     draw(&ui);
-    assert!(ui.get_menu_has_notices());
+    assert!(ui.get_menu_reads_arrows());
     // The in-app picker owns Up/Down while it covers Home, even before
     // Home's long notice has been removed from the underlying model.
     ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
@@ -1190,7 +1192,7 @@ fn home_notice_reading_does_not_steal_folder_navigation() {
         key: "1".into(),
         ..Default::default()
     });
-    assert!(!ui.get_menu_has_notices());
+    assert!(!ui.get_menu_reads_arrows());
     draw(&ui);
     let route = |command| app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
     route(MenuCommand::ScrollDown);
@@ -7315,5 +7317,136 @@ fn read_both_sides_of_a_protected_slot_before_choosing() {
     keystroke(&ui, Key::PageUp);
     assert!(load.absolute_position().y > y);
     assert!(requests.borrow().is_empty());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn home_offers_drops_only_while_available() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_text_size(14.);
+    ui.show().unwrap();
+    for available in [false, true, false] {
+        ui.set_accepts_drops(available);
+        draw(&ui);
+        let labels = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).count();
+        assert_eq!(labels("N64 games"), 1);
+        assert_eq!(
+            labels("Choose or drop a game, ZIP, 7z, BPS or cheat\u{a0}file."),
+            usize::from(available)
+        );
+        assert_eq!(
+            labels("Choose a game, ZIP, 7z, BPS or cheat\u{a0}file."),
+            usize::from(!available)
+        );
+        within_list(&ui, "AppWindow::home", "Open game");
+        if available {
+            capture(&ui, "home-drop");
+        }
+    }
+    capture(&ui, "home-picker");
+    // One instruction can take an extra line. Registration and loss
+    // must leave the same target under a press near the top edge.
+    ui.set_text_size(16.);
+    draw(&ui);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sent = requests.clone();
+    ui.on_request(move |intent| sent.borrow_mut().push(intent));
+    let open = button(&ui, "Open game");
+    let top = open.absolute_position();
+    // The instruction fits with Open game. Return to both, including
+    // after a change in text size while the first action has focus.
+    keystroke(&ui, Key::Backtab);
+    within_list(&ui, "AppWindow::home", "Check for updates");
+    keystroke(&ui, Key::Tab);
+    assert_eq!(open.absolute_position(), top);
+    ui.set_text_size(56.);
+    draw(&ui);
+    ui.set_text_size(16.);
+    draw(&ui);
+    assert_eq!(open.absolute_position(), top);
+    let position = slint::LogicalPosition::new(top.x + open.size().width / 2., top.y + 6.);
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    for available in [true, false] {
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.set_accepts_drops(available);
+        draw(&ui);
+        assert_eq!(open.absolute_position(), top);
+        assert!(requests.borrow().is_empty());
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(requests.take(), [Intent::OpenGame]);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn read_file_hints_and_reveal_open_game_before_acting() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_accepts_drops(true);
+    ui.set_text_size(56.);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let weak = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&weak.unwrap(), forward));
+    ui.show().unwrap();
+    draw(&ui);
+    let id = "AppWindow::home";
+    let list = ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+    let row = button(&ui, "Open game");
+    let offset = || row.absolute_position().y - list.absolute_position().y;
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        draw(&ui);
+    };
+    let title_visible = || {
+        ElementHandle::find_by_accessible_label(&ui, "N64 games").any(|title| {
+            let top = title.absolute_position().y - list.absolute_position().y;
+            top >= -1. && top + title.size().height <= list.size().height + 1.
+        })
+    };
+    for pad in [true, false] {
+        within_list(&ui, id, "Open game");
+        for _ in 0..10 {
+            let start = offset();
+            if pad {
+                route(MenuCommand::ScrollUp);
+            } else {
+                keystroke(&ui, Key::UpArrow);
+            }
+            let moved = offset() - start;
+            assert!(moved > 0. && moved < list.size().height);
+            if title_visible() {
+                break;
+            }
+        }
+        assert!(title_visible() && offset() >= list.size().height);
+        // A first press on an offscreen target only reveals it.
+        if pad {
+            capture(&ui, "home-file-hint");
+            route(MenuCommand::Activate);
+            capture(&ui, "home-open-return");
+        } else {
+            keystroke(&ui, Key::Return);
+        }
+        assert!(requests.borrow().is_empty());
+        within_list(&ui, id, "Open game");
+    }
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::OpenGame]);
+    route(MenuCommand::ScrollDown);
+    route(MenuCommand::Activate);
+    assert_eq!(requests.take(), [Intent::Setup]);
     ui.hide().unwrap();
 }
