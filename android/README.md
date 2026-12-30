@@ -205,7 +205,10 @@ and the same process. A surface change alone is insufficient.
 
 * During play require one boot, both save locks still held, resumption
   at the suspension tick and new pictures, audio delivery and input.
-  Confirm that an old dialog or button cannot end or control the game.
+  Check before any Home, Back or dialog interaction. Android can retain
+  a focused window without sending another focus change. Repeat with an
+  End dialog open. Confirm that the game waits for actual focus and
+  that the old dialog or button cannot end or control it.
 * Exercise a real failed save. Only for this disposable card, preserve
   its exact owner record privately, move it aside and press Z. Check
   for the Pak error and unchanged primary files. Always restore the same

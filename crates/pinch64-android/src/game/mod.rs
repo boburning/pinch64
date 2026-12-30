@@ -6,6 +6,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod confirmation;
+mod lifecycle;
 mod pictures;
 #[cfg(target_os = "android")]
 mod platform;

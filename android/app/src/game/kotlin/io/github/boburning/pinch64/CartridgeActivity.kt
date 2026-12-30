@@ -40,17 +40,25 @@ class CartridgeActivity : NativeActivity() {
         GameAudio(checkNotNull(getSystemService(AudioManager::class.java))) { resumed }
     }
     @Volatile private var resumed = false
+    @Volatile private var resumeFocus = false
     private var dialog: AlertDialog? = null
     @Volatile private var decision = 0
 
     override fun onResume() {
         resumed = true
-        choices.setForeground(hasWindowFocus())
+        // A replacement can inherit an already focused window and see no
+        // focus change. Sample it here on Android's UI thread, before the
+        // native Resume event. Later changes have their own ordered events.
+        resumeFocus = hasWindowFocus()
+        choices.setForeground(resumeFocus)
         super.onResume()
     }
 
+    fun focusedOnResume(): Boolean = resumeFocus
+
     override fun onPause() = traceControl("Pinch64.onPause") {
         resumed = false
+        resumeFocus = false
         choices.setForeground(false)
         dialog?.dismiss()
         sound.stop()

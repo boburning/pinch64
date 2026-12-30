@@ -100,6 +100,13 @@ impl Platform {
         })
     }
 
+    pub(super) fn focused_on_resume(&self) -> Result<bool> {
+        JavaVM::singleton()?.attach_current_thread(|env| {
+            env.call_method(&self.0, jni_str!("focusedOnResume"), jni_sig!("()Z"), &[])?
+                .z()
+        })
+    }
+
     pub(super) fn choose(&self, shortcut: bool) -> Result<bool> {
         JavaVM::singleton()?.attach_current_thread(|env| {
             env.call_method(

@@ -70,7 +70,11 @@ If the new window fails to start before taking the connection, the
 activity retires that incoming worker after the native loop exits.
 It makes the usual final save check and releases both locks.
 The new activity starts with fresh commands, focus tracking and picture
-delivery. A game stopped on a save error still requires a retry.
+delivery. Android can preserve a focused window without sending a new
+[focus change](https://developer.android.com/reference/android/app/Activity#onWindowFocusChanged(boolean)).
+The UI thread samples window focus before forwarding Resume. Later focus
+changes and surface loss still suspend play. A game stopped on a save
+error displays that error over an empty frame until retry.
 Without a successor the worker makes its final progress check and exits.
 Android can omit this callback. Committed ordinary saves are the durable
 recovery path after process exit.

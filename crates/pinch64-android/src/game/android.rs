@@ -3,6 +3,7 @@
 use super::{
     End, Game,
     confirmation::{Confirmation, Decision, Wake},
+    lifecycle::{Event, Lifecycle},
     pictures::{Picture, Pictures, Ready},
     platform::Platform,
     worker::{Mounted, Worker},
@@ -71,26 +72,35 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let root = app.internal_data_path().ok_or("no app storage")?;
     let (sender, requests) = mpsc::channel();
     let events = sender.clone();
-    let lifecycle = Cell::new((false, false, false));
+    let lifecycle = Cell::new(Lifecycle::default());
+    let activity = Arc::downgrade(&platform);
     slint::android::init_with_event_listener(app, move |event| {
         let PollEvent::Main(event) = event else {
             return;
         };
-        let (mut resumed, mut focused, mut surface) = lifecycle.get();
-        let was_active = resumed && focused && surface;
-        match event {
-            MainEvent::Resume { .. } => resumed = true,
-            MainEvent::Pause | MainEvent::Stop | MainEvent::Destroy => resumed = false,
-            MainEvent::GainedFocus => focused = true,
-            MainEvent::LostFocus => focused = false,
-            MainEvent::InitWindow { .. } => surface = true,
-            MainEvent::TerminateWindow { .. } => surface = false,
+        let event = match event {
+            MainEvent::Resume { .. } => Event::Resume {
+                focused: activity
+                    .upgrade()
+                    .is_some_and(|p| p.focused_on_resume().unwrap_or(false)),
+            },
+            MainEvent::Pause | MainEvent::Stop | MainEvent::Destroy => Event::Pause,
+            MainEvent::GainedFocus => Event::Focus(true),
+            MainEvent::LostFocus => Event::Focus(false),
+            MainEvent::InitWindow { .. } => Event::Surface(true),
+            MainEvent::TerminateWindow { .. } => Event::Surface(false),
             _ => return,
-        }
-        lifecycle.set((resumed, focused, surface));
-        let active = resumed && focused && surface;
+        };
+        let mut window = lifecycle.get();
+        let change = window.update(event);
+        lifecycle.set(window);
+        let Lifecycle {
+            resumed,
+            focused,
+            surface,
+        } = window;
         eprintln!("Pinch64: resumed={resumed} focus={focused} surface={surface}");
-        if was_active != active {
+        if let Some(active) = change {
             Command::Active(active).post(&events);
         }
     })?;
