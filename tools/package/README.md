@@ -133,10 +133,11 @@ cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source 
 - <a id="profile-training"></a>`--pgo` optimizes the player with a host
   profile from the [shared trainer](../../crates/pinch64-package/src/training.rs).
   Install the toolchain's profile tools first with `rustup component add llvm-tools-preview`. The
-  packager builds an instrumented player and headless diagnostic in **one**
-  Cargo command and fails unless every player crate keeps the same features
-  there. A profile only applies to identically built crates. It then runs the
-  headless diagnostic on the benchmark images that [`pinch64-fixtures`](../../crates/pinch64-fixtures)
+  packager resolves both packages in one Cargo command and rejects a
+  change to any linked crate's features. A profile only applies to identically
+  built crates. Selecting only the `pinch64-trainer` binary skips building
+  the desktop UI or the final core with instrumentation. The trainer runs
+  on the benchmark images that [`pinch64-fixtures`](../../crates/pinch64-fixtures)
   generates, 45 fields each, and on the [training
   scene](../../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
   for 300 fields, each once on the fast engine and once on the exact one,
@@ -164,7 +165,7 @@ cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source 
   packager digests the profile's text form. No private game, recording or stored
   profile is an input. The package `MANIFEST.json` records the images, the
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
-  instrumented build adds a second full release build and training time. The
+  instrumented build adds a release build of the emulation crates and training time. The
   packager deletes its build tree and raw profiles after merging. The candidate
   and release workflows build both players this way, and `cargo xtask package libretro --pgo`
   trains the libretro core with the same images. Pull requests
@@ -275,6 +276,9 @@ runs took 21 to 40 minutes, two optimized builds 21 to 36 and the tests 5 to 7.
 Without the profile work, the source archive and the rebuild, those 11 would
 have taken 17 to 28 minutes.
 [Measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8204781987)
+Those jobs also built the whole desktop player with instrumentation. See the
+[later measurements](https://github.com/boburning/pinch64/issues/41#issuecomment-8208307509)
+for the trainer-only build.
 
 `MANIFEST.json` records the commit, renderer revision, toolchain, Slint
 version, selected features and file hashes. See `THIRD_PARTY.md`, the

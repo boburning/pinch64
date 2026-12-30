@@ -277,3 +277,19 @@ pub(crate) fn build(build: &mut Build<'_>, registry: Option<&str>, pgo: bool) ->
         registry: registry_dir(&packages)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_core_features_without_instrumenting_the_final_library() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert!(
+                !command(platform)
+                    .iter()
+                    .any(|arg| matches!(*arg, "--lib" | "--bin" | "--bins" | "--all-targets"))
+            );
+        }
+    }
+}

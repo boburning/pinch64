@@ -218,6 +218,10 @@ impl Player {
     }
 }
 
+pub(super) fn graph() -> Vec<&'static str> {
+    [&["build", "--locked", "--release"], PACKAGE].concat()
+}
+
 fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
     let platform = build.platform;
     let revision = build.revision;
@@ -232,17 +236,13 @@ fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
             .all(|item| !item.name.starts_with("i-slint-") || item.version == slint),
         "mismatched Slint component versions"
     );
-    let args = [
-        &["build", "--locked", "--release"],
-        PACKAGE,
-        &["--bin", "pinch64"],
-    ]
-    .concat();
+    let mut args = graph();
     let profile = if pgo {
         Some(training::train(build, &args)?)
     } else {
         None
     };
+    args.extend(["--bin", "pinch64"]);
     // Native builds without --target apply remaps to proc macros too.
     check(build.command("cargo").args(&args))?;
     let filename = platform.player_file();

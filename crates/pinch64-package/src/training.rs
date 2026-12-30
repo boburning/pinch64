@@ -18,8 +18,9 @@ const TRAINER: &[&str] = &[
     "-p",
     "pinch64-headless",
     "--features",
-    "pinch64-headless/rdp,pinch64-headless/native-rsp",
+    "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer",
 ];
+const BINARY: &str = "pinch64-trainer";
 const SCENE: &str = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64";
 const SCENE_FIELDS: u32 = 300;
 const FIELDS: u32 = 45;
@@ -138,27 +139,22 @@ fn filter_profile(input: &[u8]) -> Result<Vec<u8>> {
     Ok(unentered.replace_all(&data, &b""[..]).into_owned())
 }
 
+fn training_command<'a>(graph: &[&'a str]) -> Vec<&'a str> {
+    // Cargo resolves features for every selected package, then builds only
+    // the explicitly named binary. Never instrument the player's UI.
+    [graph, TRAINER, &["--bin", BINARY]].concat()
+}
+
 fn trainer(dir: &Path, platform: Platform) -> Result<PathBuf> {
-    // Both frontends produce a pinch64 executable. The top-level copy is
-    // ambiguous (rust-lang/cargo#6313). Cargo retains each package's output.
-    let name = if platform == Platform::Windows {
-        "pinch64.exe"
-    } else {
-        "pinch64"
-    };
-    let mut found = Vec::new();
-    for item in fs::read_dir(dir.join("release/build/pinch64-headless"))? {
-        let path = item?.path().join("out").join(name);
-        if path.is_file() {
-            found.push(path);
-        }
+    let mut trainer = dir.join("release").join(BINARY);
+    if platform == Platform::Windows {
+        trainer.set_extension("exe");
     }
     ensure!(
-        found.len() == 1,
-        "expected exactly one headless trainer, got {}",
-        found.len()
+        trainer.is_file(),
+        "the training build wrote no headless trainer"
     );
-    Ok(found.pop().unwrap())
+    Ok(trainer)
 }
 
 fn clean(build: &Build<'_>, program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -260,7 +256,7 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
     let raw = build.work.join("pgo-raw");
     let images = build.work.join("pgo-images");
     fs::create_dir(&raw)?;
-    let combined = [args, TRAINER].concat();
+    let combined = training_command(args);
     let (key, flags) = rustflag(build, &format!("-Cprofile-generate={}", raw.display()));
     check(
         clean(build, "cargo")
@@ -342,6 +338,30 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn train_only_the_named_diagnostic_in_the_full_target_graph() -> Result<()> {
+        let command = training_command(&crate::player::graph());
+        assert_eq!(
+            describe(&command),
+            concat!(
+                "cargo build --locked --release -p pinch64-slint --no-default-features --features player ",
+                "-p pinch64-headless --features pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer ",
+                "--bin pinch64-trainer"
+            )
+        );
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("release");
+        fs::create_dir(&out)?;
+        fs::write(out.join("pinch64"), b"wrong binary")?;
+        for (platform, suffix) in [(Platform::Linux, ""), (Platform::Windows, ".exe")] {
+            assert!(trainer(dir.path(), platform).is_err());
+            let expected = out.join(format!("pinch64-trainer{suffix}"));
+            fs::write(&expected, b"trainer")?;
+            assert_eq!(trainer(dir.path(), platform)?, expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn target_variants_must_survive_feature_unification() -> Result<()> {
