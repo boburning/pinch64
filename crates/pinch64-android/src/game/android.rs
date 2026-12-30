@@ -327,10 +327,7 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 interval = None;
                 match end {
                     Ok(state) => {
-                        if platform
-                            .confirm_end(state == End::HaltedWhileWriting)
-                            .is_ok()
-                        {
+                        if platform.confirm_end(state != End::Ready).is_ok() {
                             confirming = Some(state);
                         } else {
                             stopped = true;
@@ -368,7 +365,9 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
                 if close {
                     let _retire = trace("Pinch64.retire");
                     eprintln!("Pinch64: closed ticks={}", current.ticks());
-                    let eligible = current.saw_field && current.session.halted().is_none();
+                    let eligible = requested == End::Ready
+                        && current.saw_field
+                        && current.session.halted().is_none();
                     let _ = platform.game_closed(eligible);
                     game = None;
                     pictures.slot.lock().unwrap().take();
@@ -470,6 +469,6 @@ fn play(root: PathBuf, platform: Platform, view: Weak<GameWindow>, requests: Rec
     if let Some(game) = &mut game
         && !matches!(game.prepare_end(), Ok(End::Ready))
     {
-        eprintln!("Pinch64: could not confirm cartridge progress at activity destruction");
+        eprintln!("Pinch64: could not confirm game progress at activity destruction");
     }
 }

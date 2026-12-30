@@ -304,7 +304,7 @@ source availability and the complete set of notices before distribution.
 | `windows` and `windows-core` 0.101.0 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_SystemServices`, `Win32_System_Threading`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
 | `fragile` 3.0.0 | `pinch64-slint` | Keep the non-agile Windows drop target’s Slint state on the window thread even if another thread releases the last COM reference | No defaults | Apache-2.0 | [Sticky](https://docs.rs/fragile/3.0.0/fragile/struct.Sticky.html) |
 | `dirs` 7.0.0 | `pinch64-slint` | `data_local_dir` keeps the [profile](spec/launch-and-profile.feature) in Local AppData on Windows. Version 7 moves `preference_dir` to Roaming. Linux Open With uses `data_dir` and `config_dir`. | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/7.0.0/dirs/) |
-| `getrandom` 0.4.4 | `pinch64-player` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
+| `getrandom` 0.4.4 | `pinch64-player`, `pinch64-android` with `game` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
 | `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
 | `image` 0.25.10 | `pinch64-player` | Read, shrink and store the pictures that people choose for their games (`artwork`), with size and memory limits; the version Slint already resolves | No defaults. `jpeg`, `png` | MIT OR Apache-2.0 | [image-rs/image](https://github.com/image-rs/image) |
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
@@ -789,7 +789,7 @@ pinned SHA-256 before execution.
 | cargo-ndk | [Cargo install version](../tools/ci/aux-tools.toml) (Apache-2.0 OR MIT), `cargo xtask setup android` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | [Version and CI SHA-256](../tools/ci/aux-tools.toml) | GitHub Releases on Linux x86-64, crates.io on other platforms | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `2084333` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
-| `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player](../tools/package/README.md) candidates and preview releases (`player.py --pgo`) |
+| `llvm-profdata` | LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Required to merge the public training profile for [player candidates and preview releases](../tools/package/README.md) (`player.py --pgo`, `libretro.py --pgo`) |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.8 from Rust 1.101.0 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
@@ -834,7 +834,7 @@ pinned SHA-256 before execution.
   the same notices.
 - [`libdragon-training`](../crates/pinch64-headless/tests/fixtures/libdragon-training/README.md)
   commits a 176 KiB ROM built the same way, a 3D scene that trains the
-  players' profile-guided builds. Its README lists what it links beyond the
+  profile-guided builds of the players and the libretro cores. Its README lists what it links beyond the
   scene ROM.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.

@@ -114,7 +114,8 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   Compare on the same host with the same toolchain. A successful offline
   comparison writes a `.source-sha256` file next to the player with the
   player archive digest and the digest of every source path and file body.
-- `--pgo` optimizes the player with a host profile. Install the toolchain's
+- <a id="profile-training"></a>`--pgo` optimizes the player with a host
+  profile from [`training.py`](training.py). Install the toolchain's
   profile tools first with `rustup component add llvm-tools-preview`. The
   script builds an instrumented player and headless diagnostic in **one**
   Cargo command and fails unless every player crate keeps the same features
@@ -149,9 +150,10 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   engines, that digest and the `llvm-profdata` version under `profile_guided`. The
   instrumented build adds a second full release build and training time. The
   script deletes its build tree and raw profiles after merging. The candidate
-  and release workflows build both players this way. Pull requests
-  [don't](#candidate-and-release-scope). Without `--pgo` the script still
-  fails if training would change the player's crate features. Guest results must not
+  and release workflows build both players this way, and `libretro.py --pgo`
+  trains the libretro core with the same images. Pull requests
+  [don't](#candidate-and-release-scope). Without `--pgo` either script still
+  fails if training would change its package's crate features. Guest results must not
   change. A profile changes only host code generation. In headless runs on a
   Linux VM, link-time optimization on top made games slower and doubled the
   build time.
@@ -223,6 +225,9 @@ player's crate features. It does **not** prove that:
 - the package rebuilds byte for byte, or offline from its source archive
 - the instrumented build and training work and give a reproducible profile
 - the profile-guided player builds and passes the tests
+
+The Windows core's workflow still rebuilds and compares the core on a pull
+request, but without `--pgo`. The features are checked there too.
 
 A manual run, a `player-candidate-*` tag and every
 [preview](../../docs/DEVELOPMENT.md#preview-releases) build prove those. A
@@ -349,11 +354,15 @@ archive, and a separate symbols archive. Pass `--verify` to check that the
 same toolchain produces identical bytes under different checkout and Cargo
 target paths. Pass `--source` to
 also write the corresponding source archive. With both, the second build
-comes from that source archive without the network. The script publishes
-nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+comes from that source archive without the network. Pass `--pgo` to optimize
+the core with the [player's training](#profile-training), as the releases do.
+It needs `rustup component add llvm-tools-preview` and adds a second release
+build. At `9a41fca6` it took 2 to 3% off the CPU time of `retro_run` in three
+games on a Linux VM, with the same sound and pictures. There the core drew on
+its own device with software Vulkan. The script publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
 ```bash
-python3 -I tools/package/libretro.py --out /tmp/pinch64-package --source --verify
+python3 -I tools/package/libretro.py --out /tmp/pinch64-package --source --verify --pgo
 ```
 
 On Linux it needs Python 3.9 or later, the pinned toolchain from `rust-toolchain.toml`,
@@ -375,7 +384,7 @@ From the checkout run
 
 ```bat
 cargo fetch --locked
-python -I tools/package/libretro.py --out dist --source --verify
+python -I tools/package/libretro.py --out dist --source --verify --pgo
 ```
 
 The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
@@ -549,7 +558,8 @@ This organization does not attach website approval labels or qualify an announce
    - `MANIFEST.json`: the commit, the paraLLEl-RDP export commit, the
      `rustc`, `cargo`, C, C++, `ld`, Python and zlib versions, the build
      command, every file's
-     SHA-256, any crate without a license text in its package, and the
+     SHA-256, the training record of a `--pgo` build under `profile_guided`,
+     any crate without a license text in its package, and the
      runtime dependencies. On Windows the manifest lists direct DLL imports.
      These do not establish a minimum Windows version. On Linux the runtime floor is the shared libraries the core needs
      and the newest `GLIBC`, `GLIBCXX`, `CXXABI` and `GCC` symbol versions it

@@ -238,7 +238,7 @@ jobs:
     needs: [plan, reserve]
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out the release commit and renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -255,12 +255,14 @@ jobs:
           "${apt[@]}" install --yes -q --no-install-recommends gdb libvulkan1 mesa-vulkan-drivers
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Install the profile tools for the profile-guided build
+        run: rustup component add llvm-tools-preview
       - name: Fetch locked crates for the source archive
         run: cargo fetch --locked
       - name: Build, then rebuild offline from the source archive and verify identical archives
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
-        run: python3 -I tools/package/libretro.py --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify
+        run: python3 -I tools/package/libretro.py --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify --pgo
       - name: Load the core, boot a guest with its picture and find retro_run in its symbols
         run: |
           shopt -s failglob

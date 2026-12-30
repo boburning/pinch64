@@ -8,13 +8,10 @@ use super::{
     cheats::{self, SaveHome, Unfit},
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
-use pinch64_host::{
-    AutoPak, PakActivity, WriteStateError, check_output_paths, create_owned_state,
-    new_controller_pak,
-};
+use pinch64_host::{AutoPak, GameCardOwner, PakActivity, WriteStateError, check_output_paths};
 use pinch64_sdl::gamepad::PORTS;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -70,10 +67,9 @@ fn bound_card<'a>(
     bytes: &'a [u8],
 ) -> Option<&'a [u8; CONTROLLER_PAK_BYTES]> {
     let card = bytes.try_into().ok()?;
-    let owner = paths.data.with_extension("owner");
-    let expected = binding(digest, bytes);
-    (fs::symlink_metadata(&owner).is_ok_and(|m| m.is_file())
-        && super::read_file(&owner, expected.len()).is_ok_and(|b| b == expected)
+    (GameCardOwner::for_card(digest, card)
+        .check(&paths.data)
+        .is_ok()
         && !AutoPak::has_save_note_collision(digest, card))
     .then_some(card)
 }
@@ -120,10 +116,10 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
         // Opening the card reports one that is there and unreadable.
         return Ok(());
     };
-    if card.len() != CONTROLLER_PAK_BYTES {
+    let Ok(card) = card.as_slice().try_into() else {
         return Ok(());
-    }
-    let expected = binding(digest, &card);
+    };
+    let expected = GameCardOwner::for_card(digest, card).record();
     home.seed_locked(origin, &owner, expected.len(), Unfit::Refuse, |_, bytes| {
         bytes == expected
     })
@@ -137,34 +133,12 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
     })
 }
 
-/// Whether this is the untouched card that [`open`] was about to bind when it
-/// stopped, for example on a full disk.
-fn unbound_new_card(paths: &SavePaths, card: &[u8]) -> bool {
-    let serial = card
-        .get(0x28..0x30)
-        .map(|bytes| u64::from_be_bytes(bytes.try_into().expect("eight bytes")));
-    serial.is_some_and(|serial| *card == new_controller_pak(serial)[..])
-        && super::has_history(&paths.data).is_ok_and(|found| !found)
-}
-
-// Bind the complete normalized image identity and immutable card ID. Only
-// the raw card changes during play. Never adopt a lone file that holds
-// anything or recreate either half of a damaged publication.
-fn binding(digest: [u8; 32], card: &[u8]) -> Vec<u8> {
-    [
-        b"Pinch64 game card 1\n".as_slice(),
-        &digest,
-        &card[0x20..0x40],
-    ]
-    .concat()
-}
-
 /// Keep the launch identity even while the card is out. Reinsertion
 /// cannot create media or substitute a different matching pair.
 pub(super) struct Binding {
     data: PathBuf,
     digest: [u8; 32],
-    expected: Vec<u8>,
+    expected: GameCardOwner,
     activity: Option<PakActivity>,
     // Only while a tracked card is out. Compare before counting any more
     // requests, since a different writer can use it in the meantime.
@@ -202,10 +176,7 @@ impl Binding {
     }
 
     pub(super) fn check(&mut self) -> bool {
-        let owner = self.data.with_extension("owner");
-        self.conflict = !fs::symlink_metadata(&owner).is_ok_and(|meta| meta.is_file())
-            || !super::read_file(&owner, self.expected.len())
-                .is_ok_and(|bytes| bytes == self.expected);
+        self.conflict = self.expected.check(&self.data).is_err();
         !self.conflict
     }
 
@@ -278,49 +249,31 @@ pub(super) fn open(
         ],
     )
     .map_err(|_| unavailable)?;
-    let unbound = SavePaths::new(paths.data.clone());
     let mut file = SaveFile::open_media(paths, CONTROLLER_PAK_BYTES, unavailable, storage_problem)?;
-    let bound = match fs::symlink_metadata(&owner) {
-        Ok(meta) if meta.is_file() => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        _ => return Err(unavailable),
-    };
-    match (file.committed.as_deref(), bound) {
-        (None, false) => {
-            let bytes = new_controller_pak(serial.ok_or(unavailable)?);
+    let create = serial.map(|serial| {
+        #[cfg(unix)]
+        let path = &file.path;
+        move || {
             #[cfg(unix)]
-            super::sync_media_directory_entry(&file.path).map_err(storage_problem)?;
-            create_owned_state(&file.path, bytes.as_slice()).map_err(creation_problem)?;
-            create_owned_state(&owner, &binding(digest, bytes.as_slice()))
-                .map_err(creation_problem)?;
-            file.history =
-                pinch64_host::SaveHistory::for_mounted_media(&file.path, bytes.as_slice());
-            file.committed = Some(bytes);
-            file.published = true;
+            super::sync_media_directory_entry(path)?;
+            Ok(serial)
         }
-        (Some(bytes), true) => {
-            let card: &[u8; CONTROLLER_PAK_BYTES] = bytes.try_into().map_err(|_| unavailable)?;
-            let expected = binding(digest, bytes);
-            if super::read_file(&owner, expected.len()).map_err(|_| unavailable)? != expected
-                || !AutoPak::can_mount_card(digest, card)
-            {
-                return Err(unavailable);
-            }
-        }
-        (Some(bytes), false) if serial.is_some() && unbound_new_card(&unbound, bytes) => {
-            create_owned_state(&owner, &binding(digest, bytes)).map_err(creation_problem)?;
-        }
-        _ => return Err(unavailable),
+    });
+    let (card, expected) = GameCardOwner::open(&file.path, digest, file.committed.take(), create)
+        .map_err(creation_problem)?;
+    if !file.published {
+        file.history = pinch64_host::SaveHistory::for_mounted_media(&file.path, card.as_slice());
+        file.published = true;
     }
-    let card = file.committed.as_deref().unwrap();
     let identity = Binding {
         data: file.path.clone(),
         digest,
-        expected: binding(digest, card),
-        activity: PakActivity::start(digest, card.try_into().map_err(|_| unavailable)?),
+        expected,
+        activity: PakActivity::start(digest, &card),
         removed: None,
         conflict: false,
     };
+    file.committed = Some(card);
     Ok((file, identity))
 }
 

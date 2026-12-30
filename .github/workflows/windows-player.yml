@@ -26,6 +26,7 @@ on:
       - "tools/package/check_player.py"
       - "tools/package/check_libretro.py"
       - "tools/package/libretro.py"
+      - "tools/package/training.py"
       - "tools/package/package_inputs.py"
       - "tools/package/licenses/**"
       - "tools/package/PLAYER.md"
