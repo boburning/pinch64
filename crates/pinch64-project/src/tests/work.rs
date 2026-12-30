@@ -333,6 +333,76 @@ fn delivery_reuses_native_ci_and_retains_an_independent_historical_route() {
     }
 }
 
+fn main_runs(repo: &mut Repo, runs: &Value) {
+    repo.paths.insert(
+        "repos/boburning/pinch64/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20"
+            .into(),
+        json!({"total_count":2000,"workflow_runs":runs}),
+    );
+}
+
+#[test]
+fn an_unfinished_main_run_does_not_hold_up_completion_but_a_failure_does() {
+    let push = |sha: &str, status: &str, conclusion: Value| {
+        json!({"id":11,"run_attempt":1,"event":"push","head_branch":"main","head_sha":sha.repeat(40),
+            "path":".github/workflows/ci.yml","status":status,"conclusion":conclusion})
+    };
+    let pending = push("c", "in_progress", Value::Null);
+    let passed = push("c", "completed", json!("success"));
+    let failed = push("c", "completed", json!("failure"));
+    let older = push("f", "completed", json!("failure"));
+    let unfinished = "not finished for this merge";
+    for (runs, expected) in [
+        (json!([]), Some(unfinished)),
+        (json!([pending]), Some(unfinished)),
+        // main already failed before this merge.
+        (json!([pending, older]), Some(unfinished)),
+        (json!([passed, older]), Some("/actions/runs/11/attempts/1")),
+        (json!([failed]), None),
+        (json!([pending, failed]), None),
+    ] {
+        for omitted in [true, false] {
+            let (mut repo, mut packet) = implementation(true);
+            if omitted {
+                packet.as_object_mut().unwrap().remove("main_sha");
+            } else {
+                packet["main_sha"] = Value::Null;
+            }
+            main_runs(&mut repo, &runs);
+            repo.paths.insert(
+                format!(
+                    "repos/boburning/pinch64/compare/{}...{}?per_page=1",
+                    "b".repeat(40),
+                    "f".repeat(40)
+                ),
+                json!({"status":"behind","merge_base_commit":{"sha":"f".repeat(40)}}),
+            );
+            let result = finish(&mut repo, 1, &packet, false, 0);
+            match expected {
+                Some(text) => {
+                    let result = result.unwrap();
+                    assert!(result["comment"].as_str().unwrap().contains(text), "{runs}");
+                }
+                None => assert!(
+                    format!("{:#}", result.unwrap_err()).contains("Fix it forward"),
+                    "{runs}"
+                ),
+            }
+            assert!(repo.writes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn completion_still_needs_main_to_contain_the_merge() {
+    let (mut repo, mut packet) = implementation(true);
+    packet["main_sha"] = Value::Null;
+    main_runs(&mut repo, &json!([]));
+    paths(&mut repo, "/compare/")["status"] = json!("diverged");
+    assert!(finish(&mut repo, 1, &packet, true, 0).is_err());
+    assert!(repo.writes.is_empty());
+}
+
 #[test]
 fn failed_unassociated_workflows_require_complete_identity_before_exclusion() {
     for native in [true, false] {

@@ -65,6 +65,9 @@ esac
 case "$*" in
   *'/pulls/7/files?'*) body='[{"status":"added","filename":"x"}]' ;;
   *'/pulls/7') body='{"number":7,"merged":false,"state":"open","changed_files":1,"draft":false,"title":"Work","body":null,"base":{"ref":"main","repo":{"full_name":"boburning/pinch64"}},"head":{"sha":"'"$HEAD"'"}}' ;;
+  *'/ci.yml/runs?event=push&branch=main&per_page=20')
+    test "$MAIN" || exit 1
+    body='{"total_count":9,"workflow_runs":[{"id":6,"run_attempt":1,"path":".github/workflows/ci.yml","head_sha":"'"$HEAD"'","head_branch":"main","event":"push",'"$MAIN"'}]}' ;;
   *'/actions/runs?event='*)
     if ! test -f one; then status='"status":"in_progress","conclusion":null'; >one
     elif ! test -f two; then
@@ -120,6 +123,36 @@ fn events_reconcile_against_the_api_and_retire_only_new_subscriptions() {
         let body: Value =
             serde_json::from_slice(&fs::read(dir.path().join("merge.json")).unwrap()).unwrap();
         assert_eq!(body["commit_title"], "Work (#7)");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn main_is_reported_once_and_never_holds_up_the_pr() {
+    for (main, expected) in [
+        (
+            r#""status":"completed","conclusion":"failure""#,
+            "MAIN CI FAILED",
+        ),
+        (
+            r#""status":"in_progress","conclusion":null"#,
+            "No recent main CI run has finished",
+        ),
+        ("", "Could not read main CI"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = fixture(dir.path())
+            .env("CODE", "200")
+            .env("MAIN", main)
+            .args(["--merge-message", "merge.json"])
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(result.status.success() && out.contains(expected), "{out}");
+        assert!(out.contains("Required passed on"), "{out}");
+        assert!(dir.path().join("merge.json").is_file());
+        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.matches("branch=main").count(), 1);
     }
 }
 

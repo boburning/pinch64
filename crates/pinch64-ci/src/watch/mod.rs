@@ -9,7 +9,7 @@ use crate::workflows;
 
 use anyhow::{Context, Result, ensure};
 use clap::{ArgGroup, Args};
-use pinch64_ci::{GitHub, REPO, WEB, valid_sha};
+use pinch64_ci::{GitHub, REPO, WEB, main_result, valid_sha};
 use serde_json::{Value, json};
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
@@ -66,6 +66,27 @@ fn check_pr(api: &mut impl Api, number: u64, sha: &str) -> Result<Value> {
         "PR closed or conflicting. Inspect before continuing."
     );
     Ok(pr)
+}
+
+/// Report `main` once for the merge decision. An unfinished or unreadable
+/// result never holds up the PR.
+fn main_note(api: &mut impl Api) -> String {
+    match main_result(|path| api.read(path)) {
+        Ok(Some(main)) if main.passed => {
+            format!(
+                "Newest finished main CI passed on {} {}",
+                main.sha, main.url
+            )
+        }
+        Ok(Some(main)) => format!(
+            "MAIN CI FAILED on {} {}\nFix it forward before merging related work. Unrelated work can continue.",
+            main.sha, main.url
+        ),
+        Ok(None) => "No recent main CI run has finished. This does not hold up the PR.".into(),
+        Err(error) => {
+            format!("Could not read main CI ({error:#}). This does not hold up the PR.")
+        }
+    }
 }
 
 fn squash_message(pr: &Value) -> Result<Value> {
@@ -243,6 +264,10 @@ impl Wait {
                         "\nReview squash message in {}. No merge performed.",
                         path.display()
                     ));
+                }
+                if self.pr.is_some() {
+                    success.message.push('\n');
+                    success.message.push_str(&main_note(api));
                 }
                 return Ok(success.message);
             }

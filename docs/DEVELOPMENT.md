@@ -645,8 +645,9 @@ especially duplicates and work closed as not planned.
 Name the observable result and the check that will prove it in the claim.
 Use `Refs #…` while acceptance remains open. If verification must happen after
 merge, avoid automatic closure and request [Verification](#project-status-labels).
-After confirming the reviewed candidate's actual merge, reuse the
-[main CI wait](#wait-for-ci) and record the tested commit and covering result.
+After confirming the reviewed candidate's actual merge, record the PR's CI
+result and the merge commit. Do not wait for `main`. A criterion that itself
+needs a `main` result, such as a release, stays open until that result exists.
 Record the revision, environment and result against each affected criterion on
 the issue, linking the PR's review and integration evidence. Distinguish
 demonstrated, partial, unverified and contradicted outcomes in plain language.
@@ -661,7 +662,9 @@ needs its own explicit disposition and appropriate close reason; a merged PR or
 green CI alone cannot supply it.
 
 The task helper's finish operation checks mechanical evidence and records the
-implementer's disposition. The implementer still assesses each acceptance
+implementer's disposition. It records the newest `main` result that covers the
+merge, or that none has finished. It refuses while that newest result is a failure
+that includes the merge. The implementer still assesses each acceptance
 criterion and confirms that the review covers the delivered candidate. Missing,
 contradictory or inaccessible evidence leaves the work open. Closing one child
 does not close a parent or milestone. Reopen work when evidence contradicts its
@@ -1624,9 +1627,11 @@ runs. Let in-progress automatic `main` push verification in the
 pending run for that workflow so newer pushes replace pending work, without
 queuing every intermediate merge. Other verification workflows retain their
 existing supersession rules. Keep manual qualification independent. A canceled
-run cannot verify its commit or supply a baseline for the next push. Failed
-integration requires repair or revert and combined-source verification before
-further dependent delivery.
+run cannot verify its commit or supply a baseline for the next push. An
+unfinished `main` run never holds up a merge. When `main` fails, fix it forward
+in a new PR before merging related work. Unrelated work continues. Whoever sees
+the failure first checks for an existing fix, then claims it on the issue that
+owns the broken behavior.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.
@@ -1642,7 +1647,7 @@ speed over that requirement on 2026-12-09: during a one-hour trial (#492), PRs f
 parallel lanes repeatedly lost the race to merge, and each loss cost another
 `Required` cycle. GitHub's merge queue is unavailable for repositories owned by a
 personal account. So two PRs that pass separately can still combine into a `main`
-that fails `Required`; the failed-integration rule above then applies.
+that fails `Required`; fix that forward as described above.
 Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
 and reassess conflicts or relevant interactions. Reuse applicable review and
@@ -1873,8 +1878,10 @@ while the first is active. Client UI refreshes can continue independently.
 
 Run the [wait command](../crates/pinch64-ci/src/watch/mod.rs) at the root of
 a trusted checkout using the pinned Rust toolchain. The command builds the
-CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review. After confirming the
-squash, use its actual merge SHA. One main wait can cover several squashes.
+CI helper and its own locked dependencies. Supply full commit IDs. Before merge use the candidate that went to review.
+After confirming the squash, move on without waiting for `main`. Use the main wait
+only when a release, a diagnosis or a repair of `main` needs the result, with the
+actual merge SHA. One main wait can cover several squashes.
 
 ```sh
 cargo xtask ci wait --pr "$number" "$head"
@@ -1927,13 +1934,14 @@ pushes. Inspect Actions for a full history.
 - **PR.** On success, finish the [merge checks](#ci-and-merge-contract)
   promptly. Verify independent review, the current target, protections, threads,
   selected work and applicable optional checks before the exact-head squash.
-  A wait never grants merge authority. An unrelated pending `main` push adds no
-  gate. A known integration failure still blocks dependent work.
+  A wait never grants merge authority. The success output also gives the newest
+  finished `main` result. An unfinished or unreadable one adds no gate. If it
+  failed, fix `main` forward before merging related work.
 - **Main.** The command follows the squash's automatic push, or the current
   tip for a group. A missing or canceled run can give way to a newer push.
   The group watch also checks each named push for failures, waits for
   listed runs to settle and rechecks them before success. If an earlier
-  push failed, inspect it and verify the repair or revert on its own SHA.
+  push failed, inspect it and verify the fix on its own SHA.
   Record the successful `Required` attempt and tested commit. A descendant
   needs positive ancestry evidence for each supplied merge. A canceled run
   verifies nothing. Coordinate one owner for overlapping waits when possible,
@@ -1941,7 +1949,7 @@ pushes. Inspect Actions for a full history.
   `"$merge"` or check their ancestry against the reported commit. Keep each
   PR's other checks and acceptance visible.
 - **Failure or interruption.** [Inspect the failed attempt](#inspect-a-failed-attempt).
-  Repair or revert broken integration and verify the combined source. On a
+  Fix a broken `main` forward and verify the combined source. On a
   timeout, lost listener or takeover, [reconcile](#recover-interruption) the
   PR, head, review and merge state. Rejoin a live wait or restart the applicable
   command. Reassess a changed candidate. If blocked, leave the exact PR, SHA,
@@ -2019,7 +2027,7 @@ private since redirect errors can contain signed URLs.
    Preserve resources if the outcome is uncertain.
 2. Record actual verification and outstanding acceptance. Preserve useful logs or
    reproductions before removing their directory, with private content excluded
-   from public evidence. Apply the current `main` integration contract.
+   from public evidence. Move on without [waiting for `main`](#wait-for-ci).
 3. Finish workers and stop only task-owned processes using their shutdown/session
    controls. Confirm exit. After restart, verify identity/start time before using
    a saved PID. Do not kill all processes with a common name or clear others' locks.

@@ -46,7 +46,7 @@ pub fn example() -> Value {
             "evidence":[format!("{WEB}/pull/456")],"explanation":"What was actually observed."}],
         "pull_requests":[{"number":456,"head":"full reviewed head SHA","merge":"confirmed squash SHA",
             "pr_ci_run":123456,"review_url":format!("{WEB}/pull/456#issuecomment-123"),"review_confirmed":true}],
-        "main_sha":"qualifying main SHA reported by cargo xtask ci wait --main",
+        "main_sha":"optional main SHA that already passed CI, or null. Do not wait for one.",
     })
 }
 

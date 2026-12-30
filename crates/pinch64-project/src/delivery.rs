@@ -8,7 +8,8 @@ use crate::api::Api;
 use crate::model::{API, history, id, list, text, timestamp};
 use anyhow::{Context, Result, ensure};
 use pinch64_ci::{
-    CI, REPO, WEB, associated, main_push, pr_run, records, required, run_url, successful, valid_sha,
+    CI, REPO, WEB, associated, main_push, main_result, pr_run, records, required, run_url,
+    successful, valid_sha,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -287,15 +288,68 @@ fn completed(
     Ok((run.clone(), proof))
 }
 
-fn ancestor(api: &mut dyn Api, older: &str, newer: &str) -> Result<()> {
-    if older != newer {
-        let data = api.get(&format!("{API}/compare/{older}...{newer}?per_page=1"))?;
-        ensure!(
-            data["status"] == "ahead" && data["merge_base_commit"]["sha"] == older,
-            "Cannot prove {newer} contains {older}"
-        );
+fn contains(api: &mut dyn Api, newer: &str, older: &str) -> Result<bool> {
+    if older == newer {
+        return Ok(true);
     }
+    let data = api.get(&format!("{API}/compare/{older}...{newer}?per_page=1"))?;
+    match text(&data["status"])? {
+        "ahead" if data["merge_base_commit"]["sha"] == older => Ok(true),
+        "behind" | "diverged" => Ok(false),
+        _ => anyhow::bail!("Cannot compare {newer} with {older}"),
+    }
+}
+
+fn ancestor(api: &mut dyn Api, older: &str, newer: &str) -> Result<()> {
+    ensure!(
+        contains(api, newer, older)?,
+        "Cannot prove {newer} contains {older}"
+    );
     Ok(())
+}
+
+/// The supplied `main` push passed and contains every merge.
+fn covered(api: &mut dyn Api, merges: &[&str], target: &str, tip: &str) -> Result<Value> {
+    ensure!(
+        valid_sha(target),
+        "Supply a main SHA that passed CI, or omit main_sha"
+    );
+    let data = api.get(&format!(
+        "{API}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={target}"
+    ))?;
+    let run = main_push(&data, target)?.context("This main SHA has no CI run")?;
+    ensure!(successful(&run)?, "This main CI run has not passed");
+    ancestor(api, target, tip)?;
+    for merge in merges {
+        ancestor(api, merge, target)?;
+    }
+    let job = required(&run, &jobs(api, &run)?)?;
+    Ok(json!({"main_sha":target,"main_ci":run_url(&run)?,
+        "required_completed_at":job["completed_at"]}))
+}
+
+/// Without a supplied push, do not wait for one. Refuse only while the newest
+/// finished result fails on a commit that contains a merge.
+fn integration(api: &mut dyn Api, merges: &[&str], tip: &str) -> Result<Value> {
+    for merge in merges {
+        ancestor(api, merge, tip)?;
+    }
+    let mut covers = !merges.is_empty();
+    if let Some(newest) = main_result(|path| api.get(&format!("{API}/{path}")))? {
+        for merge in merges {
+            let contained = contains(api, &newest.sha, merge)?;
+            ensure!(
+                !contained || newest.passed,
+                "main CI failed with this merge at {}. Fix it forward, or supply main_sha of a passing push that contains the merge.",
+                newest.url
+            );
+            covers &= contained;
+        }
+        if covers {
+            return Ok(json!({"main_sha":newest.sha,"main_ci":newest.url}));
+        }
+    }
+    Ok(json!({"main_sha":tip,"main_ci":"not finished for this merge"}))
 }
 
 pub fn verify(api: &mut dyn Api, packet: &Value) -> Result<Value> {
@@ -332,27 +386,14 @@ pub fn verify(api: &mut dyn Api, packet: &Value) -> Result<Value> {
         merges.push(merge);
         evidence.push(json!({"pr":n,"head":sha,"merge":merge,"pr_ci":run_url(&run)?,"review":url,"ci_identity":proof}));
     }
-    let target = text(&packet["main_sha"])?;
-    ensure!(
-        valid_sha(target),
-        "Supply the qualifying main SHA from cargo xtask ci wait"
-    );
-    let data = api.get(&format!(
-        "{API}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={target}"
-    ))?;
-    let run = main_push(&data, target)?
-        .context("Integration unconfirmed. Check cargo xtask ci wait --main.")?;
-    ensure!(successful(&run)?, "Integration run is incomplete");
     let data = api.get(&format!("{API}/git/ref/heads/main"))?;
     let tip = text(&data["object"]["sha"])?;
     ensure!(valid_sha(tip), "Invalid main tip");
-    ancestor(api, target, tip)?;
-    for merge in merges {
-        ancestor(api, merge, target)?;
-    }
-    let job = required(&run, &jobs(api, &run)?)?;
-    Ok(
-        json!({"pull_requests":evidence,"main_sha":target,"main_ci":run_url(&run)?,
-        "required_completed_at":job["completed_at"],"limits":"The caller assesses review quality and behavioral acceptance."}),
-    )
+    let mut result = match &packet["main_sha"] {
+        Value::Null => integration(api, &merges, tip)?,
+        target => covered(api, &merges, text(target)?, tip)?,
+    };
+    result["pull_requests"] = json!(evidence);
+    result["limits"] = json!("The caller assesses review quality and behavioral acceptance.");
+    Ok(result)
 }
