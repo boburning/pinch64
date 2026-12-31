@@ -121,6 +121,11 @@ fn guest(mut seed: u32) -> Vec<u8> {
         for (i, off) in [0xfffc, 0, 0x7fc, 0x800, 0x2420].into_iter().enumerate() {
             code.extend([0x8d42_0000 | off, 0xad62_0000 | (log + 4 + i as u32 * 4)]);
         }
+        // A load must also force publication on its own. Until this
+        // redraw publishes, the first word still holds !fill.
+        submit(&mut code, a, narrow.len());
+        code.extend([0x8d42_0000, 0xad62_0000 | (log + 56)]);
+
         // Force an uneven two-row load ending two bytes into a new
         // mirror page (#2622). Keep it at TMEM word 128 across copies.
         code.push(0x3c08_a020);
@@ -189,12 +194,28 @@ fn guest(mut seed: u32) -> Vec<u8> {
     rom
 }
 
-fn run(seed: u32, engine: Engine, scale: RenderScale, imported: bool, defer: bool) -> String {
+fn run(
+    seed: u32,
+    engine: Engine,
+    scale: RenderScale,
+    imported: Option<bool>,
+    defer: bool,
+) -> String {
     let mut session = CartridgeSession::boot(guest(seed), None).unwrap();
     session.set_engine(engine);
     session.set_pending_pictures(defer);
     let renderer = Renderer::scaled(RdpDevice::Own, false, scale).unwrap();
-    assert_eq!(renderer.rdp().device().rdram_imported, imported);
+    let device = renderer.rdp().device();
+    if let Some(expected) = imported {
+        assert_eq!(device.rdram_imported, expected);
+    } else {
+        // The ordinary check also runs on mirror-only and import-only
+        // hardware. Report the automatic choice to CI's host-import gate.
+        println!("automatic {device}");
+        if device.profile.mirror_unavailable.is_some() {
+            println!("import only");
+        }
+    }
     assert!(session.attach_renderer(renderer));
     let mut times = Vec::new();
     let mut pixels = Vec::new();
@@ -223,9 +244,10 @@ fn run(seed: u32, engine: Engine, scale: RenderScale, imported: bool, defer: boo
     assert!(machine.read_hidden_rdram_for_rdp(0, &mut hidden));
     let tmem = machine.rdp_state().unwrap().tmem;
     let loads = &ram[LOG as usize..(LOG + FIELDS * 0x80) as usize];
-    for row in loads.chunks_exact(0x80) {
+    for row in loads.as_chunks::<0x80>().0 {
         let word = |i| u32::from_be_bytes(row[i..i + 4].try_into().unwrap());
         assert_eq!(word(8), !word(0), "store at the start of the fill");
+        assert_eq!(word(56), word(0), "load before any overlapping store");
         assert_eq!(word(12), word(0), "last word of the fill");
         assert_eq!(word(20), 0x2000_2000, "primitive depth inside the triangle");
         assert_eq!(&row[24..40], &row[40..56], "SP DMA round trip");
@@ -253,7 +275,11 @@ fn compare(name: &str, count: u32) {
     let sweep = count > 1;
     const CHILD: &str = "PINCH64_PENDING_MEMORY_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        let imported = std::env::var("PARALLEL_RDP_ALLOW_EXTERNAL_HOST").unwrap() == "1";
+        let imported = match std::env::var("PARALLEL_RDP_ALLOW_EXTERNAL_HOST").as_deref() {
+            Ok("0") => Some(false),
+            Ok("1") if sweep => Some(true),
+            _ => None,
+        };
         let defer = std::env::var("PINCH64_RDP_DEFER").unwrap() == "1";
         for i in 0..count {
             let seed = 0x2622_2640 ^ i.wrapping_mul(0x9e37_79b9);
@@ -273,11 +299,18 @@ fn compare(name: &str, count: u32) {
         return;
     }
     let mut oracle = None;
-    for (mapping, publication) in [("1", "0"), ("1", "1"), ("0", "0"), ("0", "1")] {
-        if !sweep && mapping == publication {
-            continue;
+    let modes: &[_] = if sweep {
+        &[("1", "0"), ("1", "1"), ("0", "0"), ("0", "1")]
+    } else {
+        &[("auto", "0"), ("0", "1")]
+    };
+    let mut import_only = false;
+    for &(mapping, publication) in modes {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        if mapping != "auto" && !import_only {
+            child.env("PARALLEL_RDP_ALLOW_EXTERNAL_HOST", mapping);
         }
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = child
             .args([
                 "--exact",
                 name,
@@ -286,7 +319,6 @@ fn compare(name: &str, count: u32) {
                 "--quiet",
             ])
             .env(CHILD, "1")
-            .env("PARALLEL_RDP_ALLOW_EXTERNAL_HOST", mapping)
             .env("PINCH64_RDP_DEFER", publication)
             .output()
             .unwrap();
@@ -296,6 +328,12 @@ fn compare(name: &str, count: u32) {
             "import={mapping} defer={publication}\n{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        for line in stdout.lines() {
+            if line.starts_with("automatic ") {
+                eprintln!("{line}");
+            }
+            import_only |= line == "import only";
+        }
         let records: Vec<_> = stdout
             .lines()
             .filter(|line| line.starts_with("guest ") || line.starts_with("pixels "))
@@ -315,7 +353,7 @@ fn compare(name: &str, count: u32) {
 
 #[test]
 fn seeded() {
-    // Fast at 1x, immediate/imported against deferred/mirrored. The
+    // Fast at 1x, immediate/auto against deferred/mirrored when possible. The
     // sweep changes one switch at a time and covers both engines and scales.
     compare("pending_memory::seeded", 1);
 }
