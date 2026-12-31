@@ -84,7 +84,21 @@ fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
     })
 }
 
+/// Compile the window's shaders with the compiler that Windows includes.
+/// wgpu otherwise prefers any `dxcompiler.dll` on `PATH`. With one older
+/// than it supports, left there by another program, no window opens.
+#[cfg(windows)]
+fn use_system_shader_compiler() {
+    const COMPILER: &str = "WGPU_DX12_COMPILER";
+    if std::env::var_os(COMPILER).is_none() {
+        // SAFETY: Windows synchronizes access to the environment.
+        unsafe { std::env::set_var(COMPILER, "fxc") };
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    use_system_shader_compiler();
     let options = match Options::try_parse() {
         Ok(options) => options,
         Err(error) => {
