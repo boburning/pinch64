@@ -21,8 +21,9 @@ use sha2::{Digest, Sha256};
 /// too: a peer that cannot read the terms cannot say what differs.
 pub const ALPN: &[u8] = b"pinch64-room/14";
 
-/// How long a silent link lives. After this a room looks for a new one.
-const SILENCE: Duration = Duration::from_secs(5);
+/// How long a silent link lives. After this a room looks for a new one. A host
+/// can also go on without a guest that kept the game waiting for as long.
+pub const SILENCE: Duration = Duration::from_secs(5);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 /// The one place that chooses the TLS provider.

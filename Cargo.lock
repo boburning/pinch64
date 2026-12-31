@@ -82,8 +82,6 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -4606,6 +4604,8 @@ dependencies = [
 name = "pinch64-slint"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "accesskit_unix",
  "async-io",
  "clap",
  "dirs",

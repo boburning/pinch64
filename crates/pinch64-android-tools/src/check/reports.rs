@@ -156,7 +156,7 @@ mod tests {
             let dir = tempfile::tempdir()?;
             fixture(dir.path(), game)?;
             let report = inspect(dir.path(), game)?;
-            assert_eq!(report["jvm_passed"], if game { 74 } else { 37 });
+            assert_eq!(report["jvm_passed"], if game { 75 } else { 37 });
             assert_eq!(
                 report["jni_passed"].as_array().unwrap().len(),
                 if game { 7 } else { 4 }

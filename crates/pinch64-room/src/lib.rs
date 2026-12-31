@@ -36,7 +36,9 @@
 //!    start their machine again after the same request.
 //! 8. When a guest's link is cut ([`Room::away`]), it tries to come back by
 //!    itself. The game waits for everybody, unless the host goes on without
-//!    that guest, or the guest alone ([`Room::go_on`]).
+//!    that guest, or the guest alone ([`Room::go_on`]). The host can also go
+//!    on without a guest that is there but sends nothing for as long
+//!    ([`Room::silent_ports`]).
 //! 9. When a guest is gone, its ports stay connected with the controllers at
 //!    rest from the same request on for everybody else, who play on
 //!    ([`Room::gone_ports`]). When the host is gone, each guest is alone
@@ -89,9 +91,10 @@ use witness::Witness;
 /// Why the other player is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// It left the room.
+    /// It left the room. At a guest, its host can also have gone on without it.
     Left,
-    /// Its link was cut, and this player went on without waiting for it.
+    /// Its link was cut or it was silent, and this player went on without
+    /// waiting for it.
     Lost,
     /// It sent something no player sends, or said that this player did.
     Broken,
@@ -473,7 +476,7 @@ impl Host {
             Some(Answer::Refused(error)) => Arrival::Refused(error),
             Some(Answer::Seated(guests)) => Arrival::Seated(guests),
             Some(Answer::Open) => {
-                Arrival::Joined(Room::new(self.link.take().expect("checked above")))
+                Arrival::Joined(Room::new(self.link.take().expect("checked above"), true))
             }
             Some(Answer::Offer(_) | Answer::Saves(_)) => unreachable!("only a guest gets an offer"),
         })
@@ -587,7 +590,7 @@ impl Guest {
                     false => break,
                 },
                 Some(Answer::Seated(_)) => seated(),
-                Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
+                Some(Answer::Open) => return Ok(Some(Room::new(self.link, false))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
                     unreachable!("one offer per guest")
@@ -607,15 +610,18 @@ impl Guest {
 /// have all of this one's entries.
 pub struct Room {
     link: Link,
+    /// This player hosts.
+    hosts: bool,
     witness: Witness,
     /// When this player submitted last.
     submitted: Option<Instant>,
 }
 
 impl Room {
-    fn new(link: Link) -> Self {
+    fn new(link: Link, hosts: bool) -> Self {
         Self {
             link,
+            hosts,
             witness: Witness::default(),
             submitted: None,
         }
@@ -785,11 +791,29 @@ impl Room {
         self.link.with(|ledger| ledger.away())
     }
 
+    /// At a host, the ports of the guests who are there but have kept the
+    /// game waiting for their controllers for as long as it takes to notice
+    /// that a link is cut. The game goes on where it stood when they send them,
+    /// or when this player [goes on](Self::go_on) without them. A slow computer
+    /// or link can look the same, so that is for this player to choose. A guest
+    /// gets none: with others in the room, it can't tell whether its host waits
+    /// for one of them.
+    pub fn silent_ports(&self) -> [bool; 4] {
+        self.waits_since()
+            .map_or([false; 4], |asked| self.link.silent_ports(asked))
+    }
+
+    /// Since when a host may have waited for its guests.
+    fn waits_since(&self) -> Option<Instant> {
+        self.submitted.filter(|_| self.hosts)
+    }
+
     /// Go on without the players whose link is cut instead of waiting for it to
-    /// come back. They are gone soon after. For a guest that is
-    /// everybody else. Does nothing unless one is [`away`](Self::away).
+    /// come back, and without the [silent](Self::silent_ports) ones. They are
+    /// gone soon after. For a guest that is everybody else. Does nothing unless
+    /// one is [`away`](Self::away) or silent by now.
     pub fn go_on(&mut self) {
-        self.link.go_on();
+        self.link.go_on(self.waits_since());
     }
 
     /// Stand still until every other player holds each entry that this one can

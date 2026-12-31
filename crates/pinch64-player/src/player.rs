@@ -836,7 +836,8 @@ pub enum Action {
     Resume,
     ResumeForPaks,
     Restart,
-    /// In a room whose link is cut, go on without the other player.
+    /// In a room, go on without the players whose link is cut, or who are silent
+    /// at the host.
     GoOnAlone,
     /// In a room whose progress this player keeps, copy it into a new folder
     /// in `parent`. [`RoomView::copy`] has the result.
@@ -2516,7 +2517,7 @@ impl Player {
                 Action::Resume | Action::Restart => {
                     matches!(output.phase, Phase::Playing | Phase::Paused)
                 }
-                Action::GoOnAlone => output.room.as_ref().is_some_and(|room| room.away),
+                Action::GoOnAlone => output.room.as_ref().is_some_and(RoomView::can_go_on),
                 Action::CopyTogether { .. } => output
                     .room
                     .as_ref()

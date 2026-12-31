@@ -32,7 +32,9 @@
 //! the 32-byte [`Key`], and the host answers with an empty message, which goes
 //! on with the room. A host that went on alone closes the connection with
 //! [`OVER`] instead, and a guest that did not hear the answer in time with
-//! [`AGAIN`]. A guest that goes on alone just as it is let in leaves.
+//! [`AGAIN`]. A guest that goes on alone just as it is let in leaves. A host
+//! that goes on without a guest whose link is there also closes it with
+//! [`OVER`].
 
 use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -100,7 +102,7 @@ const DIFFERS: u32 = 3;
 const TOO_LATE: u32 = 4;
 const BUSY: u32 = 5;
 const TURNED_AWAY: u32 = 6;
-/// The host went on without the guest that comes back.
+/// The host went on without this guest.
 const OVER: u32 = 7;
 /// The guest gave up a try to come back, and makes another one.
 const AGAIN: u32 = 8;
@@ -153,10 +155,25 @@ struct State {
 /// The connection to one other player.
 #[derive(Clone, Default)]
 struct Line {
-    /// The player does not wait for a cut link to come back.
+    /// The player does not wait for this other one any more. That stands,
+    /// whatever its link does.
     alone: bool,
+    /// When the link last came back.
+    back: Option<Instant>,
     /// The least one measured since the player last asked.
     round_trip: Option<Duration>,
+}
+
+impl State {
+    /// Whether the player at the other end of `line` is there but keeps this
+    /// one waiting, who `asked` for the next request then, as long as a silent
+    /// link lives. Either way nothing came for that time.
+    fn silent(&self, line: usize, asked: Instant) -> bool {
+        let Line { alone, back, .. } = self.lines[line];
+        let since = back.map_or(asked, |back| back.max(asked));
+        let ledger = self.ledger.as_ref().expect("the room is open");
+        !alone && ledger.lacks(line) && since.elapsed() >= tls::SILENCE
+    }
 }
 
 struct Shared {
@@ -215,7 +232,9 @@ impl Shared {
 
     fn away(&self, line: usize) {
         let mut state = self.lock();
-        state.lines[line].alone = false;
+        if state.lines[line].alone {
+            return;
+        }
         ledger(&mut state).peers[line].away = true;
         drop(state);
         self.changed(line);
@@ -228,6 +247,7 @@ impl Shared {
         if state.leaving || state.lines[line].alone {
             return false;
         }
+        state.lines[line].back = Some(Instant::now());
         ledger(&mut state).peers[line].away = false;
         drop(state);
         self.changed(line);
@@ -486,13 +506,21 @@ impl Link {
         let _ = self.decide.send((code, welcome));
     }
 
-    /// Do not wait for the links that are cut to come back.
-    pub fn go_on(&self) {
+    /// The ports of the [silent](State::silent) players.
+    pub fn silent_ports(&self, asked: Instant) -> [bool; 4] {
+        let state = self.shared.lock();
+        let ledger = state.ledger.as_ref().expect("the room is open");
+        ledger.ports_of(|line| state.silent(line, asked))
+    }
+
+    /// Do not wait for the links that are cut to come back, nor for the
+    /// [silent](State::silent) players of a host who `asked` for a request.
+    pub fn go_on(&self, asked: Option<Instant>) {
         let mut state = self.shared.lock();
-        let State { ledger, lines, .. } = &mut *state;
-        let peers = &ledger.as_ref().expect("the room is open").peers;
-        for (line, peer) in lines.iter_mut().zip(peers) {
-            line.alone = peer.away;
+        for line in 0..state.lines.len() {
+            let away = ledger(&mut state).peers[line].away;
+            let silent = asked.is_some_and(|asked| state.silent(line, asked));
+            state.lines[line].alone |= away || silent;
         }
         drop(state);
         self.wake();
@@ -1260,7 +1288,9 @@ async fn read(stream: &mut RecvStream) -> Option<Vec<u8>> {
 
 fn reason(error: &ConnectionError) -> Reason {
     match error {
-        ConnectionError::ApplicationClosed(close) if close.error_code == LEFT.into() => {
+        ConnectionError::ApplicationClosed(close)
+            if [LEFT, OVER].map(Into::into).contains(&close.error_code) =>
+        {
             Reason::Left
         }
         // The guest did not hear that it was back, and tries again.
@@ -1294,7 +1324,7 @@ fn key(connection: &Connection) -> Option<Key> {
 
 /// The host's side of a room, until every guest is gone or this player leaves.
 /// A guest whose link was cut can come back until this player goes on without
-/// it.
+/// it, which it can also do without a silent one.
 async fn entertain(endpoint: &Endpoint, guests: Vec<Connection>, shared: &Arc<Shared>) {
     let mut keys = Vec::new();
     let mut doors = Vec::new();
@@ -1375,12 +1405,13 @@ async fn sit(
             // Only a guest that is back hears so.
             if shared.back(line) {
                 tokio::select! {
-                    () = write(&mut stream.0, &[]) => {}
+                    () = write(&mut stream.0, &[]) => {
+                        connection = guest;
+                        continue;
+                    }
                     // The guest can hold the answer up.
-                    () = shared.left(line) => return,
+                    () = shared.given_up(line) => {}
                 }
-                connection = guest;
-                continue;
             }
             guest.close(OVER.into(), b"");
         }
@@ -1478,7 +1509,8 @@ async fn go_back(
 }
 
 /// Exchange entries with the player at the other end of `line` until it is
-/// gone, and give why, or until this one leaves.
+/// gone, and give why, or until this one leaves. If this one goes on without
+/// it, that closes the link.
 async fn play(connection: &Connection, shared: &Shared, line: usize) -> Option<Reason> {
     let mut sent = tokio::time::Instant::now();
     #[cfg(test)]
@@ -1515,6 +1547,10 @@ async fn play(connection: &Connection, shared: &Shared, line: usize) -> Option<R
                 let mut state = shared.lock();
                 if state.leaving {
                     return None;
+                }
+                if state.lines[line].alone {
+                    connection.close(OVER.into(), b"");
+                    return Some(Reason::Lost);
                 }
                 ledger(&mut state).fresh(line)
             }
@@ -1633,9 +1669,15 @@ mod tests {
         }
     }
 
-    /// A guest that takes no answer cannot keep the host's player there.
+    /// A guest that takes no answer cannot keep the host's player there, nor
+    /// in a room that waits for it.
     #[test]
-    fn a_host_leaves_while_its_guest_holds_the_answer_up() {
+    fn a_host_leaves_or_goes_on_while_its_guest_holds_the_answer_up() {
+        hold_the_answer_up(false);
+        hold_the_answer_up(true);
+    }
+
+    fn hold_the_answer_up(goes_on: bool) {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 ledger: Some(crate::tests::offer().ledger(2)),
@@ -1679,6 +1721,17 @@ mod tests {
                 let mut stream = again.open_bi().await.unwrap();
                 write(&mut stream.0, &shown).await;
                 away(false).await;
+                if goes_on {
+                    shared.lock().lines[0].alone = true;
+                    shared.wake();
+                    let closed = again.closed().await;
+                    let ConnectionError::ApplicationClosed(closed) = closed else {
+                        panic!("{closed}");
+                    };
+                    assert_eq!(closed.error_code, OVER.into());
+                    let gone = shared.lock().ledger.as_ref().unwrap().gone();
+                    assert_eq!(gone, Some(Reason::Lost));
+                }
                 shared.lock().leaving = true;
                 shared.wake();
                 // Its connection stays.

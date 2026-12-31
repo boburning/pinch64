@@ -78,4 +78,6 @@ zip.workspace = true
 
 # Stand in for the desktop's own services in tests.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+accesskit = "0.25.2"
+accesskit_unix = "0.24.2"
 zbus = { version = "5.19.2", default-features = false, features = ["async-io", "p2p"] }

@@ -2362,6 +2362,58 @@ fn a_player_who_waits_is_told_and_can_still_end_the_game() {
     end(&mut guest);
 }
 
+/// The guest's computer stops running the game, but its link lives on. The host
+/// chooses between waiting and going on.
+#[test]
+fn a_host_can_go_on_without_a_guest_that_does_not_answer() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let silent = |view: &Observation| view.room.as_ref().unwrap().silent_ports[1];
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    let stall = Arc::clone(&guest.exchange);
+    let held = stall.output.lock().unwrap();
+    until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+    assert!(!host.request(Action::GoOnAlone), "it is too early");
+    let view = until(&mut host, silent);
+    assert_eq!(view.phase, Phase::Playing);
+    let room = view.room.unwrap();
+    assert!(room.can_go_on() && room.waiting && room.behind && !room.away);
+    assert_eq!(room.silent_ports, [false, true, false, false]);
+    assert_eq!(room.departed, None);
+    // It answers after all.
+    drop(held);
+    until(&mut host, |view| !silent(view));
+    assert!(!host.request(Action::GoOnAlone), "the guest is there");
+    let ran = requests(&host).max(requests(&guest));
+    for player in [&mut host, &mut guest] {
+        until_ran(player, ran + 20);
+        assert_eq!(player.observe(false).room.unwrap().departed, None);
+    }
+    let held = stall.output.lock().unwrap();
+    until(&mut host, silent);
+    let stood = requests(&host);
+    assert!(host.request(Action::GoOnAlone));
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some() && !silent(view)
+    });
+    assert_eq!(view.room.unwrap().departed, Some(Reason::Lost));
+    until_ran(&host, stood + 20);
+    drop(held);
+    let view = until(&mut guest, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert_eq!(view.room.unwrap().departed, Some(Reason::Left));
+    let ran = requests(&guest);
+    until_ran(&guest, ran + 20);
+    end(&mut host);
+    end(&mut guest);
+    assert_plain_run_matches(&game, &trace(&host));
+}
+
 #[test]
 fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     let table = Table::new();
