@@ -1410,6 +1410,9 @@ an existing suite needs no parallel entry here.
   The Arm64 runner compiles just the CPU emitter and its tests for that
   comparison because the research RSP needs x86. Keep both long sweeps
   and their reach counts. A cloud CPU does not qualify an Android device.
+- Require CPU code compiled during a run to match the interpreter on Linux
+  x86-64, Arm64 (`verify compiled-cpu`) and Windows (`verify windows-cpu`),
+  where no other check runs it under the Windows calling convention.
 
 See the [player and workspace verifier](../crates/pinch64-ci/src/verify/workspace.rs)
 for service tests without Slint, feature comparisons and reruns on the

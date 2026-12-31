@@ -7,7 +7,7 @@ use slint::platform::{Key, WindowEvent};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-fn testing_backend() {
+pub(super) fn testing_backend() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,

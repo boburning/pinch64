@@ -13,7 +13,7 @@ export enum SetupAction {
     ask-repair, confirm-repair,
 }
 export enum SetupChoice {
-    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, mouse, numbered
+    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, mouse, voice, numbered
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
@@ -94,6 +94,7 @@ export struct SetupView {
     focus: SetupAction,
     port: int,
     status: SetupStatus,
+    voice-conflict: string,
     receipt: CardReceipt,
     blocked: bool,
     memory: SetupChoice,
@@ -249,6 +250,7 @@ export component SetupPanel inherits FocusScope {
             : value == SetupChoice.controller ? @tr("Controller Pak")
             : value == SetupChoice.rumble ? @tr("Rumble Pak")
             : value == SetupChoice.game-card ? @tr("This game’s card")
+            : value == SetupChoice.voice ? @tr("Voice Recognition Unit")
             : value == SetupChoice.mouse ? @tr("N64 Mouse")
             : value == SetupChoice.transfer ? @tr("Transfer Pak")
             : @tr("Card {}", card);
@@ -279,11 +281,14 @@ export component SetupPanel inherits FocusScope {
 
     pure function feedback(status: SetupStatus) -> string {
         return status == SetupStatus.saving ? @tr("Saving settings…")
-            : status == SetupStatus.changed && root.defaults-unreadable ? @tr("Changed for this window only.")
+            : status == SetupStatus.changed && root.defaults-unreadable && root.setup.ports[root.seat].pak != SetupChoice.voice ? @tr("Changed for this window only.")
             // Only after a Pak choice: other changes on that port can be saved.
             : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
                 && root.setup.ports[root.seat].pak == SetupChoice.mouse
                 ? @tr("N64 Mouse selected for this window only.")
+            : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
+                && root.setup.ports[root.seat].pak == SetupChoice.voice
+                ? root.setup.voice-conflict != "" ? root.setup.voice-conflict : @tr("Voice unit for this window. [ or Back + Down picks a word. Hold the game’s talk button and press ] or Back + Right to say it.")
             : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
                 && root.setup.ports[root.seat].pak == SetupChoice.transfer
                 ? @tr("Changed for this window. A Transfer Pak isn’t saved as a default.")
@@ -415,6 +420,7 @@ export component SetupPanel inherits FocusScope {
         : root.connection ? [SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
         : root.setup.game
         ? [SetupChoice.inherit, SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble]
+        : root.seat > 0 ? [SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble, SetupChoice.voice, SetupChoice.transfer, SetupChoice.mouse]
         : [SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble, SetupChoice.transfer, SetupChoice.mouse];
 
     focus-on-click: false;
@@ -519,8 +525,8 @@ export component SetupPanel inherits FocusScope {
                     Setting {
                         enabled: !root.busy;
                         text: root.option(value);
-                        note: value == SetupChoice.mouse ? @tr("No controller or Pak") : "";
-                        accessible-description: value == SetupChoice.mouse
+                        note: value == SetupChoice.voice ? @tr("One per window") : value == SetupChoice.mouse ? @tr("No controller or Pak") : "";
+                        accessible-description: value == SetupChoice.voice ? @tr("Replaces the controller and Pak. Pick with [ or Back + Down. Say with ] or Back + Right.") : value == SetupChoice.mouse
                             ? @tr("Replaces the controller and Pak. One port per window. Esc releases the pointer.") : "";
                         chosen: root.configured == value && !root.inserted;
                         viewport: root.viewport;

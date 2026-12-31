@@ -4,7 +4,7 @@
 use super::*;
 use pinch64_host::{
     Scanout,
-    movie::{Cartridge, Movie, Render, Timing},
+    movie::{Cartridge, Movie, Render, SayEvent, Timing, VoiceUnit},
     script::{Pak, Recorder, Start as Boot},
     sha256_hex,
 };
@@ -39,6 +39,7 @@ pub enum MovieStatus {
     Empty,
     TransferPak,
     Mouse,
+    UnreadSpeech,
     Cheats,
     Wider,
     Boot,
@@ -50,7 +51,10 @@ pub enum MovieStatus {
 impl MovieStatus {
     /// Automatic close and game switches must leave a failed write visible.
     pub fn failed(self) -> bool {
-        matches!(self, Self::Full | Self::Storage | Self::Failed)
+        matches!(
+            self,
+            Self::Full | Self::Storage | Self::Failed | Self::UnreadSpeech
+        )
     }
 }
 
@@ -73,6 +77,8 @@ pub(super) struct Recording {
     render: Render,
     timing: Timing,
     trace: Vec<String>,
+    voice: Option<VoiceUnit>,
+    unread: bool,
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -109,7 +115,14 @@ fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {
 mod playback;
 pub(super) use playback::watch;
 
+#[derive(Default)]
 pub(super) struct PlaybackOutput {
+    #[cfg(test)]
+    pub(super) step_gate: Option<(mpsc::Sender<()>, Receiver<()>)>,
+    pub(super) matched: u32,
+    pub(super) total: u32,
+    pub(super) keyboard_fast: bool,
+    pub(super) pad_fast: bool,
     pub(super) observed: bool,
     pub(super) fields: u64,
     pub(super) ticks: u64,
@@ -224,6 +237,11 @@ impl Recording {
             render,
             timing: Timing::of(&session.requested_engine().timing_profile()),
             trace: Vec::new(),
+            unread: false,
+            voice: session.machine().voice_unit_port().map(|port| VoiceUnit {
+                port: port as u8 + 1,
+                said: Vec::new(),
+            }),
         })
     }
 
@@ -233,8 +251,24 @@ impl Recording {
         ports: [Option<ControllerState>; 4],
         image: Option<&Scanout>,
         audio: &[pinch64_core::AudioBatch],
+        said: Option<pinch64_host::Utterance>,
     ) -> bool {
         let index = self.trace.len() as u64;
+        // Only commit speech with its trace row. A failed readback or halt
+        // still leaves the previous requests available to publish.
+        if let Some(unit) = &mut self.voice {
+            if let Some(utterance) = said {
+                unit.said.push(SayEvent {
+                    request: index as u32,
+                    utterance,
+                });
+            }
+            let outcomes = session.machine().voice_outcomes().unwrap_or_default();
+            self.unread = outcomes.delivered as usize != unit.said.len();
+            if outcomes.discarded != 0 {
+                return true;
+            }
+        }
         self.script.record(index, ports);
         self.trace.push(trace(index, session, image, audio));
         self.trace.len() == REQUESTS
@@ -248,6 +282,9 @@ impl Recording {
         self,
         write: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
     ) -> Result<MovieStatus, MovieStatus> {
+        if self.unread {
+            return Err(MovieStatus::UnreadSpeech);
+        }
         if self.trace.is_empty() {
             return Ok(MovieStatus::Empty);
         }
@@ -260,7 +297,7 @@ impl Recording {
             &script,
             Default::default(),
             &Default::default(),
-            None,
+            self.voice.as_ref(),
             &[],
             Default::default(),
             None,
@@ -296,6 +333,24 @@ impl Active {
 mod tests {
     use super::*;
     use pinch64_host::{Accessory, GameBoyCartridge};
+
+    #[test]
+    fn unread_speech_never_publishes_an_unverifiable_movie() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut game =
+            CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
+        assert!(game.attach_voice_unit(3));
+        let mut movie = Recording::capture(&game, temp.path(), Render::Off).unwrap();
+        movie.record(
+            &game,
+            [None; 4],
+            None,
+            &[],
+            Some(pinch64_host::Utterance::Unmatched),
+        );
+        assert_eq!(movie.finish(), Err(MovieStatus::UnreadSpeech));
+        assert!(!temp.path().join("1/input.movie").exists());
+    }
 
     #[test]
     fn unsupported_starts_leave_the_session_and_profile_alone() {
@@ -358,7 +413,7 @@ mod tests {
                 "c".repeat(64)
             ));
         }
-        assert!(movie.record(&game, [None; 4], None, &[]));
+        assert!(movie.record(&game, [None; 4], None, &[], None));
         assert_eq!(movie.finish(), Ok(MovieStatus::Limit(1)));
         let text = fs::read_to_string(root.path().join("1/input.movie")).unwrap();
         assert!(text.len() < MAX_BYTES);
@@ -372,13 +427,13 @@ mod tests {
         let make = || Recording::capture(&game, root.path(), Render::Off).unwrap();
         assert_eq!(make().finish(), Ok(MovieStatus::Empty));
         let mut movie = make();
-        movie.record(&game, [None; 4], None, &[]);
+        movie.record(&game, [None; 4], None, &[], None);
         assert_eq!(
             movie.publish(|_, _| Err(io::ErrorKind::StorageFull.into())),
             Err(MovieStatus::Full)
         );
         let mut movie = make();
-        movie.record(&game, [None; 4], None, &[]);
+        movie.record(&game, [None; 4], None, &[], None);
         let path = movie.directory.join("input.movie");
         fs::write(&path, b"other").unwrap();
         assert_eq!(movie.finish(), Err(MovieStatus::Storage));

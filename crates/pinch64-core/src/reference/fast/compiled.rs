@@ -147,6 +147,9 @@ pub(crate) struct Compiled {
     /// among them that deferred RDP output closed to reads.
     pages: Box<[u64]>,
     closed: Box<[u64]>,
+    /// The words of `pages` that are not empty, as a bit each. The others are
+    /// empty in `closed` too.
+    used: u64,
     /// A bit for each page where a function's words were not found.
     absent: Box<[u64]>,
     /// Whether a line holds code that was found valid since its page changed,
@@ -179,6 +182,7 @@ impl Compiled {
             generation: 1,
             changed: vec![1; ram_bytes / PAGE].into(),
             pages: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
+            used: 0,
             closed: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
             absent: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
             lines: vec![false; ram_bytes / LINE].into(),
@@ -208,8 +212,10 @@ impl Compiled {
     }
 
     /// Before a burst. `moved`: a bit for each page of RDRAM that anything but
-    /// a burst wrote since the last call. `guarded`: the same bits for the
-    /// pages that must not be read now, and for those that must not be written.
+    /// a burst has written since this last cleared the bit, which it does only
+    /// near pages where a function was looked for. `guarded`: the same bits for
+    /// the pages that must not be read now, and for those that must not be
+    /// written.
     pub fn begin(
         &mut self,
         code: &mut Code,
@@ -221,7 +227,10 @@ impl Compiled {
         if stale || self.worker.ready() {
             stale |= self.take(code, self.mode == CpuCompilation::Check);
         }
-        for index in 0..self.pages.len() {
+        let mut used = self.used;
+        while used != 0 {
+            let index = used.trailing_zeros() as usize;
+            used &= used - 1;
             let pages = self.pages[index];
             let closed = guarded[index].0 & pages;
             stale |= std::mem::replace(&mut self.closed[index], closed) != closed;
@@ -275,6 +284,8 @@ impl Compiled {
         self.mapped.clear();
         self.entries.fill(0);
         self.pages.fill(0);
+        self.used = 0;
+        self.closed.fill(0);
         self.absent.fill(0);
         self.lines.fill(false);
         self.asked.clear();
@@ -444,6 +455,7 @@ impl Compiled {
         let pages = bytes.start / PAGE..bytes.end.div_ceil(PAGE);
         for page in pages.clone() {
             self.pages[page / 64] |= 1 << (page % 64);
+            self.used |= 1 << (page / 64);
         }
         // Deferred RDP output may change what is there.
         if !mapped && pages.clone().any(|page| map[0x80000 + page] & NO_READ != 0) {

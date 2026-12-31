@@ -15,6 +15,10 @@ repeats and waits for drawing and readback before recording each digest.
 The verifier compares guest PCM before mixing and every new picture,
 including during fast-forward. The worker holds at most 18,000 requests
 and writes at most 9 MiB of movie text. Starting media are separate.
+A voice unit replaces its controller. The worker records accepted words
+before their field requests. Desktop playback needs the same voice port
+and uses the movie’s speech in isolation. The headless verifier reads the
+port and speech from the movie.
 For each Transfer Pak use `--transfer-pak N=GAME.gb` with the original
 Game Boy image, or `--transfer-pak N=none` for an empty Pak (N = 1–4).
 If the start names `gbsave`, add `--game-boy-save N=portN.sav` using
@@ -61,6 +65,13 @@ and bounded movie files and has no progress or state writers. The worker
 compares each request with the [same verifier](../pinch64-host/src/movie/verify.rs)
 as the CLI before presenting it. A separate picture handoff leaves the
 paused game’s last readback available when control returns.
+
+During playback, `Observation::movie_position` counts matched requests and
+total trace rows, independently of fields or pictures. `Action::Advance`
+holds, then steps one request per press. Fast-forward honors the ordinary
+limit but never suppresses rendering or trace checks. Both controls mute
+device audio after checking guest PCM. Pause clears the hold and speed.
+Movie shortcuts and queued steps expire with playback.
 
 ## Who owns a request
 

@@ -34,6 +34,7 @@ fn accessory(pak: PakChoice) -> Choice {
         PakChoice::GameCard => Choice::GameCard,
         PakChoice::Transfer => Choice::Transfer,
         PakChoice::Mouse => Choice::Mouse,
+        PakChoice::Voice => Choice::Voice,
     }
 }
 
@@ -481,6 +482,13 @@ impl super::Desktop {
             return Status::Changed;
         }
         let port = panel.port as usize;
+        if !panel.game && panel.page == Page::Accessory && value == Choice::Voice {
+            return if self.player.set_voice(port) {
+                Status::Changed
+            } else {
+                Status::Unavailable
+            };
+        }
         if !panel.game && panel.page == Page::Accessory && value == Choice::Mouse {
             return if self.player.set_mouse(port) {
                 Status::Changed
@@ -619,6 +627,7 @@ impl super::Desktop {
                     panel.focus = Action::Accessory;
                 }
                 let result = self.apply_choice(value);
+                self.setup.view.voice_conflict = self.voice_conflict(ui);
                 self.setup.view.status = result;
                 self.setup.view.page = Page::Overview;
             }

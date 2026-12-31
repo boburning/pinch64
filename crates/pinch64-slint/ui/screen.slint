@@ -163,10 +163,12 @@ export struct RecentPicture {
     left-off: bool,
 }
 
-export enum MovieState { off, watching, complete, differs, stopped, wrong-game, wrong-hardware, wrong-engine, wrong-version, too-large, damaged, media, unsupported, renderer, unreadable, recording, saved, limit, empty, transfer, mouse, cheats, wider, boot, storage, full, failed }
+export enum MovieState { off, watching, complete, differs, stopped, wrong-game, wrong-hardware, wrong-engine, wrong-version, too-large, damaged, media, unsupported, renderer, unreadable, recording, saved, limit, empty, transfer, mouse, unread-speech, cheats, wider, boot, storage, full, failed }
 export struct Screen {
     movie: MovieState,
     movie-number: int,
+    movie-matched: int,
+    movie-total: int,
     picking-movie: bool,
     movie-choice: int,
     more-movies: bool,

@@ -150,6 +150,7 @@ fn pak_name(pak: PakChoice) -> &'static str {
         PakChoice::GameCard => "GameCard",
         PakChoice::Transfer => "TransferPak",
         PakChoice::Mouse => "Mouse",
+        PakChoice::Voice => "Voice",
     }
 }
 

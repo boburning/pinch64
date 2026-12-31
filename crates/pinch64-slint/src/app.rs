@@ -59,6 +59,7 @@ mod setup;
 mod shot;
 mod switch;
 mod updates;
+mod voice;
 mod volume;
 mod window;
 #[cfg(test)]
@@ -1063,6 +1064,14 @@ impl Desktop {
                     return EventResult::PreventDefault;
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
+                    if event.state == ElementState::Pressed
+                        && self.context() == Context::Game
+                        && self.modifiers.is_empty()
+                        && function_code(&event.logical_key).is_none()
+                        && self.voice_key(key, event.repeat, *is_synthetic)
+                    {
+                        return EventResult::PreventDefault;
+                    }
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press_mapped(
                             (key, &event.logical_key),
@@ -1207,6 +1216,7 @@ impl Desktop {
                 Intent::Pause => Action::Pause,
                 Intent::Back | Intent::Resume => Action::Resume,
                 Intent::StopMovie => Action::StopMovie,
+                Intent::Advance => Action::Advance,
                 _ => return,
             };
             if self.player.request(action) {
@@ -1894,7 +1904,9 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        let voice_changed = next.voice != self.view.voice;
         let before = std::mem::replace(&mut self.view, next).phase;
+        self.voice_notice(ui, voice_changed, before != Phase::Playing);
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
         // Last, since it can explain more. Game setup also shows the resolution.
@@ -2177,6 +2189,7 @@ impl Desktop {
                 MovieStatus::Limit(_) => MovieState::Limit,
                 MovieStatus::Empty => MovieState::Empty,
                 MovieStatus::Mouse => MovieState::Mouse,
+                MovieStatus::UnreadSpeech => MovieState::UnreadSpeech,
                 MovieStatus::TransferPak => MovieState::Transfer,
                 MovieStatus::Cheats => MovieState::Cheats,
                 MovieStatus::Wider => MovieState::Wider,
@@ -2185,6 +2198,8 @@ impl Desktop {
                 MovieStatus::Storage => MovieState::Storage,
                 MovieStatus::Failed => MovieState::Failed,
             },
+            movie_matched: view.movie_position.map_or(0, |(n, _)| n as i32),
+            movie_total: view.movie_position.map_or(0, |(_, n)| n as i32),
             movie_number: match view.movie {
                 MovieStatus::Differs(n) | MovieStatus::Saved(n) | MovieStatus::Limit(n) => n as i32,
                 _ => 0,
@@ -2303,6 +2318,13 @@ impl Desktop {
             ui.set_recovery(recovery);
         }
         let speed = self.player.speed();
+        let fast_pad = speed.shortcuts[pinch64_player::speed::Shortcut::FastForward as usize];
+        if ui.get_fast_pad() != i32::from(fast_pad) {
+            ui.set_fast_pad(i32::from(fast_pad));
+        }
+        if self.view.movie == MovieStatus::Watching && self.view.phase == Phase::Paused {
+            ui.set_fast_key(crate::input::speed_label(speed.fast_key).into());
+        }
         let pad = speed.shortcuts[pinch64_player::speed::Shortcut::FrameAdvance as usize];
         if ui.get_advance_pad() != i32::from(pad) {
             ui.set_advance_pad(i32::from(pad));

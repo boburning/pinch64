@@ -1531,19 +1531,25 @@ impl Burst<'_> {
         // Index Load Tag sets TagLo, which only the exact step does.
         let operation = word.rt();
         require(crate::integer_ir::supported_cache_op(operation) && !matches!(operation, 4 | 5))?;
-        self.rounds.changed = true;
         let address = self.address(word, 4)?;
         let physical = if sign(address as u32) == address && address as u32 >> 30 == 2 {
             address as u32 & 0x1fff_ffff
         } else {
             self.place(address, NO_READ)?
         };
+        self.cache_line(operation, address, physical)
+    }
+
+    /// The operation on the line of an address that lies at `physical`.
+    #[inline(always)]
+    fn cache_line(&mut self, operation: usize, address: u64, physical: u32) -> Done {
+        self.rounds.changed = true;
         let data = &self.data[(address >> 4) as usize % DATA_LINES];
         let changed = *data & CHANGED != 0;
         let (code_line, data_line) = ((physical >> 5) + 1, (physical >> 4) + 1);
         let held = *data & LINE == data_line;
         // Every operation below that ends the record shows the line.
-        let ends = match word.rt() {
+        let ends = match operation {
             0x01 | 0x09 => true,
             0x0d => !held,
             0x11 | 0x15 | 0x19 => held,
@@ -1559,7 +1565,6 @@ impl Burst<'_> {
         // just before. Here Index Writeback Invalidate and Hit Writeback, which
         // mostly run over ranges, count as one of a row. Hit Writeback
         // Invalidate, mostly for the ends of a range, counts as alone.
-        let operation = word.rt();
         let clocks = match operation {
             // Index Invalidate and Index Store Tag.
             0x00 => {
@@ -1616,6 +1621,7 @@ impl Burst<'_> {
                 }
             }
         };
+        debug_assert!(clocks <= WRITE_BACK_IN_A_ROW);
         self.stall(clocks);
         Ok(())
     }

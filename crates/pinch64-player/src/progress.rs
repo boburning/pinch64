@@ -1356,7 +1356,9 @@ impl Progress {
             }
         })?;
         for (port, choice) in paks.iter().enumerate() {
-            if *choice == PakChoice::Mouse && !session.attach_mouse(port) {
+            if (*choice == PakChoice::Mouse && !session.attach_mouse(port))
+                || (*choice == PakChoice::Voice && !session.attach_voice_unit(port))
+            {
                 return Err(Problem::Boot);
             }
         }
@@ -1518,8 +1520,11 @@ impl Progress {
         card: usize,
     ) -> PakResult {
         // A Transfer Pak is inserted and removed only between sessions.
-        if matches!(choice, PakChoice::Mouse | PakChoice::Transfer)
-            || session.machine().mouse_port() == Some(port)
+        if matches!(
+            choice,
+            PakChoice::Mouse | PakChoice::Transfer | PakChoice::Voice
+        ) || session.machine().mouse_port() == Some(port)
+            || session.machine().voice_unit_port() == Some(port)
             || transfer_pak(session, port).is_some()
         {
             return PakResult::Unavailable;
@@ -1548,7 +1553,9 @@ impl Progress {
                 PakChange::Remove
             }
             PakChoice::Rumble => PakChange::InsertRumble,
-            PakChoice::Transfer | PakChoice::Mouse => unreachable!("refused above"),
+            PakChoice::Transfer | PakChoice::Mouse | PakChoice::Voice => {
+                unreachable!("refused above")
+            }
             PakChoice::GameCard => {
                 let Some(identity) = &self.game_card else {
                     return PakResult::Unavailable;

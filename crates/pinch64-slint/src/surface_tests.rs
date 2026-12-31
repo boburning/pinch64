@@ -165,7 +165,7 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
     use pinch64_player::{MenuCommand::*, Pending, Phase};
     use slint::platform::{Key, WindowEvent};
 
-    i_slint_backend_testing::init_no_event_loop();
+    visibility_tests::testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(420., 400.));
     ui.set_text_size(32.);
@@ -205,6 +205,8 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
         playing: true,
         full: true,
         movie: MovieState::Watching,
+        movie_matched: 17999,
+        movie_total: 18000,
         ..Default::default()
     });
     ui.set_progress(ProgressView::default());
@@ -215,6 +217,40 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
         .next()
         .unwrap();
     assert!(notice.size().height > 0. && notice.size().width <= 420.);
+    let count = ElementHandle::find_by_accessible_label(&ui, "Requests checked: 17999 of 18000")
+        .next()
+        .unwrap();
+    assert!(count.size().height > 0. && count.size().width <= 420.);
+    navigate(&ui, Phase::Playing, Pending::None, vec![FrameAdvance]);
+    assert_eq!(log.get(), Intent::Advance);
+    ui.set_screen(Screen {
+        fast_forward: true,
+        speed: "2.5".into(),
+        ..ui.get_screen()
+    });
+    settle();
+    let check_header = |label: &str| {
+        let mode = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap();
+        let count =
+            ElementHandle::find_by_accessible_label(&ui, "Requests checked: 17999 of 18000")
+                .next()
+                .unwrap();
+        assert!(
+            mode.absolute_position().y + mode.size().height <= count.absolute_position().y + 1.
+        );
+    };
+    check_header("Fast forward 2.5×");
+    capture(&ui, "movie-fast");
+    ui.set_screen(Screen {
+        fast_forward: false,
+        holding: true,
+        held_blank: true,
+        ..ui.get_screen()
+    });
+    settle();
+    check_header("Frame advance. No field this step.");
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
     });
@@ -222,14 +258,37 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
         text: Key::Escape.into(),
     });
     assert_eq!(log.get(), Intent::Pause);
+    ui.set_advance_pad(0);
+    ui.set_fast_pad(16);
+    ui.set_advance_key("F12".into());
+    ui.set_fast_key("F8".into());
     ui.set_screen(Screen {
         movie: MovieState::Watching,
+        movie_matched: 17999,
+        movie_total: 18000,
         ..paused.clone()
     });
     settle();
     inside(&ui, "Resume movie");
     inside(&ui, "Stop movie");
-    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    check_header("Movie paused");
+    capture(&ui, "movie-paused");
+    let help = ElementHandle::find_by_accessible_label(&ui,
+        "Frame advance  F12 / Back + Bottom face button\nFast forward  F8 / Back + Right trigger\nSome requests draw nothing.")
+        .next().unwrap();
+    assert!(help.size().height > 0.);
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next]);
+    settle();
+    for _ in 0..3 {
+        if help.absolute_position().y + help.size().height <= 390. {
+            break;
+        }
+        navigate(&ui, Phase::Paused, Pending::None, vec![ScrollDown]);
+        settle();
+    }
+    capture(&ui, "movie-help");
+    assert!(help.absolute_position().y + help.size().height <= 390.);
+    navigate(&ui, Phase::Paused, Pending::None, vec![Activate]);
     assert_eq!(log.get(), Intent::StopMovie);
     ui.set_screen(Screen {
         movie: MovieState::Differs,
@@ -1374,6 +1433,22 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     assert_eq!(ui.get_setup().page, Page::Overview);
     assert_eq!(ui.get_setup().ports.row_data(2).unwrap().pak, Choice::Mouse);
     within_scroll(ui, "SetupPanel", "Pak 3 · N64 Mouse");
+    action(Act::Accessory, 2, Choice::Auto);
+    for _ in 0..4 {
+        tap(Key::Backtab);
+    }
+    let voice = "Voice Recognition Unit";
+    inside(ui, voice);
+    within_scroll(ui, "SetupPanel", voice);
+    assert!(
+        button(ui, voice)
+            .accessible_description()
+            .unwrap()
+            .contains("Back + Right")
+    );
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().ports.row_data(2).unwrap().pak, Choice::Voice);
+    within_scroll(ui, "SetupPanel", "Pak 3 · Voice Recognition Unit");
     action(Act::Accessory, 2, Choice::Auto);
     for _ in 0..3 {
         tap(Key::Backtab);
@@ -4449,7 +4524,7 @@ fn mounted_card_controls() {
     let reminder = || {
         ElementHandle::find_by_accessible_label(
             &ui,
-            "To load the state, use the same mouse and Paks on the same ports as when you saved it.",
+            "To load the state, use the same voice unit, mouse and Paks on the same ports as when you saved it.",
         )
         .count()
     };
