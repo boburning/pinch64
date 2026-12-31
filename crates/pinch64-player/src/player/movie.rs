@@ -284,6 +284,33 @@ mod tests {
     }
 
     #[test]
+    fn the_last_request_fits_with_all_four_ports_changing_every_time() {
+        let root = tempfile::tempdir().unwrap();
+        let game = CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
+        let mut movie = Recording::capture(&game, root.path(), Render::Off).unwrap();
+        // Populate a full prefix without hashing RDRAM 18,000 times.
+        for index in 0..REQUESTS - 1 {
+            let pad = ControllerState {
+                buttons: 0xffff,
+                x: -128,
+                y: -128 + (index % 2) as i8,
+            };
+            movie.script.record(index as u64, [Some(pad); 4]);
+            movie.trace.push(format!(
+                "{index} {} 640x480:{} 800:{}",
+                "a".repeat(64),
+                "b".repeat(64),
+                "c".repeat(64)
+            ));
+        }
+        assert!(movie.record(&game, [None; 4], None, &[]));
+        assert_eq!(movie.finish(), Ok(MovieStatus::Limit(1)));
+        let text = fs::read_to_string(root.path().join("1/input.movie")).unwrap();
+        assert!(text.len() < MAX_BYTES);
+        assert_eq!(Movie::parse(&text).unwrap().requests() as usize, REQUESTS);
+    }
+
+    #[test]
     fn a_full_disk_is_distinct_from_a_completed_or_empty_movie() {
         let root = tempfile::tempdir().unwrap();
         let game = CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();

@@ -153,6 +153,8 @@ fn solo_movie_ends_before_changing_the_timeline_or_accessory() {
     use pinch64_host::movie::{Movie, Render};
     for action in [
         Action::LoadState,
+        Action::Resume, // hold rewind during timed play
+        Action::SetCheats(Cheats::parse("80003004 0001", 4 << 20).unwrap()),
         Action::ChangePak(0, PakChoice::Rumble, 0),
         Action::Return {
             discard_programming: false,
@@ -186,11 +188,28 @@ fn solo_movie_ends_before_changing_the_timeline_or_accessory() {
                 MovieStatus::Recording
             );
         }
-        let result = command(&mut player, action);
+        let rewind = matches!(action, Action::Resume);
+        let result = if rewind {
+            player.set_speed(SpeedSettings {
+                rewind: true,
+                ..Default::default()
+            });
+            command(&mut player, action);
+            player.set_rewind(true);
+            wait_for(&mut player, &|v| v.rewind.is_some())
+        } else if matches!(action, Action::SetCheats(_)) {
+            // Cheat changes arrive directly on the worker channel.
+            player.requests.as_ref().unwrap().send(action).unwrap();
+            wait_for(&mut player, &|v| v.movie != MovieStatus::Recording)
+        } else {
+            command(&mut player, action)
+        };
         assert_eq!(result.movie, MovieStatus::Saved(1));
         let text = fs::read_to_string(scratch.0.join("movies/1/input.movie")).unwrap();
         let movie = Movie::parse(&text).unwrap();
-        assert_eq!(movie.requests(), 1);
+        if !rewind {
+            assert_eq!(movie.requests(), 1);
+        }
         assert_eq!(
             movie.into_parts().3[0],
             pinch64_host::trace_line(0, &digest, None, &[])
