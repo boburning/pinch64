@@ -28,6 +28,9 @@ pub(super) struct Compiler {
     /// Until dropped.
     ends: Option<(Sender<Job>, Receiver<Made>)>,
     thread: Option<JoinHandle<()>>,
+    /// The thread holds the other end for as long as it runs.
+    #[cfg(test)]
+    pub running: std::sync::Weak<()>,
     /// Jobs whose outcome has not come back.
     owed: usize,
 }
@@ -37,9 +40,15 @@ impl Compiler {
     pub fn start() -> Option<Self> {
         let (jobs, asked) = channel::<Job>();
         let (send, made) = channel();
+        #[cfg(test)]
+        let runs = std::sync::Arc::new(());
+        #[cfg(test)]
+        let running = std::sync::Arc::downgrade(&runs);
         let thread = std::thread::Builder::new()
             .name("rsp-compiler".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _runs = runs;
                 for job in asked {
                     let begin = Instant::now();
                     let result = Plan::compile(job.pc, &job.words, job.promote);
@@ -60,6 +69,8 @@ impl Compiler {
             ends: Some((jobs, made)),
             thread: Some(thread),
             owed: 0,
+            #[cfg(test)]
+            running,
         })
     }
 

@@ -520,7 +520,7 @@ fn short_slices_resume_inside_a_hot_loop() {
                 let mut actual = saved.clone();
                 assert_eq!(actual.run_untimed(words, false, &mut blocks), words);
                 assert_eq!(digest(&actual), digest(&expected), "{cut}, {words}");
-                end_cold_starts(&mut blocks);
+                compile_all(&mut blocks);
             }
         }
     }
@@ -906,6 +906,38 @@ fn a_block_keeps_its_plan_while_the_larger_one_compiles() {
     blocks.take_made(true);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (3, 1, 1));
+}
+
+/// The thread may be compiled code that a frontend unloads after the machine,
+/// so it ends first, whatever is still queued. One that panics leaves its
+/// blocks to the interpreter, and later ones compile at once.
+#[test]
+fn the_compiling_thread_ends_with_its_owner_and_can_fail() {
+    let job = |words: &[u32]| Job {
+        position: 0,
+        pc: 0,
+        words: words.into(),
+        promote: false,
+    };
+    let mut compiler = super::Compiler::start().unwrap();
+    let running = compiler.running.clone();
+    for _ in 0..200 {
+        assert!(compiler.ask(job(&[ADDIU_4; 40])));
+    }
+    drop(compiler);
+    assert_eq!(running.strong_count(), 0);
+
+    let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
+    let mut blocks = enabled();
+    assert_eq!(start.clone().run_untimed(3, true, &mut blocks), 3);
+    // Words that no block covers.
+    assert!(blocks.compilation.ask(job(&[BREAK])));
+    blocks.take_made(true);
+    assert!(!blocks.compilation.owed());
+    end_cold_starts(&mut blocks);
+    let mut rsp = start.clone();
+    assert_eq!(rsp.run_untimed(3, true, &mut blocks), 3);
+    assert_eq!((rsp.registers[4], blocks.stats().runs), (3, 1));
 }
 
 #[test]
