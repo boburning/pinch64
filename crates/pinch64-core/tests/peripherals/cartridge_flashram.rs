@@ -232,7 +232,7 @@ fn flash_programmed_io_supplies_the_next_pi_dma_source() {
     program.resize(program.len() + 77, 0);
     program.push(0x8d52_0004); // lw s2, PI_CART_ADDR after DMA
     let before_rejected_write = program.len() as u64;
-    program.push(0xad00_0000); // array writes are unsupported outside the command port
+    program.push(0xad20_0004); // stores past the command register are unsupported
 
     let mut contents = Box::new([0xff; SAVE_BYTES]);
     contents[..8].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef]);
@@ -261,7 +261,7 @@ fn flash_programmed_io_supplies_the_next_pi_dma_source() {
             }),
             RunReport {
                 exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(0xffff_ffff_a800_0000),
+                    address: VirtualAddress(0xffff_ffff_a801_0004),
                     access: Access::Store,
                 },
                 retired: 0,
@@ -899,4 +899,77 @@ fn flash_array_probe_beyond_the_chip_drives_zero_after_the_pi_write() {
         assert_eq!(machine.state_digest(), before);
         machine.restore(&snapshot);
     }
+}
+
+#[test]
+fn flash_array_and_id_modes_ignore_stores_below_the_command_register() {
+    // Pinned ares flash.cpp piWriteHalf: outside Status and page modes a
+    // half below the command register has no effect. libdragon's SRAM probe
+    // relies on that: it stores a pattern, waits, and expects old data.
+    let mut program = setup();
+    load_t3(&mut program, 0x1234_5678);
+    program.extend([
+        0xad0b_0000, // sw t3, FlashRAM
+        0x8d42_0010, // PI_STATUS while the store owns the bus
+        0x8d10_0000, // an early read consumes the PI latch
+        0xad0b_0000, // the same store, this time wait for completion
+    ]);
+    program.resize(program.len() + 78, 0);
+    program.extend([
+        0x8d43_0010, // PI_STATUS
+        0x8d11_0000, // array data
+    ]);
+    command(&mut program, 0xe100_0000); // Silicon ID mode
+    load_t3(&mut program, 0x1234_5678);
+    program.push(0xa50b_0002); // sh t3, FlashRAM + 2
+    program.resize(program.len() + 78, 0);
+    program.extend([
+        0x8d12_0000, // still the ID
+        0x350c_fffe, // the second bus halfword would reach the command register
+        0xa58b_0000, // sh t3, $a800fffe
+    ]);
+    // Fetch from RDRAM so instruction fetch never competes for the PI.
+    let mut machine = load(&[0x3c08_a000, 0x0100_0008, 0], Box::new([0x5a; SAVE_BYTES]));
+    for (i, byte) in program
+        .iter()
+        .copied()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(i as u32), byte)
+            .unwrap();
+    }
+    run(&mut machine, 3 + program.len() as u64 - 1);
+    let cpu = machine.observe_cpu();
+    for (register, value) in [
+        (2, 2),
+        (16, 0x1234_5678),
+        (3, 0),
+        (17, 0x5a5a_5a5a),
+        (18, 0x1111_8001),
+    ] {
+        assert_eq!(cpu.register(register), Some(value), "register {register}");
+    }
+    assert!(
+        machine
+            .cartridge_flashram()
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0x5a)
+    );
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_fffe),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
 }

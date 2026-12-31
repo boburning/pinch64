@@ -2676,3 +2676,30 @@ fn a_prepared_branch_block_takes_its_targets_from_where_it_runs() {
         assert_eq!(after.registers[1..6], [1, r2, 1, 0, r5], "r2 {r2}");
     }
 }
+
+#[test]
+fn local_windows_stop_before_device_words_at_entry_and_after_a_block() {
+    for stop in [
+        BREAK,
+        0x4003_5000, // mfc0 r3, DPC_CURRENT
+        0x4082_1000, // mtc0 r2, SP_RD_LEN
+        0x4082_2000, // mtc0 r2, SP_STATUS
+    ] {
+        let start = loaded(&[i_type(9, 0, 1, 5), i_type(9, 1, 2, 2), stop], 0);
+        let mut blocks = enabled();
+        for _ in 0..2 {
+            let mut rsp = start.clone();
+            assert_eq!(rsp.run_untimed(0, true, &mut blocks), 0);
+            assert_eq!(digest(&rsp), digest(&start));
+            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 2);
+            assert_eq!(rsp.pc, 8);
+            assert_eq!(rsp.registers[1..=2], [5, 7]);
+            assert!(!rsp.dma_active() && !rsp.halted);
+            let before = digest(&rsp);
+            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 0);
+            assert_eq!(digest(&rsp), before);
+            compile_all(&mut blocks);
+        }
+        assert_eq!(blocks.stats().block_words, 2);
+    }
+}
