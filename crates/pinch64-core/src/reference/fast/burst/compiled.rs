@@ -295,13 +295,15 @@ impl Burst<'_> {
     /// `FORMAT` and `FUNCTION` as for [`Host::float`].
     #[inline(always)]
     fn float_compiled<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: Word) -> Done {
-        // Nothing changes but that the compiler knows these bits.
-        let word = match FORMAT {
+        // The same word, with bits that the compiler knows.
+        let named = match FORMAT {
             ANY_FLOAT => word,
             0..16 => Word(word.0 & !(31 << 21) | FORMAT << 21),
             _ if FUNCTION == 0x30 => Word(word.0 & !(31 << 21) | FORMAT << 21 | 0x30),
             _ => Word(word.0 & !(31 << 21 | 63) | FORMAT << 21 | FUNCTION),
         };
+        debug_assert_eq!(named.0, word.0);
+        let word = named;
         require(self.cop1)?;
         match word.rs() {
             0..8 => return self.move_float(word, self.b(word)),

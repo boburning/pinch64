@@ -195,7 +195,7 @@ fn a_refused_word_leaves_the_state_before_it() {
 
 #[test]
 fn a_float_reaches_the_call_of_its_format_and_function() {
-    let mut own = 0;
+    let (mut own, mut others) = (0, 0);
     for format in (0..8).chain(16..32) {
         for low in 0..64 {
             let word = 0x11 << 26 | format << 21 | 2 << 11 | low;
@@ -213,6 +213,7 @@ fn a_float_reaches_the_call_of_its_format_and_function() {
             };
             assert_eq!(passed, word);
             if named == ANY_FLOAT {
+                others += 1;
                 continue;
             }
             own += 1;
@@ -227,6 +228,8 @@ fn a_float_reaches_the_call_of_its_format_and_function() {
     // Four moves with any low bits, and in two formats 11 operations and
     // every comparison, and two conversions of integers.
     assert_eq!(own, 4 * 64 + 2 * (11 + 16) + 2);
+    // Compiled code asks for every word of nine formats.
+    assert_eq!(own + others, 9 * 64);
 }
 
 #[test]

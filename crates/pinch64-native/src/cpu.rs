@@ -78,9 +78,10 @@ pub trait Host<'a>: Sized {
 
     /// A COP1 word other than a branch or an access. Its waits were taken from
     /// `left` at the most that [`most_float_clocks`] says, but not counted in
-    /// `stalls`. `FORMAT` and `FUNCTION`: its bits 25 to 21, and from 16 on
-    /// its low 6, both already looked up in [`FLOATS`]. For a comparison that
-    /// is 0x30. `FORMAT` is [`ANY_FLOAT`] for a word that is not among them.
+    /// `stalls`. Each frequent operation has a call of its own: `FORMAT` is
+    /// then bits 25 to 21 of the word, and `FUNCTION` its low 6 bits, but 0x30
+    /// for every comparison and 0 for a move, whose low bits are not checked.
+    /// Any other word comes with [`ANY_FLOAT`] and 0.
     fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool;
 
     /// DIV, DIVU, DDIV or DDIVU. Its waits are already taken and counted.
@@ -140,7 +141,7 @@ type Helper = unsafe extern "C" fn(*mut c_void, u64, u64) -> u32;
 
 /// What compiled code calls: accesses by the primary opcode from 0x20, then
 /// the other calls of a [`Host`], and then [`FLOATS`].
-type Helpers = [Helper; 36 + FLOATS.len()];
+type Helpers = [Helper; helper::FLOATS + FLOATS.len()];
 
 /// The format of a COP1 word that has no call of its own.
 pub const ANY_FLOAT: u32 = 32;
@@ -171,6 +172,7 @@ mod helper {
     pub const FLOAT: usize = 33;
     pub const DIVIDE: usize = 34;
     pub const STATUS: usize = 35;
+    pub const FLOATS: usize = 36;
 
     pub fn access(opcode: u32) -> usize {
         opcode as usize - 0x20
@@ -184,7 +186,7 @@ mod helper {
         };
         let name = (word >> 21 & 31, function);
         let place = super::FLOATS.iter().position(|&float| float == name);
-        place.map_or(FLOAT, |place| STATUS + 1 + place)
+        place.map_or(FLOAT, |place| FLOATS + place)
     }
 }
 
@@ -208,7 +210,7 @@ struct Calls<H>(std::marker::PhantomData<H>);
 
 impl<'a, H: Host<'a>> Calls<H> {
     const ALL: Helpers = {
-        let mut all = [Self::refuse as Helper; 36 + FLOATS.len()];
+        let mut all = [Self::refuse as Helper; helper::FLOATS + FLOATS.len()];
         all[0x00] = Self::access::<0x20>;
         all[0x01] = Self::access::<0x21>;
         all[0x02] = Self::access::<0x22>;
@@ -240,7 +242,7 @@ impl<'a, H: Host<'a>> Calls<H> {
         let floats = floats!(calls);
         let mut place = 0;
         while place < floats.len() {
-            all[helper::STATUS + 1 + place] = floats[place];
+            all[helper::FLOATS + place] = floats[place];
             place += 1;
         }
         all
