@@ -93,7 +93,9 @@ fn floats(rng: &mut Rng) {
         };
         for fr in [0, FR] {
             first.status = CU1 | fr;
-            for enables in [0, 0xf80] {
+            // Inexact alone gates Fast arithmetic. Exercise the other
+            // enables without it as well as turning them all on together.
+            for enables in [0, 0x80, 0x100, 0x200, 0x400, 0x800, 0xf80] {
                 for rounding in 0..4 {
                     first.fcsr = enables | rounding | 1 << 23;
                     for (a, b) in [
@@ -114,7 +116,7 @@ fn floats(rng: &mut Rng) {
                         // Even when the helper refuses, the prefix must run.
                         let done = after.pc == (at + 8) as i32 as u64;
                         assert_eq!(ran, 1 + u64::from(done), "{word:08x}");
-                        if a == bits(4.) && b == bits(2.) && enables | rounding == 0 {
+                        if a == bits(4.) && b == bits(2.) && (enables & 0x80) | rounding == 0 {
                             assert!(done, "{word:08x}");
                         }
                     }
