@@ -831,6 +831,13 @@ impl Machine {
         Ok(machine)
     }
 
+    /// Whether PI still has a DMA buffer or a programmed store to write to SRAM.
+    /// Earlier buffers may already be visible in [Self::cartridge_sram_bytes].
+    /// This observes bus work separately from [Self::cartridge_save_busy].
+    pub fn cartridge_sram_write_pending(&self) -> bool {
+        self.pi.as_ref().is_some_and(Pi::sram_write_pending)
+    }
+
     /// Observe the committed 32-KiB SRAM without advancing the guest.
     pub fn cartridge_sram(&self) -> Option<&[u8; SRAM_BYTES]> {
         self.cartridge_sram_bytes()?.try_into().ok()

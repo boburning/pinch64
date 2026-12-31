@@ -47,6 +47,7 @@ enum End {
     Ready,
     Writing,
     StoppedWhileWriting,
+    IncompleteSram,
     IncompleteCard,
 }
 
@@ -243,7 +244,12 @@ impl Game {
                 End::StoppedWhileWriting
             });
         }
-        Ok(if card_pending {
+        // The PI can be partway through a write even though SRAM has no
+        // programming delay. Keep the committed prefix. Let the user cancel
+        // to finish in play or explicitly discard the remaining transfer.
+        Ok(if self.session.machine().cartridge_sram_write_pending() {
+            End::IncompleteSram
+        } else if card_pending {
             End::IncompleteCard
         } else {
             End::Ready
@@ -314,6 +320,9 @@ mod guest;
 
 #[cfg(test)]
 mod card_tests;
+
+#[cfg(test)]
+mod sram_tests;
 
 #[cfg(test)]
 mod tests {
