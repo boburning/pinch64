@@ -1,6 +1,6 @@
 # Generated paraLLEl-RDP shader bank
 
-Both headers contain generated SPIR-V. Rebuild them from the recorded inputs.
+These headers contain generated SPIR-V. Rebuild them from the recorded inputs.
 The default bank is `slangmosh.hpp`.
 
 It was produced by Granite's `slangmosh` at
@@ -36,10 +36,10 @@ Regenerate it whenever the paraLLEl-RDP pin changes.
 
 ## Android storage32
 
-Only an Android build of `pinch64-rdp` with the `android-storage32` feature
-uses `storage32.hpp`. It targets the [early Android proof](https://github.com/boburning/pinch64/issues/12)
-at native scale. The default bank still needs narrow storage. The two banks
-are separate builds. There is no runtime retry or driver substitution.
+An Android build of `pinch64-rdp` with the `android-storage32` feature
+normally uses `storage32.hpp`. It targets the [early Android proof](https://github.com/boburning/pinch64/issues/12)
+at native scale. The default bank still needs narrow storage. Each build
+embeds one bank. There is no runtime retry or driver substitution.
 
 [storage32.patch](storage32.patch) adapts Joey's paraLLEl-RDP changes for
 [packed bytes](https://github.com/JoeysRetroHandhelds/joey64-core/commit/cc1ff25b09bde98d474713aba9b9db50ef4f5400),
@@ -83,14 +83,49 @@ cmp storage32.hpp "$Pinch64ShaderInputs/storage32.hpp"
 Two generations with the same pinned tool and a fresh patch application
 gave SHA-256 `924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac`.
 The build checks the selected bank hash. On a generator or shader update
-recheck both banks, the native sizes, data layouts, capabilities and
+recheck the banks, native sizes, data layouts, capabilities and
 [device effects](../../../docs/GRAPHICS_STRATEGY.md#android-storage32-checks).
+
+### Android developer comparison
+
+For the [#12](https://github.com/boburning/pinch64/issues/12)
+[D35](../../../docs/DECISIONS.md#d35-delivery-boundaries) experiment,
+prefix the Android storage32 build command with
+`PINCH64_ANDROID_SHADER_TRIAL=1`. Unset it to build the control again.
+Check the renderer profile for the selected digest in each run. The
+switch has no effect on the default narrow-storage path.
+
+[storage32-trial.patch](storage32-trial.patch) changes two shader sources
+after applying `storage32.patch`. The same generator, licenses and native
+layout apply. The endpoints of each segment use `2^20 / n` for `n` from
+64 to 128, rounded to the nearest integer except at 70 where the pinned
+table rounds down. Interpolating the positive values and shifting down
+keeps the table's floor for a negative slope. The point samples in
+[`triangle.rs`](../tests/triangle.rs) put one-unit changes on opposite
+sides of texel boundaries.
+
+For a texture upload, one invocation now updates both halfwords of a
+32-bit TMEM word. It still applies the uploads in order, records the
+initial word and each intermediate instance, and writes the final word
+once. The other invocations never write that word.
+
+Continue in the same generator checkout after comparing `storage32.hpp`.
+Two runs with CMake 3.28.3 and GCC 13.3.0 reproduced
+`03bf8ced80816c33764b9d7091434fb4ef848691861993755198cc031ddd6e90`.
+
+```sh
+git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/storage32-trial.patch"
+(cd parallel-rdp && ../build/Granite/slangmosh/slangmosh --strip -O \
+  --namespace RDP parallel-rdp/shaders/slangmosh.json --output ../storage32-trial.hpp)
+sha256sum storage32-trial.hpp
+cmp storage32-trial.hpp "$Pinch64ShaderInputs/storage32-trial.hpp"
+```
 
 ## Validate the banks
 
 With Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on `PATH`, run
 the [checks](../../pinch64-conformance/src/shader.rs) from the Pinch64
-root. The second check also needs `spirv-dis`. It compares the resolver
+root. Each storage32 check also needs `spirv-dis`. It compares the resolver
 and each reflection record
 against the default bank, checks the capability set and rejects arithmetic
 types of other widths.
@@ -98,6 +133,7 @@ types of other widths.
 ```sh
 cargo xtask conformance shader-bank
 cargo xtask conformance shader-bank --storage32 crates/pinch64-rdp/generated/storage32.hpp
+cargo xtask conformance shader-bank --storage32 crates/pinch64-rdp/generated/storage32-trial.hpp
 ```
 
 Pass a generated header as an argument to check a candidate before replacing

@@ -295,6 +295,79 @@ fn copy_mode_texture_rectangle_copies_texels_verbatim() {
     );
 }
 
+/// Replace one 64-bit TMEM word at a time. Each COPY must see both the
+/// new texels and those left by earlier loads, including the initial row
+/// from a previous pass. Do not read TMEM between these draws.
+#[test]
+fn copies_in_one_pass_see_each_intermediate_tmem_update() {
+    const WIDTH: u32 = 8;
+    const ROWS: u32 = 4;
+    let mut rdp = renderer();
+    write_texture(&mut rdp, WIDTH, ROWS);
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, 2, 0, 0),
+            load_tile(0, 0, 0, px(WIDTH - 1), 0),
+            sync_load(),
+        ],
+    );
+    // Force the initial upload to finish before submitting the four draws.
+    let initial = rdp.tmem().unwrap();
+    let (before, _) = rdp.render_pass_stats().unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            set_scissor(0, 0, px(FB_WIDTH - 1), px(ROWS)),
+            set_other_modes_cycle(CYCLE_COPY),
+        ],
+    );
+    for y in 0..ROWS {
+        if y > 0 {
+            let word = (y - 1) % 2;
+            let source = TEX + 2 * (y * WIDTH + word * 4);
+            submit(
+                &mut rdp,
+                &[
+                    sync_pipe(),
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 4, source),
+                    set_tile(FORMAT_RGBA, SIZE_16, 1, word, 7),
+                    load_tile(7, 0, 0, px(3), 0),
+                    sync_load(),
+                ],
+            );
+        }
+        let rect = texture_rectangle(0, (0, px(y), px(WIDTH - 1), px(y)), (0, 0, 4 << 10, 0));
+        rdp.command(&rect).unwrap();
+    }
+    rdp.command(&sync_full()).unwrap();
+    let final_tmem = rdp.tmem().unwrap();
+    let (after, _) = rdp.render_pass_stats().unwrap();
+    assert_eq!(after - before, 1, "the draws must share a render pass");
+
+    // Source row of each word after zero, one, two and three replacements.
+    let rows = [[0, 0], [1, 0], [1, 2], [3, 2]];
+    let rdram = rdp.rdram().unwrap();
+    for y in 0..ROWS {
+        for x in 0..WIDTH {
+            let expected = texel(x, rows[y as usize][(x / 4) as usize]);
+            let address = FB + (y * FB_WIDTH + x) * 2;
+            assert_eq!(
+                rdram.read_u16(address as usize).unwrap(),
+                expected,
+                "({x}, {y})"
+            );
+            if y == ROWS - 1 {
+                let offset = (2 * x) as usize;
+                assert_eq!(final_tmem[offset..offset + 2], expected.to_be_bytes());
+            }
+        }
+    }
+    assert_eq!(final_tmem[16..], initial[16..]);
+}
+
 #[test]
 fn standalone_uploads_between_draws_replace_only_the_source_texels() {
     const WIDTH: u32 = 8;

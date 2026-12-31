@@ -41,11 +41,26 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let storage32 = target_os == "android" && cfg!(feature = "android-storage32");
     println!("cargo:rustc-check-cfg=cfg(pinch64_storage32)");
-    let bank = if storage32 {
+    let (bank, expected_bank) = if storage32 {
         println!("cargo:rustc-cfg=pinch64_storage32");
-        "generated/storage32.hpp"
+        // Developer comparison for #12. A build embeds just one bank.
+        println!("cargo:rerun-if-env-changed=PINCH64_ANDROID_SHADER_TRIAL");
+        match env::var("PINCH64_ANDROID_SHADER_TRIAL") {
+            Err(env::VarError::NotPresent) => (
+                "generated/storage32.hpp",
+                "924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac",
+            ),
+            Ok(value) if value == "1" => (
+                "generated/storage32-trial.hpp",
+                "03bf8ced80816c33764b9d7091434fb4ef848691861993755198cc031ddd6e90",
+            ),
+            _ => panic!("unset PINCH64_ANDROID_SHADER_TRIAL or set it to 1"),
+        }
     } else {
-        "generated/slangmosh.hpp"
+        (
+            "generated/slangmosh.hpp",
+            "d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01",
+        )
     };
     println!("cargo:rerun-if-changed={bank}");
     println!("cargo:rerun-if-changed=native/shim.cpp");
@@ -216,7 +231,7 @@ fn main() {
                 .map(|path| manifest.join(path)),
             ),
         &staging.join("source_digest.rs"),
-        storage32,
+        expected_bank,
     );
 
     let mut c = cc::Build::new();
@@ -278,7 +293,7 @@ fn fingerprint(
     roots: &[(&str, &Path)],
     paths: impl Iterator<Item = PathBuf>,
     digest: &Path,
-    storage32: bool,
+    expected_bank: &str,
 ) {
     fn hex(bytes: &[u8]) -> String {
         use std::fmt::Write;
@@ -327,12 +342,7 @@ fn fingerprint(
             // The limits in src/policy.rs were checked against this bank.
             let bank = hex(&Sha256::digest(&text));
             assert_eq!(
-                bank,
-                if storage32 {
-                    "924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac"
-                } else {
-                    "d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01"
-                },
+                bank, expected_bank,
                 "review RDP device requirements against the new shader bank"
             );
             println!("cargo:rustc-env=PINCH64_RDP_SHADER_BANK={bank}");
