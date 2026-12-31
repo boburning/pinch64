@@ -2758,6 +2758,70 @@ fn compiled_words_match_the_exact_step_at_edge_operands() {
     assert!(compiled >= retired - 1000, "{compiled} of {retired}");
 }
 
+/// Compiled code does each floating-point word itself, and none with a bit
+/// set that must be clear.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_floats_are_done_or_left_by_their_encoding() {
+    let word = |format: u32, ft: u32, low: u32| 0x11 << 26 | format << 21 | ft << 16 | low;
+    let (fs, fd) = (2 << 11, 4 << 6);
+    let mut cases = Vec::new();
+    for format in [0, 1, 4, 5] {
+        cases.push((word(format, 6, fs), &[1, 0x20, 0x400][..]));
+    }
+    for format in [16, 17] {
+        cases.extend((0..4).map(|function| (word(format, 6, fs | fd | function), &[][..])));
+        for function in [
+            4,
+            5,
+            6,
+            7,
+            0x0d,
+            0x24,
+            if format == 16 { 0x21 } else { 0x20 },
+        ] {
+            cases.push((word(format, 0, fs | fd | function), &[1 << 16][..]));
+        }
+        for function in 0x30..0x40 {
+            cases.push((word(format, 6, fs | function), &[1 << 6][..]));
+        }
+    }
+    for function in [0x20, 0x21] {
+        cases.push((word(20, 0, fs | fd | function), &[1 << 16][..]));
+    }
+    let mut bench = Bench::new();
+    let mut run = |word: u32| {
+        let words = [word, 2 << 26 | (CODE + 4) >> 2 & 0x03ff_ffff, 0];
+        let mut fast = blank(CODE);
+        write(&mut fast.ram, CODE, &words);
+        let format = word >> 21 & 31;
+        let value = |x: f64| match format {
+            16 => u64::from((x as f32).to_bits()),
+            17 => x.to_bits(),
+            _ => x as u64,
+        };
+        (fast.fpr[2], fast.fpr[6], fast.gpr[6]) = (value(4.0), value(2.0), 9);
+        bench.compile(&[(CODE, &words)]);
+        let before = bench.load(&fast.ram);
+        let mut exact = fast.clone();
+        let (end, count, _) = bench.burst(&mut fast, 1000);
+        exact.run_exact(count as u64);
+        assert!(fast == exact, "{word:08x}");
+        (end, count as u64, bench.load(&fast.ram) - before)
+    };
+    for (word, clear) in cases {
+        let (end, count, compiled) = run(word);
+        assert!(
+            end == End::Idle && compiled == count,
+            "{word:08x} {compiled} {count}"
+        );
+        for bit in clear {
+            let (end, count, _) = run(word | bit);
+            assert!(end == End::Step && count == 0, "{word:08x} {bit:x} {count}");
+        }
+    }
+}
+
 /// Addresses that cross 0x8000_0000 are not the extension of their low halves.
 #[cfg(feature = "compiled-cpu")]
 #[test]
