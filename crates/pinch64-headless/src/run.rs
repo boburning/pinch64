@@ -597,22 +597,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--say request numbers must be less than the request count".into());
     }
-    // A start line names a Transfer Pak by its cartridge, so a movie can
-    // neither record nor replay an empty one.
-    if let Some(port) = options.paks.empty_transfer_pak()
-        && let Some(option) = [
-            options.movie.map(|_| "--movie"),
-            options.movie_out.map(|_| "--movie-out"),
-        ]
-        .into_iter()
-        .flatten()
-        .next()
-    {
-        options.format.startup_failure(StartupStage::Input);
-        return Err(format!(
-            "{option} cannot name the empty Transfer Pak in port {port}"
-        ));
-    }
     if options.paks.last_change().is_some_and(|n| n >= requests) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--pak-change request numbers must be less than the request count".into());
@@ -740,9 +724,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     let mut cheat_stores = 0;
     let mut cheat_skips = 0;
-    let (mut accessories, game_boy_saves) = options
+    let by_poll = options.poll_input.is_some();
+    let script = match (movie, options.input.or(options.poll_input)) {
+        (Some((script, sha256)), _) => {
+            let label = format!("--movie {}", options.movie.expect("read").display());
+            Some((label, script, sha256))
+        }
+        (None, Some(path)) => Some(
+            load_script(path, by_poll)
+                .map(|(script, sha256)| (path.display().to_string(), script, sha256))
+                .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
+        ),
+        (None, None) => None,
+    };
+    let (mut accessories, transfers) = options
         .paks
-        .read()
+        .read(script.as_ref().and_then(|(_, script, _)| script.start()))
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     // A movie's Bio Sensors replace the option, which clap refuses with
     // `--movie`.
@@ -978,7 +975,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .has_snap_station()
         .then(|| snap_station::Kiosk::new(cfg!(feature = "rdp") && options.render));
     let mut kiosk_error = None;
-    let mut initial_paks = paks::identities(&session, &game_boy_saves);
+    let mut initial_paks = paks::identities(&session, &transfers);
     let initial_game_boy_rams = paks::game_boy_rams(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
@@ -989,19 +986,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         clock: session.cartridge_clock().map(Box::new),
         pak,
         ports: [second, third, fourth],
-    };
-    let by_poll = options.poll_input.is_some();
-    let script = match (movie, options.input.or(options.poll_input)) {
-        (Some((script, sha256)), _) => {
-            let label = format!("--movie {}", options.movie.expect("read").display());
-            Some((label, script, sha256))
-        }
-        (None, Some(path)) => Some(
-            load_script(path, by_poll)
-                .map(|(script, sha256)| (path.display().to_string(), script, sha256))
-                .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
-        ),
-        (None, None) => None,
     };
     let script_timing = options
         .input_timing
@@ -1023,10 +1007,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .paks
             .has_snap_station()
             .then_some(("a Snap Station", "--snap-station")),
-        options
-            .paks
-            .empty_transfer_pak()
-            .map(|_| ("an empty Transfer Pak", "--transfer-pak PORT=none")),
         // A movie names its drive, checked before boot.
         options
             .disk_drive_ipl

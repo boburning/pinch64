@@ -1165,9 +1165,16 @@ slot, so `--pak-change` cannot name its port.
 `--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
 ROM file named `none` as `./none`). JSON `paks` reports it as
 `{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
-no save. A start can name a Pak only by its cartridge, so an empty Pak
-refuses `--movie`, `--movie-out` and scripts that declare a start;
-`--verify-trace` checks it through the machine state.
+no save. A start names it as `transfer none`.
+
+A desktop restart can retain more than a cold mount. After `gbsave SHA256`,
+`gbclock N` gives the guest ticks into the second (0–93,749,999) and
+selects the latched registers from the 48-byte footer. Alternatively
+`volatile` identifies a copy of unbacked RAM. Supply the numbered
+`portN.sav` copy with `--game-boy-save` in either case. These two markers
+and `transfer none` require the first line `pinch64-movie 2 transfer-restart`
+so older players report a version mismatch. Existing starts keep the
+original header and cold-mount semantics.
 
 ### Voice unit, mouse, Bio Sensor and Snap Station
 

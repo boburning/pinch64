@@ -113,6 +113,9 @@ use pinch64_core::{CartridgeImage, FlashModel, SaveDevice, Television, TimingPro
 
 /// The first line of a version 2 movie.
 pub const HEADER: &str = "pinch64-movie 2";
+/// Only new Transfer Pak starts need this marker. Older desktop players
+/// then report a version mismatch before trying to parse the script.
+pub const TRANSFER_HEADER: &str = "pinch64-movie 2 transfer-restart";
 /// Version 1 had no `cartridge` line.
 const VERSION_1: &str = "pinch64-movie 1";
 /// The line between the controller script and the trace rows.
@@ -537,7 +540,8 @@ pub struct DriveParts<'a> {
 
 impl Movie {
     /// Assemble a movie from a recorded script and its trace rows. The
-    /// result is checked by [`Movie::parse`], so it always reads back.
+    /// parts use the same checks as [`Movie::parse`]. The start selects
+    /// the header when writing the movie.
     /// Each argument is a part of the file, in file order.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -555,17 +559,25 @@ impl Movie {
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut text = head(&core, render, cartridge, timing);
+        let mut text = head(HEADER, &core, render, cartridge, timing);
         text.push_str(script_text);
         if !text.ends_with('\n') {
             text.push('\n');
         }
         push_tail(&mut text, drive, devices, voice, paks, cheats, halt, trace);
-        Self::parse(&text)
+        Self::from_text(&text)
     }
 
     /// Parse a movie, or say which line is wrong.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let movie = Self::from_text(text)?;
+        if text.lines().next() != Some(movie.header()) {
+            return Err(format!("this start requires `{}`", movie.header()));
+        }
+        Ok(movie)
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
         let mut lines = text.lines().peekable();
         let first = lines.next();
         if first == Some(VERSION_1) {
@@ -573,7 +585,7 @@ impl Movie {
                 "this is a version 1 movie, which does not record the cartridge's save board, television or clock; record the run again to make a `{HEADER}` file"
             ));
         }
-        if first != Some(HEADER) {
+        if !matches!(first, Some(HEADER | TRANSFER_HEADER)) {
             return Err(format!("the first line is not `{HEADER}`"));
         }
         let core = lines
@@ -798,9 +810,31 @@ impl Movie {
         })
     }
 
+    fn header(&self) -> &'static str {
+        if self.script.start().is_some_and(|start| {
+            use crate::script::Pak;
+            (0..4).any(|p| {
+                matches!(
+                    start.accessory(p),
+                    Some(Pak::EmptyTransfer | Pak::TransferRestart { .. })
+                )
+            })
+        }) {
+            TRANSFER_HEADER
+        } else {
+            HEADER
+        }
+    }
+
     /// The movie as text, which [`Movie::parse`] reads back unchanged.
     pub fn to_text(&self) -> String {
-        let mut text = head(&self.core, self.render, self.cartridge, &self.timing);
+        let mut text = head(
+            self.header(),
+            &self.core,
+            self.render,
+            self.cartridge,
+            &self.timing,
+        );
         text.push_str(&self.script_text);
         push_tail(
             &mut text,
@@ -893,8 +927,8 @@ impl Movie {
 }
 
 /// The lines before the controller script.
-fn head(core: &str, render: Render, cartridge: Cartridge, timing: &Timing) -> String {
-    let mut text = format!("{HEADER}\ncore {core}\nrender {render}\n{cartridge}\n");
+fn head(header: &str, core: &str, render: Render, cartridge: Cartridge, timing: &Timing) -> String {
+    let mut text = format!("{header}\ncore {core}\nrender {render}\n{cartridge}\n");
     if !timing.is_implied() {
         text.push_str(&format!("timing {timing}\n"));
     }
@@ -1173,6 +1207,45 @@ mod tests {
         (0..count)
             .map(|index| format!("{index} {DIGEST} 320x240:{DIGEST} -"))
             .collect()
+    }
+
+    #[test]
+    fn only_extended_transfer_starts_require_the_marker() {
+        for (pak, header) in [
+            (format!("transfer {DIGEST} gbsave {DIGEST}"), HEADER),
+            ("transfer none".into(), TRANSFER_HEADER),
+            (
+                format!("transfer {DIGEST} gbsave {DIGEST} gbclock 1"),
+                TRANSFER_HEADER,
+            ),
+        ] {
+            let movie = Movie::new(
+                &[0; 32],
+                Render::Off,
+                CART,
+                &Timing::default(),
+                &script(2)
+                    .replace("start boot expansion-pak", "start boot")
+                    .replace(&format!("save {DIGEST}"), &pak),
+                DriveParts::default(),
+                &Devices::default(),
+                None,
+                &[],
+                CheatParts::default(),
+                None,
+                &rows(2),
+            )
+            .unwrap();
+            let text = movie.to_text();
+            assert_eq!(text.lines().next(), Some(header));
+            assert_eq!(Movie::parse(&text).unwrap().to_text(), text);
+            let wrong = if header == HEADER {
+                TRANSFER_HEADER
+            } else {
+                HEADER
+            };
+            assert!(Movie::parse(&text.replacen(header, wrong, 1)).is_err());
+        }
     }
 
     #[test]

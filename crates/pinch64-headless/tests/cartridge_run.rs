@@ -7714,7 +7714,7 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
 }
 
 #[test]
-fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
+fn an_empty_transfer_pak_reports_no_cartridge_and_replays() {
     let scratch = Scratch::new("empty-transfer-pak");
     let rom = scratch.file("tpak.z64", &transfer_pak_image());
     let rom_path = rom.to_str().unwrap();
@@ -7795,8 +7795,7 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
     );
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
-    // A start names a Pak only by its cartridge, so movies and declared
-    // starts refuse an empty one, and it takes no save.
+    // Empty is distinct from absent and takes no save.
     let movie = scratch.0.join("plain.movie");
     let (output, json) = run_json(
         &rom,
@@ -7814,19 +7813,31 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
     let save = scratch.file("save.sav", &[0; 0x2000]);
     let save_path = format!("1={}", save.to_str().unwrap());
     let empty_movie = scratch.0.join("empty.movie");
+    for option in ["--movie-out", "--movie"] {
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--transfer-pak",
+                "1=none",
+                option,
+                empty_movie.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+    }
+    assert!(
+        std::fs::read_to_string(&empty_movie)
+            .unwrap()
+            .contains("transfer none")
+    );
     for (extra, reason) in [
         (
-            ["--movie-out", empty_movie.to_str().unwrap()].as_slice(),
-            "--movie-out cannot name the empty Transfer Pak in port 1",
+            ["--movie", movie.to_str().unwrap()].as_slice(),
+            "transfer none",
         ),
-        (
-            &["--movie", movie.to_str().unwrap()],
-            "--movie cannot name the empty Transfer Pak in port 1",
-        ),
-        (
-            &["--input", plain.to_str().unwrap()],
-            "omit --transfer-pak PORT=none",
-        ),
+        (&["--input", plain.to_str().unwrap()], "transfer none"),
         (
             &["--game-boy-save", &save_path],
             "--game-boy-save 1 needs a Game Boy cartridge",
@@ -7864,7 +7875,6 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(reason), "{extra:?}: {stderr}");
     }
-    assert!(!empty_movie.exists());
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status

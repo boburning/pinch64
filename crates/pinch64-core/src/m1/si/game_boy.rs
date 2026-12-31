@@ -431,6 +431,37 @@ impl GameBoyCartridge {
         &self.rom_sha256
     }
 
+    /// Share only the immutable image when booting an isolated replay.
+    pub fn rom(&self) -> Arc<[u8]> {
+        self.rom.clone()
+    }
+
+    /// A reset preserves even unbacked RAM, unlike a cold mount.
+    pub fn volatile_ram(&self) -> Option<&[u8]> {
+        (!self.battery && !self.ram.is_empty()).then_some(&self.ram)
+    }
+
+    /// Supply the retained RAM to a fresh cartridge for a recorded reset.
+    pub fn with_volatile_ram(mut self, ram: &[u8]) -> Option<Self> {
+        if self.volatile_ram()?.len() != ram.len()
+            || (self.mapper == GameBoyMapper::Mbc2 && ram.iter().any(|b| *b > 15))
+        {
+            return None;
+        }
+        self.ram.copy_from_slice(ram);
+        Some(self)
+    }
+
+    /// A reset clears the latch command but keeps its last reading.
+    pub fn latched_clock(&self) -> Option<[u8; 5]> {
+        self.clock.as_ref().map(Rtc::latched)
+    }
+
+    /// Restore that reading independently of the running counters.
+    pub fn with_latched_clock(mut self, registers: [u8; 5]) -> Option<Self> {
+        self.clock.as_mut()?.set_latched(registers).then_some(self)
+    }
+
     /// Committed battery-backed RAM, or `None` for a cartridge without it.
     /// MBC2 RAM has one byte per four-bit cell.
     pub fn save(&self) -> Option<&[u8]> {

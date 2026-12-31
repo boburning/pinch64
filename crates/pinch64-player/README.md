@@ -15,8 +15,13 @@ repeats and waits for drawing and readback before recording each digest.
 The verifier compares guest PCM before mixing and every new picture,
 including during fast-forward. The worker holds at most 18,000 requests
 and writes at most 9 MiB of movie text. Starting media are separate.
-A Transfer Pak timer can keep a partial second across restart that its
-file identity cannot express, so all Transfer Paks are refused.
+For each Transfer Pak use `--transfer-pak N=GAME.gb` with the original
+Game Boy image, or `--transfer-pak N=none` for an empty Pak (N = 1–4).
+If the start names `gbsave`, add `--game-boy-save N=portN.sav` using
+the numbered folder’s copy. The recording binds both files by SHA-256.
+It keeps the timer fraction in the start line and the last latched reading
+in the copy. The copy can also hold RAM that survives a restart on a
+cartridge without a battery. Never substitute a live save.
 
 Build the headless verifier from the same revision. For a Fast run with
 8 MiB of memory, standard resolution, a save and a Controller Pak in port 1,
