@@ -600,6 +600,17 @@ impl Clone for WriteBuffers {
     }
 }
 
+/// Whether the fast engine's page map follows the guarded pages as they are.
+/// Not so for a copy, which may meet another map.
+#[derive(Default)]
+struct GuardsFollowed(bool);
+
+impl Clone for GuardsFollowed {
+    fn clone(&self) -> Self {
+        Self(false)
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dpc {
     cursor: Cursor,
@@ -654,6 +665,9 @@ pub(crate) struct Dpc {
     /// goes on being deferred.
     #[serde(skip)]
     sent_only: bool,
+    /// Cleared with each change of [`Self::footprint`] or [`Self::sent`].
+    #[serde(skip)]
+    guards_followed: GuardsFollowed,
     #[serde(skip)]
     buffers: Option<Box<WriteBuffers>>,
     /// A deferred submission must be published before a refused access retries.
@@ -1061,6 +1075,7 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
+                self.guards_followed.0 = false;
                 // Commands already deferred keep what they touch.
                 if !deferred {
                     self.footprint.clear_for(deferral.ram_bytes);
@@ -1280,8 +1295,15 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.blocks(range, access)
     }
 
+    /// Whether deferred output guards the pages that the last call of
+    /// [`Self::guarded_pages`] gave.
+    pub(crate) fn guards_followed(&self) -> bool {
+        self.stage == OutputStage::Deferred && self.guards_followed.0
+    }
+
     /// Write the page bitmaps that deferred output guards to `words`.
-    pub(crate) fn guarded_pages(&self, words: &mut [(u64, u64)]) {
+    pub(crate) fn guarded_pages(&mut self, words: &mut [(u64, u64)]) {
+        self.guards_followed.0 = self.stage == OutputStage::Deferred;
         words.fill((0, 0));
         if self.stage == OutputStage::Deferred {
             self.footprint.add_guarded_pages(words);
@@ -1316,6 +1338,7 @@ impl Dpc {
         }
         self.unsent = false;
         self.sent = Some(self.footprint.take_writes());
+        self.guards_followed.0 = false;
         Some(self.take_capture())
     }
 
@@ -1738,6 +1761,7 @@ impl crate::Machine {
         if let Some(tmem) = tmem {
             dp.state.tmem.copy_from_slice(tmem);
         }
+        dp.guards_followed.0 = false;
         if dp.sent.take().is_some() && dp.unsent {
             // Only the commands sent earlier are published. Later ones stay
             // as they are, unless they are pending because of the former.

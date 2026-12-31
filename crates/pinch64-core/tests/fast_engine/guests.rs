@@ -1298,6 +1298,36 @@ pub fn overdue_guest() -> Vec<u32> {
     words
 }
 
+/// Each pass stores its number in two pictures, has the RDP fill the one and
+/// then the other, waiting after each, and reads both. S2 sums what it reads.
+pub fn two_pictures_guest() -> Vec<u32> {
+    const WAIT: u32 = 700;
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    put(&mut words, 0xa010, 0, FILL.as_flattened());
+    put(&mut words, 0xa010, 0x100, FILL.as_flattened());
+    // The images of the second list.
+    put(&mut words, 0xa010, 0x104, &[0x22_0000]);
+    put(&mut words, 0xa010, 0x10c, &[0x23_0000]);
+    words.extend([S1, S2].map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([(T3, 0xa020), (T4, 0xa022)].map(|(at, high)| immediate(LUI, 0, at, high)));
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(SW, T3, S1, 0),
+        immediate(SW, T4, S1, 0),
+    ]);
+    for list in [0x10_0000, 0x10_0100] {
+        put(&mut words, 0xa410, 0, &[list, list + 64]);
+        words.push(immediate(ADDIU, 0, T2, WAIT));
+        words.extend(delay(T2));
+    }
+    for picture in [T4, T3] {
+        words.extend([immediate(LW, picture, T2, 0), addu(S2, S2, T2)]);
+    }
+    again(&mut words, pass);
+    words
+}
+
 fn cartridge(words: &[u32]) -> CartridgeImage {
     let half = |value: u16| value.to_be_bytes().to_vec();
     let word = |value: u32| value.to_be_bytes().to_vec();
