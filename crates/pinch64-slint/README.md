@@ -1446,6 +1446,8 @@ Pause and choose **Game progress…** then **Watch movie…**.
 **Play movie 3**, for example, reads `movies/3/input.movie` in your profile.
 **Next movie** cycles through the other numbered folders. Keep each movie
 together with its starting save and cards. Use the same core version.
+If timing differs, use the engine and Pinch64 version that recorded the
+movie. Changing engines alone cannot restore an older Fast timing version.
 
 **Playing movie** appears above the game. The movie starts from boot at
 normal speed. Only its recorded controls reach the game. **Requests checked**
@@ -1581,7 +1583,8 @@ To change to another game, choose **Switch games…** in the pause menu. It list
 your other recent games, with a picture of the selected one, and says whether it
 plays on where you left off or starts from its beginning. Pinch64 first checks
 the selected game and any offered point while the current game stays paused.
-The point must fit the destination's next-launch Pak and card choices;
+The point must decode for the selected game, including its Fast timing
+version, and fit the destination's next-launch Pak and card choices;
 a point that needs different accessories is not a switch destination.
 **Back** cancels the check. If the files or point cannot be used, choose again;
 the current game is still open. Opening the other game checks its media,

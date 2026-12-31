@@ -666,3 +666,63 @@ fn a_textured_triangle_walks_its_slanted_major_edge_with_dsde() {
     };
     assert_textured_triangle(&triangle, &st);
 }
+
+/// One reciprocal unit moves the sample over a texel boundary. Use
+/// constant S/T/W so the sample position and the derivatives do not
+/// matter. Expected texels come from the pinned RDP table.
+///
+/// With W in [0x4000, 0x8000) the 10.5 coordinate is the product
+/// shifted right 13, so a texel begins every 2^18 units.
+/// * 127 * 0x2041 is just over 4 texels. 0x2040 falls short.
+/// * 35 * 0x3a83 is just short of 2. Rounding the reciprocal of 70
+///   to 0x3a84 instead would cross that boundary.
+/// * At 0x4101 the slope -244/256 takes one unit off 0x3f04. If
+///   truncated toward zero instead, 65 * 0x3f04 reaches texel 4.
+#[test]
+fn perspective_point_samples_straddle_texel_boundaries() {
+    let triangle = Triangle {
+        top: Vertex { x: 8, y: 4 },
+        middle: Vertex { x: 24, y: 12 },
+        bottom: Vertex { x: 8, y: 28 },
+    };
+    let texels: Vec<_> = (0..TEXTURE_SIZE)
+        .flat_map(|t| (0..TEXTURE_SIZE).flat_map(move |s| texture_texel(s, t).to_be_bytes()))
+        .collect();
+    let edge = px(TEXTURE_SIZE - 1);
+    let setup = [
+        set_texture_image(FORMAT_RGBA, SIZE_16, TEXTURE_SIZE, TEX),
+        set_tile(FORMAT_RGBA, SIZE_16, TEXTURE_SIZE * 2 / 8, 0, 0),
+        sync_load(),
+        load_tile(0, 0, 0, edge, edge),
+        sync_pipe(),
+        combine_d(1),
+        // Perspective (bit 51), RGB point sampling as above.
+        [one_cycle(0)[0] | 1 << 19 | 3 << 10, 0],
+    ];
+    for (s, t, w, sx, ty) in [
+        (127, 32, 0x7f00, 4, 1),
+        (35, 53, 0x4600, 1, 3),
+        (32, 65, 0x4101, 1, 3),
+    ] {
+        let plane = Shade {
+            top: [f64::from(s), f64::from(t), f64::from(w), 0.0],
+            per_x: [0.0; 4],
+            per_y: [0.0; 4],
+        };
+        let mut command = triangle.command(0x0a).to_vec();
+        command.extend(plane.coefficients(&triangle));
+        check_triangle(
+            &triangle,
+            &[(TEX, &texels)],
+            &setup,
+            &[&command],
+            |x, y, pixel| {
+                assert_eq!(
+                    pixel,
+                    texture_texel(sx, ty) & !1,
+                    "({x},{y}) STW {s},{t},{w:#x}"
+                );
+            },
+        );
+    }
+}

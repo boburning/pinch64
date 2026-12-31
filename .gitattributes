@@ -3,6 +3,7 @@
 *.bin binary
 crates/pinch64-rdp/generated/slangmosh.hpp linguist-generated=true -diff
 crates/pinch64-rdp/generated/storage32.hpp linguist-generated=true -diff
+crates/pinch64-rdp/generated/storage32-trial.hpp linguist-generated=true -diff
 crates/pinch64-rdp/native/volk/volk.* linguist-vendored=true
 third_party/accesskit_unix-0.24.2/src/** linguist-vendored=true
 third_party/rfd-0.18.0/src/** linguist-vendored=true

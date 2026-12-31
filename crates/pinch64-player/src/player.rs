@@ -6693,9 +6693,10 @@ fn check_switch(
     if cancel.load(Ordering::Relaxed) {
         return Err(SwitchRefusal::Content(Problem::None));
     }
+    let played = image.sha256();
     if let Some(expected) = left_off {
         let cheats = game.add_on.as_ref().and_then(AddOn::cheats).is_some();
-        if image.sha256() != expected {
+        if played != expected {
             return Err(SwitchRefusal::LeftOff);
         }
         let (game_ports, _) = load_game_ports(profile, expected);
@@ -6716,13 +6717,13 @@ fn check_switch(
         else {
             return Err(SwitchRefusal::LeftOff);
         };
-        if !crate::states::preflight_left_off(profile, &expected, cheats, hardware, mounted) {
+        if !crate::states::preflight_left_off(profile, image, cheats, hardware, mounted) {
             return Err(SwitchRefusal::LeftOff);
         }
     }
     Ok(SwitchIdentity::Image {
         source,
-        played: image.sha256(),
+        played,
         cheats: chosen_cheats,
     })
 }

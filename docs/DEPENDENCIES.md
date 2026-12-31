@@ -1543,7 +1543,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   adds one shader patch to the same pinned generator inputs. Its source
   record covers the Joey64 adaptations and notices. It uses a matching
   [native layout patch](../crates/pinch64-rdp/native/storage32.patch).
-  Rebuild and compare both headers when updating the generator or shaders.
+  The [developer comparison](../crates/pinch64-rdp/generated/README.md#android-developer-comparison)
+  adds a shader patch on top of storage32 and uses the same notices.
+  Rebuild and compare the headers when updating the generator or shaders.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
   Volk is MIT and the Khronos headers are Apache-2.0. Notices stay with their
   source in the submodule, beside the selected Volk files in
