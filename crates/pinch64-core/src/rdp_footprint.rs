@@ -363,7 +363,7 @@ fn set_pages(pages: &mut [u64], range: Range<usize>) {
     }
 }
 
-/// The pages of a nonempty or empty range, each with a mask of its [`BLOCK`]s.
+/// The pages that a range touches, each with a mask of its [`BLOCK`]s.
 fn page_blocks(range: Range<usize>) -> impl Iterator<Item = (usize, u64)> {
     let pages = range.start / WRITTEN_PAGE_BYTES..range.end.div_ceil(WRITTEN_PAGE_BYTES);
     let pages = if range.is_empty() { 0..0 } else { pages };
@@ -552,12 +552,13 @@ mod tests {
         load.clear_for(4 * MIB);
         assert_eq!(load, RdpFootprint::new(4 * MIB));
 
-        // An odd TLUT address reads past the last entry.
+        // The 16 entries end at 0x10_0ffb, but an odd TLUT address reads on
+        // through 0x10_1000.
         let mut tlut = RdpFootprint::new(4 * MIB);
         observe(
             &mut ImageRegisters::default(),
             &mut tlut,
-            &[[0x3d10_0000, 0x0010_0fe1], [0x3000_0000, 0x0003_c000]],
+            &[[0x3d10_0000, 0x0010_0fdb], [0x3000_0000, 0x0003_c000]],
         );
         assert!(tlut.blocks(&(0x10_1000..0x10_1001), Access::Write));
     }
@@ -574,6 +575,14 @@ mod tests {
         );
         assert!(footprint.blocks(&(0x10_0000..0x10_1000), Access::Write));
         assert!(!footprint.blocks(&(0x10_1000..0x10_2000), Access::Write));
+        // Load Block counts TL in whole lines: 5 lines of 64 texels.
+        let mut offset = RdpFootprint::new(4 * MIB);
+        observe(
+            &mut registers,
+            &mut offset,
+            &[[0x3d10_003f, 0x0010_0000], [0x3300_0005, 0x0000_3000]],
+        );
+        assert!(offset.blocks(&(0x10_0280..0x10_0288), Access::Write));
         // An empty block reads nothing.
         let mut empty = RdpFootprint::new(4 * MIB);
         registers.observe([0x3300_1000, 0x0000_0000], &mut empty);
@@ -618,8 +627,8 @@ mod tests {
             let mut registers = ImageRegisters::default();
             let images = [
                 [0x3f10_001f, 0x0010_0000],
-                [0x2f00_0000, 0], // Z disabled
-                [0x2d00_0010, 0x0008_03c0],
+                [0x2f00_0000, 0],           // Z disabled
+                [0x2d00_0011, 0x0008_03c0], // from inside line 4
             ];
             observe(&mut registers, &mut footprint, &images);
             observe(&mut registers, &mut footprint, commands);

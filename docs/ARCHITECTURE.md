@@ -5150,8 +5150,9 @@ A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative footprint of the pending output
-(`rdp_footprint.rs`), first by 4 KiB page. Draws cover color and depth down to the row of the
-primitive's lower edge or the scissor's, whichever is higher on the screen.
+(`rdp_footprint.rs`). Its coarse level marks 4 KiB pages. Draws cover color
+and depth down to the row of the primitive's lower edge or the scissor's,
+whichever is higher on the screen.
 The renderer makes a pass as tall as its lowest primitive, and other draws of
 the batch add their own rows. Rectangles include the whole row of their lower
 edge, and one that is inverted or fully clipped keeps the whole scissor. For
@@ -5161,10 +5162,9 @@ scissor's upper row to the exclusive lower edge, rounded up to a whole row
 (at least one). The renderer also loads the rows above the scissor into its
 tiles, but never uses or stores them, and Super Smash Bros. keeps variables
 there. An inverted or fully clipped rectangle keeps every row from zero.
-Round the byte
-ranges outwards to 64 bytes to keep cache lines, native words and hidden
-halfwords together. A fifth separate range joins the nearest one, gap
-included. Readback always retains the page bound from row zero, including the
+Round the byte ranges outwards to 64 bytes to keep cache lines, native words
+and hidden halfwords together. A fifth separate range joins the nearest one,
+gap included. Readback always retains the page bound from row zero, including the
 extra row at an integral lower edge.
 
 When Set Other Modes explicitly disables both Z comparison
