@@ -41,6 +41,24 @@ fn commit(text: &str) -> Result<String, &'static str> {
 
 #[derive(Clone, Copy, PartialEq, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+enum Level {
+    Base,
+    Timing,
+    Cycle,
+}
+
+impl Level {
+    fn category(self) -> &'static str {
+        match self {
+            Self::Base => "Base",
+            Self::Timing => "Timing",
+            Self::Cycle => "Cycle",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Engine {
     Reference,
     Fast,
@@ -100,6 +118,9 @@ pub struct Options {
     /// Maximum guest execution requests per round.
     #[arg(long, default_value_t = 6000, value_parser = clap::value_parser!(u64).range(1..))]
     fields: u64,
+    /// Run only this guest test level.
+    #[arg(long, value_enum, default_value = "base")]
+    level: Level,
     /// CPU timing engine for every round.
     #[arg(long, value_enum, default_value = "reference")]
     engine: Engine,
@@ -213,6 +234,11 @@ impl Options {
                 "--release",
                 "-q",
             ]);
+        if self.level != Level::Base {
+            command
+                .args(["--no-default-features", "--features"])
+                .arg(self.level.category().to_ascii_lowercase());
+        }
         Ok(command)
     }
 
@@ -376,7 +402,7 @@ impl Options {
         report: &Value,
         text: &str,
     ) -> Result<()> {
-        let (summary, tests) = summary::results(text, skips)?;
+        let (summary, tests) = summary::parse(text, skips, Some(self.level))?;
         let mut command = vec![
             "pinch64".to_owned(),
             "cartridge".into(),

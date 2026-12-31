@@ -68,6 +68,7 @@ impl Fixture {
             pinch64: binary,
             out_dir: dir.join("results"),
             fields: 2,
+            level: Level::Base,
             engine: Engine::Reference,
             no_render: true,
             pinch64_source: None,
@@ -233,6 +234,42 @@ fn stock_run_resumes_with_no_skips_or_patch_and_preserves_prior_evidence() -> Re
     assert_eq!(baseline["tests"], json!([{"name":"Good","status":"pass"}]));
     assert_eq!(baseline["command"][3], "ROM.z64");
     Ok(())
+}
+
+#[test]
+fn level_binds_build_summary_and_resume() -> Result<()> {
+    let mut f = Fixture::new()?;
+    assert_eq!(f.identity()?["options"]["level"], "base");
+    for (level, feature, name) in [
+        (Level::Timing, "timing", "Timing"),
+        (Level::Cycle, "cycle", "Cycle"),
+    ] {
+        f.args.level = level;
+        let cmd = f.args.guest_build(&Skips::new())?;
+        assert!(cmd.get_args().collect::<Vec<_>>().ends_with(&[
+            "--no-default-features".as_ref(),
+            "--features".as_ref(),
+            feature.as_ref()
+        ]));
+        let text = COMPLETE.replace("Base", name);
+        assert!(summary::parse(COMPLETE, &Skips::new(), Some(level)).is_err());
+        assert!(
+            summary::parse(
+                &format!("{COMPLETE}{name}: Failed 0 of 1 tests (100% success rate)\n"),
+                &Skips::new(),
+                Some(level)
+            )
+            .is_err()
+        );
+        summary::parse(&text, &Skips::new(), Some(level))?;
+        assert_eq!(f.identity()?["options"]["level"], feature);
+    }
+    f.args.walk(&f.pin(), |_| {
+        Ok(observed(&COMPLETE.replace("Base", "Cycle")))
+    })?;
+    f.args.level = Level::Timing;
+    f.args.resume = true;
+    f.before_and_after("cannot resume")
 }
 
 #[test]
@@ -583,7 +620,7 @@ fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> 
         expected.len()
     ));
     let skips = Skips::new();
-    let (_, ordered) = summary::results(&text, &skips)?;
+    let (_, ordered) = summary::parse(&text, &skips, Some(Level::Base))?;
     assert_eq!(ordered.len(), expected.len());
     for ((result, original), other) in ordered
         .iter()
@@ -596,5 +633,48 @@ fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> 
         assert_eq!(result["name"], original["name"]);
         assert_eq!(result["occurrence"], original["occurrence"]);
     }
+    Ok(())
+}
+
+#[test]
+fn exact_level_records_keep_the_full_walk_and_repeated_input() -> Result<()> {
+    let timing = parse_json(include_bytes!(
+        "../../../../conformance/nemu64-test/baseline-timing.json"
+    ))?;
+    let cycle = parse_json(include_bytes!(
+        "../../../../conformance/nemu64-test/baseline-cycle.json"
+    ))?;
+    for (record, level, count, totals) in [
+        (&timing, Level::Timing, 27, "Timing: Failed 9 of 1630 tests"),
+        (&cycle, Level::Cycle, 8, "Cycle: Failed 0 of 9 tests"),
+    ] {
+        assert_eq!(record["identity"]["options"]["level"], json!(level));
+        assert_eq!(record["identity"]["options"]["engine"], "reference");
+        assert_eq!(record["nemu64_test"]["revision"], REVISION);
+        Engine::Reference.check(&record["observed"])?;
+        assert!(record["summary"].as_str().unwrap().contains(totals));
+        let entries = record["tests"].as_array().unwrap();
+        assert_eq!(entries.len(), count);
+        for (index, entry) in entries.iter().enumerate() {
+            if level == Level::Timing && index == 21 {
+                assert_eq!(
+                    entry["name"],
+                    "Timing: Load from uncached (with VI disabled)"
+                );
+                assert_eq!(entry["status"], "fail");
+                let failures = entry["failures"].as_array().unwrap();
+                assert_eq!(failures.len(), 9);
+                for (i, failure) in failures.iter().enumerate() {
+                    assert_eq!(failure["input"], format!("a0{}00000", i.min(7)));
+                }
+            } else {
+                assert_eq!(entry["status"], "pass");
+            }
+        }
+    }
+    assert_ne!(
+        timing["observed"]["cartridge_sha256"],
+        cycle["observed"]["cartridge_sha256"]
+    );
     Ok(())
 }

@@ -3,7 +3,7 @@
 [nemu64-test](https://github.com/thelemmy/nemu64-test) (n64-systemtest) is a
 hardware test ROM for the CPU, COP0/COP1, TLB, caches, RSP, RDP and the
 memory-mapped interfaces. Pinch64 runs the whole ROM as one headless session,
-and each engine has its own per-test record. Every test
+with one level and one engine per record. Every test
 the ROM starts or skips in a completed walk has its own entry, in ROM order.
 Use the unmodified source for normal runs and the [diagnostic hook](#diagnose-a-guest-stop)
 to continue past a guest stop.
@@ -12,8 +12,10 @@ to continue past a guest stop.
 
 | File | Contents |
 | --- | --- |
-| [`baseline.json`](baseline.json) | Reference run in `pinch64-nemu64-baseline` v2, with input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
-| [`baseline-fast.json`](baseline-fast.json) | Fast run in the same format. |
+| [`baseline.json`](baseline.json) | Base Reference run in `pinch64-nemu64-baseline` v2, with input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
+| [`baseline-fast.json`](baseline-fast.json) | Base Fast run in the same format. |
+| [`baseline-timing.json`](baseline-timing.json) | Timing only, Reference. |
+| [`baseline-cycle.json`](baseline-cycle.json) | Cycle only, Reference. |
 | [`cargo xtask conformance walk`](../../crates/pinch64-conformance/src/walk) | The host-side runner. Cargo builds it independently of the emulator and the renderer. |
 | [`skip.patch`](skip.patch) | Optional progress and filtering hook for diagnosing guest stops. |
 
@@ -62,6 +64,25 @@ cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64
 cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-fast \
     --engine fast --pinch64-source "$(git rev-parse HEAD)"
 ```
+
+The pinned [Cargo features](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/Cargo.toml#L6-L25)
+default to Base. Omitting `--level` keeps that build. For separate Exact
+walks use the same pinned checkout and executable, one walk at a time
+(the guest builds share an output path).
+
+```sh
+for level in timing cycle; do
+    cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 "/tmp/nemu64-$level" \
+        --level "$level" --engine reference --pinch64-source "$(git rev-parse HEAD)"
+done
+```
+
+These builds use `--no-default-features --features timing` or
+`--no-default-features --features cycle`. Adding a feature alone also runs
+Base. New walks bind `identity.options.level` to the build and reject
+a missing, different or additional summary category. Compare records only
+within a level. Both historical records identify Base in their ROM
+`summary` and predate the level option. Start fresh for a different level.
 
 Omitting `--engine` selects `reference` (Exact). Only `fast` passes `--fast`
 to the headless executable. Check `identity.options.engine` before comparing
@@ -131,7 +152,7 @@ descendants remain unqualified.
 `--resume` starts from a versioned `skips.json`, so an interrupted walk can
 continue, and a finished one can be parsed again in one round. The record binds
 skips to executable content, the pinned revision and actual tracked/nonignored
-ROM source files, hook state, the built walker's SHA-256, guest field/render/engine
+ROM source files, hook state, the built walker's SHA-256, guest level/field/render/engine
 options, host OS/architecture/release and hashed compiler/renderer overrides.
 When `src/tests/mod.rs` matches the pinned Git blob, `skip_patch_sha256` is
 `null` and nonempty skip records are refused. For a changed runner the
@@ -221,6 +242,77 @@ earlier rounds and therefore omits their annotations.
 
 ## Current result
 
+### Timing and Cycle on Reference
+
+Pinch64 `61f71608a14bf22e14cc8484b8f9a0b2af858d48` ran the unmodified
+pin on Linux x86-64 with lavapipe, Expansion Pak and Exact v1 throughout.
+Both walks finished in one round without skips. Positions below are
+one-based within each record.
+
+| Level | Requests | Entries passed | Checks failed | Blocked |
+| --- | ---: | ---: | ---: | ---: |
+| [Timing](baseline-timing.json) | 538 | 26 of 27 | 9 of 1,630 | 0 |
+| [Cycle](baseline-cycle.json) | 8 | 8 of 8 | 0 of 9 | 0 |
+
+**All nine failures are Timing entry 22, an uncached RDRAM load with VI
+disabled.** The ROM tries each MiB boundary from `a0000000` through
+`a0700000` and repeats the last. Every input passed range and median,
+then reported a mean of 32.0 CPU clocks, 2.07 below the non-PAL target
+and 1.07 below its lower limit. No other group failed.
+
+This is a documented approximation. [Memory stall costs](../../docs/ARCHITECTURE.md#memory-stall-costs)
+and [uncached transfers](../../docs/ARCHITECTURE.md#uncached-rdram-transfers)
+give an idle LW without a row change [31 stall clocks](../../crates/pinch64-core/src/cpu_stall.rs#L134-L143)
+plus issue. Repeating the same address with no consumer fits the
+32-clock median. [RDRAM and RI](../../docs/ARCHITECTURE.md#rdram-and-ri)
+explicitly omits refresh delays. Missing occasional longer service
+could raise the hardware mean, but this test cannot identify its cause.
+Neither that scope limit nor D34 approves changing the profile. Adding
+two clocks to every load would miss the median. See the
+[single-address reproduction](https://github.com/boburning/pinch64/issues/4#issuecomment-8241220808).
+
+| Other coverage | Outcome and limit |
+| --- | --- |
+| Timing 1–10, 12–13, 15–17 | COP0 counters and Compare, Count calibration, CPU and COP1 operation costs, exceptions, dependencies and branch annulment passed. |
+| Timing 11, 14, 18–21, 23 | Warm accesses, buffered stores, cache size, conflict misses with VI on and off, VI-on uncached loads and CACHE operations passed. No separate VI scanout failure. |
+| Timing 24–27 | The first three “RSP Timing” probes check the RDP clock ratio, writes and width. The last measures RSP SLL. All passed. |
+| Cycle 1–6 | [Overlapping stores and instruction fills](../../docs/ARCHITECTURE.md#translation-caches-and-reservations) and invalidation returned the expected old or new instructions. These checks do not establish the physical fill cycle. |
+| Cycle 7–8 | After [faulting CTC1](../../docs/ARCHITECTURE.md#coprocessor-execution), Cause.CE matched the following MFC1 or MFC2 (1 or 2). This covers those two sequences only. |
+
+#### Where the expectations come from
+
+[Upstream #27](https://github.com/thelemmy/nemu64-test/pull/27)
+reports stable Timing runs on NTSC and PAL consoles. It explicitly
+describes tuning RAM expectations on hardware, including the VI-off
+uncached read. The [four memory tests](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/cache.rs#L164-L420)
+check range, then median (±1), then average. These are acceptance windows
+around measurements. A first failure leaves later statistics unknown.
+
+| LW probe | Median in CPU clocks | Mean and tolerance in CPU clocks |
+| --- | ---: | --- |
+| Conflict miss, VI off | 41 | 42.5 ± 0.5, PAL 44.05 ± 1 |
+| Conflict miss, VI on | 42 | 43.25 ± 1.1 |
+| Uncached, VI off | 32 | 34.07 ± 1, PAL 35.06 ± 3 |
+| Uncached, VI on, same / other 1 MiB bank as display | 36 / 32 | 36.3 / 32.5, both ± 4 |
+
+The [HI/LO interlock table](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/timing/mod.rs#L700-L739)
+labels 5/8/37/69 clocks for MULT/DMULT/DIV/DDIV including unsigned
+variants as measured. It adds the intervening NOPs and one for MFLO.
+[NEC Table 3-12 and the implementation contract](../../docs/ARCHITECTURE.md#multiply-divide-and-cop1-arithmetic)
+provide a separate cross-check. The [clock comparison](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/rsp_timing/mod.rs#L100-L168)
+derives its target from elapsed Count ticks × 4/3 with a tolerance of
+20 RDP clocks. Its target changes with the run.
+
+The console report does not supply raw captures for each instruction,
+COP0 counter, dependency, cache operation or RSP test. It also predates
+[changes to JAL placement](https://github.com/thelemmy/nemu64-test/pull/31)
+and [exception cases](https://github.com/thelemmy/nemu64-test/pull/28).
+[Cycle](https://github.com/thelemmy/nemu64-test/commit/09a9f77532b13c827a854a00c0c407a3a743e764)
+documents hardware behavior through visible instruction bytes and exception
+state. I found no per-case console log for this pin. Treat the remaining
+constants and outcomes as suite expectations. A Pinch64 pass or failure
+cannot establish a console value.
+
 ### Fast and Reference on the same build
 
 On Linux x86-64 with lavapipe, Pinch64
@@ -294,9 +386,6 @@ this commit. The
 [original VR4300 probes](../vr4300-delay-slot/README.md) can still capture
 an untaken `BEQ` or `BGEZAL` in a `J` delay slot on a console.
 
-The ROM's default build runs only its Base tests. Its Timing, Cycle and
-other levels are Cargo features, which this walk leaves off.
-
 ## Provenance and license
 
 nemu64-test is MIT-licensed (Copyright (c) 2021 lemmy-64). `skip.patch`
@@ -307,7 +396,7 @@ reliable progress synchronization or per-test filtering. Verify a forced
 early stop and the ordered results after recovery before removing either.
 The [Rust walker](../../crates/pinch64-conformance/src/walk) is original
 Pinch64 code (GPL-3.0-or-later).
-Both records hold test names and
+The records hold test names and
 failure messages that the ROM printed. Their expectations come from nemu64-test, not from Pinch64.
 
 [n64-systemtest](https://github.com/lemmy-64/n64-systemtest/blob/196f5421173220eb2f63a7a99c64795dc0ea0698/README.md)
