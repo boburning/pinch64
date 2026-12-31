@@ -1234,13 +1234,12 @@ impl Desktop {
                 Intent::ReturnToMovie => Action::ReturnToMovie,
                 Intent::StopMovie => Action::StopMovie,
                 Intent::Advance if !self.view.practicing => Action::Advance,
-                _ if self.view.practicing => {
-                    let refusal = ui.global::<crate::PlayerMessages>().get_practice_refusal();
+                _ => {
+                    let refusal = ui.global::<crate::PlayerMessages>().get_movie_refusal();
                     self.say(refusal.clone());
                     self.show_notice(refusal);
                     return;
                 }
-                _ => return,
             };
             if self.player.request(action) {
                 self.observe(ui, false);
@@ -1709,6 +1708,9 @@ impl Desktop {
             // restore the suspended picture through the same flash limiter.
             self.away = away::Away::default();
             self.menu.invalidate();
+            self.notice.take_if(|notice| {
+                notice.text == ui.global::<crate::PlayerMessages>().get_movie_refusal()
+            });
             let saved = self.paused_picture.take();
             if next.phase == Phase::Paused
                 && matches!(next.frame, FrameUpdate::Unchanged)
@@ -2836,6 +2838,57 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         desktop.project(&ui);
         assert_eq!(ui.get_screen().notice, "");
         desktop.view.phase = Phase::Home;
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[cfg(all(test, slint_inspection))]
+#[test]
+fn movie_progress_shortcuts_explain_how_to_return_to_the_game() {
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let (ui, app) = setup::folder::tests::connect(root.path(), false, None);
+    for practicing in [false, true] {
+        for phase in [Phase::Playing, Phase::Paused] {
+            for command in [
+                MenuCommand::QuickLoad,
+                MenuCommand::QuickSave,
+                MenuCommand::NextSlot,
+            ] {
+                let previous = {
+                    let mut desktop = app.borrow_mut();
+                    desktop.view.phase = phase;
+                    desktop.view.movie = MovieStatus::Watching;
+                    desktop.view.practicing = practicing;
+                    desktop.notice = None;
+                    desktop.project(&ui);
+                    desktop.told.1
+                };
+                if phase == Phase::Playing {
+                    ui.invoke_focus_game();
+                }
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(320));
+                // Controller shortcuts dispatch the player's bound keys to Slint.
+                menu::navigate(&ui, phase, Pending::None, vec![command]);
+                let mut desktop = app.borrow_mut();
+                desktop.project(&ui);
+                let message = "Choose Stop movie to return to your game.";
+                assert_eq!(
+                    desktop.told.0, message,
+                    "{phase:?} {practicing} {command:?}"
+                );
+                assert_ne!(desktop.told.1, previous);
+                assert!(desktop.quick.is_none());
+                assert_eq!(ui.get_screen().notice, message);
+                assert!(
+                    ElementHandle::find_by_accessible_label(&ui, message)
+                        .next()
+                        .is_some()
+                );
+            }
+        }
     }
     Desktop::finish(app).unwrap();
 }
