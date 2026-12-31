@@ -128,8 +128,10 @@ the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outsid
 ### Device journey
 
 Use the [same exclusive lease and data precautions](#optional-usb-smoke-check)
-for the whole batch. Check the installed bytes against this checkout's
-`android/app/build/outputs/apk/debug/app-debug.apk`. Launch
+for the whole batch. Check the installed bytes against the
+[retained game APK](#check-a-revision-on-linux) and its reported SHA-256.
+For a direct Gradle build, compare with this checkout's
+`android/app/build/outputs/apk/debug/app-debug.apk` instead. Launch
 `io.github.boburning.pinch64/.CartridgeActivity`. The diagnostic still
 uses `.MainActivity`. The neutral smoke workflow normally builds its own
 APK. Record which one you actually ran.
@@ -639,6 +641,21 @@ adding, renaming or retiring cases and methods.
 It checks the diagnostic debug and unsigned release APKs and the game
 debug APK for the expected launchers, ARM64 and x86-64 libraries and
 exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
+
+To keep the game debug APK for the [device journey](#device-journey),
+add `--game-apk FILE` to the check. Choose a new name in an existing
+private directory outside the checkout. For example, from the same root
+
+```sh
+cargo xtask android check "$(git rev-parse HEAD)" --game-apk "$HOME/pinch64-game.apk"
+```
+
+Wait for success and compare the file's SHA-256 with
+`game.debug.apk_sha256` in the JSON. The check copies the finished
+package and publishes it after cleanup and the final revision check.
+It refuses to replace an existing file or link. Copying a temporary
+Gradle output during the build can pick up an unsigned package.
+Without the option the check keeps no APK. Neither form installs one.
 
 Keep the exit status and JSON on standard output with the verification
 evidence outside the checkout. Build logs go to standard error. Require
