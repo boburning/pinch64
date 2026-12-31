@@ -51,7 +51,7 @@ The emulator runs your game without a separate port or decompilation.
 Pinch64 has committed to running a game's own code natively ([D33](docs/DECISIONS.md#december-26-committed-direction)).
 Its [current main route](docs/DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
 is the emulator compiling a game's busy functions while it plays, with nothing
-prepared for each game. That is experimental and switched off in the player.
+prepared for each game. That is experimental, and no released build includes it.
 Per-game native builds continue as research on a small selection of games.
 Outside the player, research tools analyze recorded runs, map game functions and
 [compile them ahead of time](tools/bench/README.md#compile-a-native-function-plan).

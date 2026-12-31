@@ -826,7 +826,7 @@ On December 31, 2026 the owner decided, as recorded on #4
 - **Prepared builds and research.** Routine CPU-only prepared builds are no longer pursued where
   automatic execution delivers equivalent measured value. Whether preparation adds value counts
   compilation and other resource costs beside speed. Research remains open to establish whether
-  preparation improves particular workloads or hosts. Scenes just after loading and hosts that
+  preparation improves particular workloads or hosts. Scene transitions and hosts that
   restrict compiling while a game runs are examples, and start-up, resource use and the quality
   of the code are possible benefits too. Such research needs no benefit shown before it starts.
 - **Exploration.** [D35](#d35-delivery-boundaries)'s standing authority is unchanged. It covers
@@ -836,8 +836,10 @@ On December 31, 2026 the owner decided, as recorded on #4
   qualification demonstrates useful player benefit within the proposed shipping scope, with no
   unresolved material correctness or pacing regressions. Start-up, memory, processor use and
   power tradeoffs are reported explicitly. Lower power or steadier delivery can justify enabling
-  it when it is not a release's leading benefit. No universal "never worse" rule applies.
-  Enabling it remains the owner's decision.
+  it even when it is not a release's leading benefit. No universal "never worse" rule applies:
+  measurement noise or a single resource tradeoff must not become an indefinite blocker. This
+  rests on the existing measurement policy, with no new approval framework and no arbitrary
+  threshold. Enabling it remains the owner's decision.
 
 Not recorded as an owner decision: the readings below keep the rest of this section in step with
 that decision. Ordinary review can tighten them. The first three answer questions that only the
@@ -846,16 +848,20 @@ owner can settle, and each is a reading until the owner confirms or changes it.
 - **December 26.** The [commitment](#december-26-committed-direction) to native execution of the
   games' own code stands. What changes is the route that development follows now. Per-game
   native builds remain a subject of research and are no longer the main route.
-- **Catalogue.** Routine bring-up of further games as CPU-only prepared builds stops, which
-  follows from the decision. The games, routes and cost logs already made are kept as tests. A
-  game is added where a question needs it, with its cost logged as the
+- **Catalogue.** Routine bring-up of further games as CPU-only prepared builds stops where
+  automatic execution delivers equivalent measured value. No prepared build has yet been
+  compared with it directly, so where that is not measured a bring-up is research on
+  preparation and not routine work. The games, routes and cost logs already made are kept as
+  tests. A game is added where a question needs it, with its cost logged as the
   [December 27 scope](#december-27-catalogue-scope) asks.
 - **December 27 conditions.** They hold back a corpus-wide bring-up run and automatic
   preparation in the player until a deep route passes and a native build shows a real speed
   gain. They are read as conditions on prepared builds. Compiling busy functions while a game
   runs prepares nothing per game, so its adoption follows the bullet above. The
   [December 29](#december-29-one-replaced-service-experiment) statement that wider rollout needs
-  a real speed gain from a native build is read the same way.
+  a real speed gain from a native build is read the same way. This reading loosens a condition
+  the owner set, so until the owner confirms it the stricter one holds: those conditions apply
+  to compiled CPU code too.
 - **Qualification.** It includes a claim verified as the
   [research rules](WORK_SELECTION.md#exploration-verification-and-adoption) describe: the
   candidate frozen, and the comparison, inputs, correctness conditions and measures declared
@@ -893,8 +899,9 @@ games, device and measure it names and no more.
   in two of them. One game lost about 0.27 s once in each run, where lateness passed the point
   at which the player resets its clock. The cause is not settled
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)).
-  On the owner's Windows PC it changed nothing a player would notice and did 5 to 12% less work
-  a field ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260710440)).
+  In six other games on the owner's Windows PC it changed nothing a player would notice and
+  did 4 to 12% less work a field
+  ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260710440)).
 - **Another emulator.** On the Steam Deck, in the same RetroArch, a preview core with
   interpreted CPU code needed 1.7 to 2.5 times the main-thread time of another emulator that
   used the same drawing library, in three opening scenes without input

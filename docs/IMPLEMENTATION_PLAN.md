@@ -1043,7 +1043,9 @@ and [graphics-first disposition](DECISIONS.md#d33-delivery-boundaries).
    compared the two superseded drafts.
 3. Grow the catalogue, choosing cheap bring-ups first. The
    [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
-   ended this as routine work for CPU-only prepared builds. It stays open as research.
+   is read as ending this as routine work for CPU-only prepared builds where automatic
+   execution delivers equivalent measured value. That reading awaits the owner's
+   confirmation. Bring-up stays open as research.
    Keep the exact-machine route comparison. Phase A's separation of
    route writer, map builder and scorer applied to the experiment.
 
