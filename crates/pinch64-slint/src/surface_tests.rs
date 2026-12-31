@@ -1434,6 +1434,22 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     assert_eq!(ui.get_setup().ports.row_data(2).unwrap().pak, Choice::Mouse);
     within_scroll(ui, "SetupPanel", "Pak 3 · N64 Mouse");
     action(Act::Accessory, 2, Choice::Auto);
+    for _ in 0..4 {
+        tap(Key::Backtab);
+    }
+    let voice = "Voice Recognition Unit";
+    inside(ui, voice);
+    within_scroll(ui, "SetupPanel", voice);
+    assert!(
+        button(ui, voice)
+            .accessible_description()
+            .unwrap()
+            .contains("Back + Right")
+    );
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().ports.row_data(2).unwrap().pak, Choice::Voice);
+    within_scroll(ui, "SetupPanel", "Pak 3 · Voice Recognition Unit");
+    action(Act::Accessory, 2, Choice::Auto);
     for _ in 0..3 {
         tap(Key::Backtab);
     }
@@ -4508,7 +4524,7 @@ fn mounted_card_controls() {
     let reminder = || {
         ElementHandle::find_by_accessible_label(
             &ui,
-            "To load the state, use the same mouse and Paks on the same ports as when you saved it.",
+            "To load the state, use the same voice unit, mouse and Paks on the same ports as when you saved it.",
         )
         .count()
     };

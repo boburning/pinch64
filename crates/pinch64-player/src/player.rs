@@ -332,6 +332,7 @@ pub enum SwitchRefusal {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MenuCommand {
+    Voice(VoiceAction),
     #[default]
     None,
     TogglePause,
@@ -658,6 +659,7 @@ pub struct Observation {
     pub cards: [u8; gamepad::PORTS],
     pub space: [Option<PakSpace>; gamepad::PORTS],
     pub notes: [[PakNote; 16]; gamepad::PORTS],
+    pub voice: Option<VoiceFeedback>,
     pub installed_paks: [PakChoice; gamepad::PORTS],
     pub gamepad_revision: u32,
     /// A bit for each port whose left stick is tilted at least half way, on
@@ -740,6 +742,8 @@ pub enum PakChoice {
     Transfer,
     /// Window-only port replacement. The N64 Mouse has no Pak slot.
     Mouse,
+    /// Window-only replacement for controller 2, 3 or 4.
+    Voice,
 }
 
 /// Home and title preferences are resolved before opening any card file.
@@ -794,6 +798,8 @@ impl PakChoice {
         std::array::from_fn(|port| {
             if session.machine().mouse_port() == Some(port) {
                 Self::Mouse
+            } else if session.machine().voice_unit_port() == Some(port) {
+                Self::Voice
             } else if card_bytes(session, port).is_some() {
                 Self::Controller
             } else if motor(session, port).is_some() {
@@ -1278,6 +1284,7 @@ impl CardRisk {
 
 #[derive(Default)]
 struct Output {
+    voice: voice::Picker,
     playback: Option<movie::PlaybackOutput>,
     movie: MovieStatus,
     settings: Option<(EditResult, Change)>,
@@ -1527,6 +1534,7 @@ impl Output {
         self.refused = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.pictures.clear();
+        self.voice = Default::default();
         self.timeline += 1;
     }
 
@@ -2000,11 +2008,11 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            // Transfer Pak and mouse last for the window. Keep the saved choice.
+            // Port replacements and Transfer Paks last for the window. Keep the saved choice.
             paks: std::array::from_fn(|port| match self.requested_paks[port] {
-                PakPreference::Manual(PakChoice::Transfer | PakChoice::Mouse) => {
-                    previous.paks[port]
-                }
+                PakPreference::Manual(
+                    PakChoice::Transfer | PakChoice::Mouse | PakChoice::Voice,
+                ) => previous.paks[port],
                 requested => requested.code(),
             }),
         };
@@ -2274,7 +2282,7 @@ impl Player {
         add_on: Option<AddOn>,
         plan: RoomPlan,
     ) -> bool {
-        if self.mouse_selected() {
+        if self.mouse_selected() || self.voice_selected() {
             return false;
         }
         self.request(Action::Open(OpenGame {
@@ -2339,7 +2347,10 @@ impl Player {
             self.session_ports |= 1 << port;
             *slot = mode;
             if mode == Presence::Empty
-                && self.requested_paks[port] == PakPreference::Manual(PakChoice::Mouse)
+                && matches!(
+                    self.requested_paks[port],
+                    PakPreference::Manual(PakChoice::Mouse | PakChoice::Voice)
+                )
             {
                 self.requested_paks[port] = self
                     .saved_setup
@@ -2379,7 +2390,7 @@ impl Player {
         let mut next = current;
         match choice {
             GameChoice::Pak(Some(PakPreference::Manual(
-                PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse,
+                PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse | PakChoice::Voice,
             ))) => {
                 return false;
             }
@@ -2414,17 +2425,32 @@ impl Player {
     /// Like a Transfer Pak, this is a window override. Require an explicit
     /// replacement on the previous port before moving the single mouse.
     pub fn set_mouse(&mut self, port: usize) -> bool {
+        self.replace_controller(port, PakChoice::Mouse)
+    }
+
+    pub fn voice_selected(&self) -> bool {
+        self.requested_paks
+            .contains(&PakPreference::Manual(PakChoice::Voice))
+    }
+
+    /// Like a Transfer Pak, this is a window override. Require an explicit
+    /// replacement on the previous port before moving the single voice unit.
+    pub fn set_voice(&mut self, port: usize) -> bool {
+        port != 0 && self.replace_controller(port, PakChoice::Voice)
+    }
+
+    fn replace_controller(&mut self, port: usize, device: PakChoice) -> bool {
+        let requested = PakPreference::Manual(device);
         let output = self.exchange.observation();
         if output.phase != Phase::Home
             || output.pending != Pending::None
             || port >= gamepad::PORTS
             || self.presence[port] == Presence::Empty
-            || (self.mouse_selected()
-                && self.requested_paks[port] != PakPreference::Manual(PakChoice::Mouse))
+            || (self.requested_paks.contains(&requested) && self.requested_paks[port] != requested)
         {
             return false;
         }
-        self.requested_paks[port] = PakPreference::Manual(PakChoice::Mouse);
+        self.requested_paks[port] = requested;
         self.game_boys[port] = None;
         self.session_paks |= 1 << port;
         true
@@ -2450,7 +2476,9 @@ impl Player {
         {
             if matches!(
                 requested,
-                PakPreference::Manual(PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse)
+                PakPreference::Manual(
+                    PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse | PakChoice::Voice
+                )
             ) {
                 return;
             }
@@ -2715,8 +2743,11 @@ impl Player {
                 output.save_copy = None;
                 Pending::CopyingSaves
             }
-            (Action::ChangePak(port, _, _), Phase::Paused, Pending::None)
-                if *port < gamepad::PORTS && output.active_presence[*port] != Presence::Empty =>
+            (Action::ChangePak(port, choice, _), Phase::Paused, Pending::None)
+                if *port < gamepad::PORTS
+                    && output.active_presence[*port] != Presence::Empty
+                    && *choice != PakChoice::Voice
+                    && output.installed_paks[*port] != PakChoice::Voice =>
             {
                 Pending::ChangingPak
             }
@@ -3351,6 +3382,7 @@ impl Player {
                     space: output.space,
                     notes: output.notes,
                     installed_paks: output.installed_paks,
+                    voice: output.voice.feedback.clone(),
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
@@ -3432,6 +3464,7 @@ impl Player {
                 .sdl
                 .as_mut()
                 .map(|io| {
+                    io.chords.voice = active && view.installed_paks.contains(&PakChoice::Voice);
                     io.set_shortcuts(shortcuts);
                     io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home)
                 })
@@ -3479,6 +3512,16 @@ impl Player {
                 .as_mut()
                 .is_some_and(|io| std::mem::take(&mut io.quit_requested));
             view.menu_commands = commands;
+            if view.installed_paks.contains(&PakChoice::Voice) {
+                view.menu_commands.retain(|command| {
+                    if let MenuCommand::Voice(action) = command {
+                        self.voice_action(*action);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             if !active {
                 release_controls(&mut ports);
             } else if let Some(io) = &self.sdl {
@@ -3597,6 +3640,8 @@ const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod controller_setup;
 mod movie;
+mod voice;
+pub use voice::{VoiceAction, VoiceFeedback, VoiceResult};
 mod pad_order;
 pub use movie::MovieStatus;
 mod readback;
@@ -3647,6 +3692,7 @@ struct DesktopIo {
 }
 
 struct Chords {
+    voice: bool,
     back: BackPress,
     /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`] order.
     sources: [u8; SHORTCUTS],
@@ -3661,6 +3707,15 @@ impl Chords {
     /// GameShark or rewind shortcut is held, the others give a command. None if no
     /// shortcut uses the source.
     fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
+        if self.voice && matches!(source, 5 | 7) && !self.sources.contains(&source) {
+            self.back.used = true;
+            self.hidden[0] |= 1 << source;
+            return Some(Some(MenuCommand::Voice(if source == 5 {
+                VoiceAction::Next
+            } else {
+                VoiceAction::Say
+            })));
+        }
         let index = self.sources.iter().position(|&used| used == source)?;
         self.back.used = true;
         self.hidden[0] |= 1 << source;
@@ -3852,6 +3907,7 @@ impl DesktopIo {
             reconnect_port: None,
             rumble_tick: None,
             chords: Chords {
+                voice: false,
                 back: BackPress::default(),
                 sources: Shortcut::DEFAULTS,
                 hidden: [0; gamepad::PORTS],
@@ -4093,7 +4149,8 @@ impl DesktopIo {
                             && !recovered_primary
                             && gamepads.port_of(which) == Some(0)
                             && let Some(source) = button_source(button)
-                            && self.chords.sources.contains(&source) =>
+                            && (self.chords.sources.contains(&source)
+                                || (self.chords.voice && matches!(source, 5 | 7))) =>
                     {
                         menu_acted = true;
                         commands.extend(self.chords.press(source).flatten());
@@ -5426,6 +5483,10 @@ impl Active {
                 pending.y = 0;
             }
         }
+        let said = self.session.machine().voice_unit_port().and_then(|port| {
+            ports[port] = None;
+            exchange.observation().voice.apply(&mut self.session)
+        });
         let outcome = self.session.run_field_with_ports(ports);
         if self.movie.is_some() {
             self.session.finish_drawing();
@@ -5469,7 +5530,7 @@ impl Active {
             let stop = halted
                 || self.session.halted().is_some()
                 || match frame.clone().map(PendingScanout::finish).transpose() {
-                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches),
+                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches, said),
                     Err(_) => true,
                 };
             if stop {
@@ -6111,6 +6172,7 @@ fn run(
                     output.inspect_progress(&active.session, None);
                     output.audio_health = active.mixer.health;
                 }
+                output.voice.cancel();
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
                     // A quick save's result belongs to play, as Resume
@@ -7168,6 +7230,8 @@ mod tests {
 
         assert!(player.set_mouse(0));
         assert!(!player.set_mouse(3));
+        assert!(player.set_voice(3));
+        assert!(!player.set_voice(1));
         assert!(player.save_setup(std::path::Path::new("/profile/setup.bin")));
         let Ok(Action::SaveSettings(write)) = requests.try_recv() else {
             panic!("expected a settings write");
@@ -7753,6 +7817,8 @@ mod tests {
                         Button::LeftShoulder,
                         Button::RightShoulder,
                         Button::North,
+                        Button::DPadDown,
+                        Button::DPadRight,
                     ]),
             )
             .unwrap();
@@ -7772,6 +7838,37 @@ mod tests {
             (ports[0].unwrap().buttons, commands)
         };
         play(io);
+
+        // Back chords leave an already held talk button alone. A saved
+        // shortcut takes precedence, and Back never also pauses.
+        const DOWN: u32 = 4;
+        const RIGHT: u32 = 5;
+        io.chords.voice = true;
+        pad.set_virtual_button(LB, true).unwrap();
+        assert_eq!(play(io), (l, vec![]));
+        for (source, command) in [
+            (DOWN, MenuCommand::Voice(VoiceAction::Next)),
+            (RIGHT, MenuCommand::Voice(VoiceAction::Say)),
+            (RIGHT, MenuCommand::QuickSave),
+        ] {
+            if command == MenuCommand::QuickSave {
+                let mut shortcuts = Shortcut::DEFAULTS;
+                shortcuts[Shortcut::QuickSave as usize] = 7;
+                io.set_shortcuts(shortcuts);
+            }
+            pad.set_virtual_button(BACK, true).unwrap();
+            pad.set_virtual_button(source, true).unwrap();
+            assert_eq!(play(io), (l, vec![command]));
+            assert_eq!(play(io), (l, vec![]));
+            pad.set_virtual_button(BACK, false).unwrap();
+            assert_eq!(play(io), (l, vec![]));
+            pad.set_virtual_button(source, false).unwrap();
+            assert_eq!(play(io), (l, vec![]));
+        }
+        io.chords.voice = false;
+        io.set_shortcuts(Shortcut::DEFAULTS);
+        pad.set_virtual_button(LB, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
 
         // Bumpers alone stay game controls.
         pad.set_virtual_button(RB, true).unwrap();

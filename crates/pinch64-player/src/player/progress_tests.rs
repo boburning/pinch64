@@ -13,6 +13,7 @@ use super::*;
 mod mouse;
 mod movie;
 mod pak_ports;
+mod voice;
 
 const FLASH_BYTES: usize = 128 * 1024;
 const SECTOR_BYTES: usize = 16 * 1024;

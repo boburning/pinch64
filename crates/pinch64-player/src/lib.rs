@@ -68,8 +68,8 @@ pub use player::{
     Observation, PacingHealth, PakChoice, PakPreference, PakResult, Pending, Phase, Picture,
     Player, PortPlan, Presence, Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy,
     RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
-    SetupStep, Slow, SlowCause, StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VulkanDevice,
-    WorkerRun, cheat_file,
+    SetupStep, Slow, SlowCause, StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VoiceAction,
+    VoiceFeedback, VoiceResult, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,
