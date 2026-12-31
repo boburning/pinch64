@@ -1422,7 +1422,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     inside(ui, "Done");
     settle();
     within_scroll(ui, "SetupPanel", "Pak 4 · Rumble Pak");
-    // A Transfer Pak is a Home choice for this window. Without a native
+    // A Transfer Pak is a Home choice for the next game. Without a native
     // chooser, asking for a Game Boy cartridge fails and stays on the page.
     action(Act::Accessory, 2, Choice::Auto);
     let cartridge = "Transfer Pak with a Game Boy cartridge…";
@@ -1529,7 +1529,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         button(ui, "Pak 3 · Transfer Pak")
             .accessible_description()
             .unwrap()
-            .contains("A Transfer Pak isn’t saved as a default.")
+            .contains("Recent games remember their Transfer Paks.")
     );
     ui.window().set_size(compact);
     settle();
@@ -5178,6 +5178,7 @@ fn a_recent_games_own_picture_follows_the_player() {
         let path = directory.path().join(name);
         std::fs::write(&path, b"").unwrap();
         pinch64_player::Played {
+            member: None,
             transfers: Default::default(),
             path,
             digest: Some([digest; 32]),
@@ -5519,6 +5520,7 @@ fn recent_games_on_home() {
     std::fs::write(&kept, b"").unwrap();
     let gone = directory.path().join("Gone.z64");
     let played = |path: &std::path::Path| pinch64_player::Played {
+        member: None,
         transfers: Default::default(),
         path: path.to_owned(),
         digest: None,

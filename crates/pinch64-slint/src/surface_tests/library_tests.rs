@@ -590,6 +590,7 @@ fn a_recent_game_that_moved_in_the_folder_is_found_again() {
         Recent::add(
             &profile,
             &Played {
+                member: None,
                 transfers: Default::default(),
                 path,
                 digest,
@@ -663,6 +664,7 @@ fn leaving_the_panel_early_still_finds_a_moved_game() {
         panic!("not a game");
     };
     let old = Played {
+        member: None,
         transfers: Default::default(),
         path: folder.join("Old.z64"),
         digest: Some(digest),

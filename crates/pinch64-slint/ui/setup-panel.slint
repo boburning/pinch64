@@ -271,7 +271,8 @@ export component SetupPanel inherits FocusScope {
     }
 
     pure function overrides(port: SetupPort) -> string {
-        return port.override-mode && port.override-pak ? @tr("Window overrides the connection and Pak.")
+        return port.next-pak == SetupChoice.transfer && port.override-pak ? @tr("This game remembers its Transfer Pak.")
+            : port.override-mode && port.override-pak ? @tr("Window overrides the connection and Pak.")
             : port.override-mode ? @tr("Window overrides the connection.")
             : port.override-pak ? @tr("Window overrides the Pak.") : "";
     }
@@ -291,12 +292,14 @@ export component SetupPanel inherits FocusScope {
                 ? root.setup.voice-conflict != "" ? root.setup.voice-conflict : @tr("Voice unit for this window. [ or Back + Down picks a word. Hold the game’s talk button and press ] or Back + Right to say it.")
             : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
                 && root.setup.ports[root.seat].pak == SetupChoice.transfer
-                ? @tr("Changed for this window. A Transfer Pak isn’t saved as a default.")
+                ? @tr("Recent games remember their Transfer Paks. Defaults stay unchanged.")
             : status == SetupStatus.changed ? @tr("Changed for this window. Save as defaults to use these settings next time.")
             : status == SetupStatus.saved-defaults ? @tr("Defaults saved. Window overrides still take priority.")
             : (status == SetupStatus.saved-game || status == SetupStatus.overridden) && root.setup.conflict > 0
                 ? @tr("Saved. Card {} is assigned twice. Change a Pak before reopening.", root.setup.conflict)
             : status == SetupStatus.saved-game ? @tr("Saved for the next launch of this game.")
+            : status == SetupStatus.overridden && root.setup.focus == SetupAction.accessory && root.setup.ports[root.seat].next-pak == SetupChoice.transfer
+                ? @tr("Saved. The remembered Transfer Pak still takes priority. Choose another Pak on Home to replace it.")
             : status == SetupStatus.overridden ? @tr("Saved. To use this choice, clear port overrides in Game setup on Home.")
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
@@ -358,7 +361,7 @@ export component SetupPanel inherits FocusScope {
             : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.rumble
                 ? @tr("Auto offers a Rumble Pak because this game is known to use one on controller {}. Empty ports use no Pak.", root.seat + 1)
             : root.setup.game ? root.pak-hint
-            : @tr("{}\nA Transfer Pak lasts for this window. Its Game Boy save stays in the profile’s gameboy folder.", root.pak-hint);
+            : @tr("{}\nThe next game remembers this Transfer Pak. Game Boy saves stay in the profile’s gameboy folder.", root.pak-hint);
     }
 
     private property <ActionViewport> viewport: scroll.bounds;

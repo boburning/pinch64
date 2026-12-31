@@ -100,6 +100,9 @@ impl AddOn {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Played {
+    /// When a ZIP still needs the member picker, bind its Transfer Paks
+    /// to the selected image without treating the archive as a single game.
+    pub member: Option<[u8; 32]>,
     pub transfers: Transfers,
     pub path: PathBuf,
     /// SHA-256 of the normalized image in that file, before any patch, to
@@ -122,6 +125,7 @@ impl Played {
             add_on,
             digest: None,
             patched: None,
+            member: None,
             transfers: Default::default(),
         }
     }
@@ -145,6 +149,7 @@ impl Played {
         let settle = |path: &PathBuf| portable::settle(profile, path);
         Self {
             path: settle(&self.path),
+            member: self.member,
             transfers: self.transfers.clone(),
             digest: self.digest,
             patched: self.patched,
@@ -160,7 +165,10 @@ impl Played {
     }
 
     fn fits(&self) -> bool {
-        encode(&self.path).is_some()
+        (self.digest.is_some()
+            || self.member.is_some()
+            || self.transfers.iter().all(Option::is_none))
+            && encode(&self.path).is_some()
             && self.transfers.iter().all(|pak| match pak {
                 Some(Transfer::Cartridge { path, .. }) => encode(path).is_some(),
                 _ => true,
@@ -217,7 +225,7 @@ impl Recent {
         // Never trust the length of a damaged file.
         let limit = (SETTINGS.header.len()
             + 2
-            + LIMIT * (7 * (2 + 2 * LONGEST) + 68 + 4 * 33 + LONGEST_CHOICE)
+            + LIMIT * (7 * (2 + 2 * LONGEST) + 68 + 32 + 4 * 33 + LONGEST_CHOICE)
             + 1) as u64;
         file.by_ref().take(limit).read_to_end(&mut bytes)?;
         let (payload, version) = [
@@ -284,10 +292,12 @@ impl Recent {
             rest = tail;
         }
         let mut bindings = Vec::with_capacity(count);
-        for _ in 0..count {
+        for (_, source, _, _, _, _) in &games {
+            let mut bound = false;
             let mut ports: [Option<Transfer>; 4] = std::array::from_fn(|_| None);
             if version >= 8 {
                 for slot in &mut ports {
+                    bound |= rest.first().is_some_and(|tag| *tag != 0);
                     rest = match rest {
                         [0, tail @ ..] => tail,
                         [1, tail @ ..] => {
@@ -313,7 +323,16 @@ impl Recent {
                     };
                 }
             }
-            bindings.push(ports);
+            let member = if bound && source.is_none() {
+                let (selected, tail) = rest
+                    .split_first_chunk::<32>()
+                    .ok_or_else(|| SETTINGS.invalid())?;
+                rest = tail;
+                Some(*selected)
+            } else {
+                None
+            };
+            bindings.push((ports, member));
         }
         if !rest.is_empty() || platform > 1 {
             return Err(SETTINGS.invalid());
@@ -326,7 +345,8 @@ impl Recent {
             .into_iter()
             .zip(bindings)
             .map(
-                |((path, digest, patched, add_on, on, patch), ports)| Played {
+                |((path, digest, patched, add_on, on, patch), (ports, member))| Played {
+                    member,
                     transfers: ports.into(),
                     path: decode(path),
                     digest,
@@ -478,6 +498,9 @@ impl Recent {
                     }
                 }
             }
+            if game.digest.is_none() && game.transfers.iter().any(Option::is_some) {
+                payload.extend(game.member.expect("a selected image for bound cartridges"));
+            }
         }
         payload
     }
@@ -504,6 +527,7 @@ mod tests {
 
     fn at(path: &Path) -> Played {
         Played {
+            member: None,
             transfers: Default::default(),
             path: path.to_owned(),
             digest: None,
@@ -791,6 +815,7 @@ mod tests {
     fn a_game_is_listed_once_and_keeps_its_place_when_it_moves() {
         let TestProfile(profile) = &TestProfile::new();
         let game = |path: &str, digest| Played {
+            member: None,
             transfers: Default::default(),
             path: path.into(),
             digest: Some([digest; 32]),
@@ -966,6 +991,7 @@ mod tests {
     fn a_game_and_its_patched_versions_are_separate_entries() {
         let TestProfile(profile) = &TestProfile::new();
         let game = |path: &str, patch: Option<&str>| Played {
+            member: None,
             transfers: Default::default(),
             path: path.into(),
             digest: Some([1; 32]),
@@ -994,6 +1020,7 @@ mod tests {
     fn a_recent_game_keeps_each_transfer_port_and_rejects_a_partial_binding() {
         let TestProfile(profile) = &TestProfile::new();
         let mut game = at(&profile.join("game.z64"));
+        game.member = Some([22; 32]);
         game.transfers = std::sync::Arc::new([
             Some(Transfer::Empty),
             None,

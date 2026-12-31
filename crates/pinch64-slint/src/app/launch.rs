@@ -487,7 +487,7 @@ impl Desktop {
         if let Some(recent) = self.recents.games().iter().find(|known| known.is(&game)) {
             game.transfers = recent.transfers.clone();
             if game.transfers.iter().any(Option::is_some) {
-                game.digest = recent.digest;
+                game.digest = recent.digest.or(recent.member);
                 game.patched = recent.patched;
             }
         }
@@ -1291,6 +1291,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     std::fs::write(&file, text).unwrap();
     let game = root.path().join("game.z64");
     let played = Played {
+        member: None,
         transfers: Default::default(),
         path: game.clone(),
         digest: None,
@@ -1424,6 +1425,7 @@ fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
     };
     let on = Some(vec!["Health".to_owned()]);
     let played = |app: &Path| Played {
+        member: None,
         transfers: Default::default(),
         path: app.join("a.z64"),
         digest: None,
@@ -1447,6 +1449,7 @@ fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
 fn recent_and_continue_reject_a_missing_cartridge_before_rendering() {
     use super::setup::folder::tests::connect;
     use pinch64_player::{Recent, recent::Transfer};
+    use sha2::Digest;
     i_slint_backend_testing::init_no_event_loop();
     let directory = tempfile::tempdir().unwrap();
     let profile = directory.path().join("profile");
@@ -1464,6 +1467,7 @@ fn recent_and_continue_reject_a_missing_cartridge_before_rendering() {
         None,
         None,
     ]);
+    row.digest = Some(sha2::Sha256::digest(std::fs::read(&game).unwrap()).into());
     Recent::add(&profile, &row).unwrap();
     let (ui, app) = connect(&profile, false, None);
     for (source, expected) in [

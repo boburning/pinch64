@@ -1903,10 +1903,10 @@ impl Desktop {
             }
             self.progress.row_saved(next.edit_result);
         }
-        let starting = self.recents.playing().is_none();
+        let started = next.movie != MovieStatus::Watching && self.recents.started(&next);
         let recents =
             next.movie != MovieStatus::Watching && self.recents.observe(&self.profile, &next);
-        if starting && self.recents.playing().is_some() {
+        if started {
             self.player.release_transfer_overrides();
         }
         // A drive may have returned during play.
