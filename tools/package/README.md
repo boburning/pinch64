@@ -227,8 +227,10 @@ On native Windows, run
 For a local build, use `--binary target/debug/pinch64.exe --windows-session`.
 The candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
-window normally. It then starts the player with a wrong option, which must
-show a message window and exit with 2 once that is closed. Record actual guest GPU, input, native picker, audio
+window normally. Home must also open on Direct3D while `PATH` holds an
+unusable `dxcompiler.dll`, as another program can leave there. The workflow
+then starts the player with a wrong option, which must show a message window
+and exit with 2 once that is closed. Record actual guest GPU, input, native picker, audio
 device and profile upgrade coverage separately on supported machines.
 
 ### Candidate and release scope

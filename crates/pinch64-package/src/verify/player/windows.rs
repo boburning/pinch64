@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_BAD_LENGTH, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_BAD_LENGTH, ERROR_NO_MORE_FILES, HWND, INVALID_HANDLE_VALUE},
     System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
     },
@@ -86,6 +86,48 @@ fn installed_runtime(pid: u32, stage: &Path, until: Instant) -> Result<()> {
     Ok(())
 }
 
+fn opened(player: &mut Session, title: &str, until: Instant) -> Result<(u32, HWND)> {
+    let pid = player.running()?;
+    loop {
+        player.running()?;
+        if let Some(window) = visible_window(pid, Some(title))? {
+            return Ok((pid, window));
+        }
+        ensure!(Instant::now() < until, "no {title} window");
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Home opens on Direct3D with an unusable `dxcompiler.dll` on `PATH`, as
+/// another program can leave there. The runner's software adapter suffices.
+fn foreign_shader_compiler(binary: &Path, work: &Path, cwd: &Path) -> Result<()> {
+    let dir = work.join("other program");
+    fs::create_dir(&dir)?;
+    let system = PathBuf::from(std::env::var_os("SystemRoot").context("no SystemRoot")?);
+    // A valid library without the compiler's entry point.
+    fs::copy(
+        system.join("System32/version.dll"),
+        dir.join("dxcompiler.dll"),
+    )?;
+    // First, or a usable copy elsewhere on `PATH` could take its place.
+    let mut path = dir.into_os_string();
+    path.push(";");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let mut cmd = command(binary, cwd);
+    cmd.args(["--profile", "graphics"])
+        .env("SLINT_BACKEND", "winit-femtovg-wgpu")
+        .env("SLINT_WGPU_CPU", "1")
+        .env("WGPU_BACKEND", "dx12")
+        .env("PATH", path);
+    let mut player = Session::start(&mut cmd)?;
+    let until = Instant::now() + Duration::from_secs(30);
+    let (pid, hwnd) = opened(&mut player, "Pinch64", until)?;
+    request_close(pid, hwnd)?;
+    player.finish(15, 0)?;
+    println!("Home opened beside another program's shader compiler");
+    Ok(())
+}
+
 pub(super) fn run(binary: &Path, work: &Path, staged: bool, choice: Case) -> Result<()> {
     let cwd = work.join("other folder");
     fs::create_dir(&cwd)?;
@@ -108,15 +150,7 @@ pub(super) fn run(binary: &Path, work: &Path, staged: bool, choice: Case) -> Res
         }
         let mut player = Session::start(cmd.args(args))?;
         let until = Instant::now() + Duration::from_secs(30);
-        let pid = player.running()?;
-        let hwnd = loop {
-            player.running()?;
-            if let Some(window) = visible_window(pid, Some(title))? {
-                break window;
-            }
-            ensure!(Instant::now() < until, "no {title} window");
-            thread::sleep(Duration::from_millis(200));
-        };
+        let (pid, hwnd) = opened(&mut player, title, until)?;
         if staged && case == Case::Home {
             installed_runtime(pid, binary.parent().context("missing stage")?, until)?;
         }
@@ -127,6 +161,9 @@ pub(super) fn run(binary: &Path, work: &Path, staged: bool, choice: Case) -> Res
             renderer(&fs::read(&log)?)?;
         }
         println!("{title} closed with exit {code}");
+    }
+    if choice != Case::Shortcut {
+        foreign_shader_compiler(binary, work, &cwd)?;
     }
     Ok(())
 }
