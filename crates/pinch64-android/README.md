@@ -95,8 +95,10 @@ and the file identities for a consumed game and the last clean End
 can pass to the successor. A late result cannot satisfy its first Open.
 Stop accepting choices before teardown, but transfer the file identities
 only after the worker finishes any End already in flight. A confirmed
-Forget clears the shared Remember eligibility before the shortcut can
-appear empty in another activity.
+Forget clears the matching offer to Remember before the shortcut can
+appear empty in another activity. If the successor picks and cleanly
+ends the same file again, that new offer survives a late Forget. Keeping
+access still requires a separate Remember confirmation.
 
 After a failed open, both file actions stay available for retry. In a
 short window the player tightens the spacing and can omit the secondary

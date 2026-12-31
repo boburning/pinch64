@@ -3,7 +3,7 @@
 //! Compiled blocks against the interpreter on generated microcode: the full
 //! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES, RspIssueStats, RspPrepared, interpreted};
+use super::{Blocks, MAX_ENTRIES, RspIssueStats, RspPrepared, Stage, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -313,7 +313,7 @@ fn compare_cold_and_hot(seed: u64, blocks: &mut Blocks) {
     compare(seed, blocks);
     // Short random windows rarely reach the promotion threshold. Replay the
     // same program and its restore points with eligible code one run away.
-    for code in blocks.code.iter_mut().flatten() {
+    for code in &mut blocks.code {
         code.until_promotion = code.until_promotion.min(1);
     }
     compare(seed, blocks);
@@ -341,20 +341,66 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
 
+/// Have the fast engine compile every block it has met at its next start.
+fn end_cold_starts(blocks: &mut Blocks) {
+    for code in &mut blocks.code {
+        if let Stage::Cold(starts) = &mut code.stage {
+            *starts = 0;
+        }
+    }
+}
+
 /// Run one program without a pipeline, through windows of random length, and
 /// compare each window's state and words done with those of single steps.
+/// Overlays and earlier states return, some programs run over the end of IMEM,
+/// and some change where nothing runs.
 fn compare_untimed(seed: u64, blocks: &mut Blocks) {
     let mut random = Random(seed);
     let mut stepped = program(&mut random);
+    let shift = random.pick(&[0, 0, 500, 1000]);
+    let at = |index: u32| PhysicalAddress(0x0400_1000 + 4 * ((index + shift) & 0x3ff));
+    let pc = |random: &mut Random| {
+        ((random.below(u64::from(PROGRAM_WORDS)) as u32 + shift) as u16 * 4) & Rsp::PC_MASK
+    };
+    let mut overlays = [[0; PROGRAM_WORDS as usize]; 3];
+    for index in 0..PROGRAM_WORDS {
+        let original = word(&mut random, index);
+        for overlay in &mut overlays {
+            overlay[index as usize] = if random.below(20) == 0 {
+                word(&mut random, index)
+            } else {
+                original
+            };
+        }
+    }
+    stepped.pc = pc(&mut random);
     let mut candidate = stepped.clone();
+    let mut saved = stepped.clone();
     for window in 0..60 {
-        if random.below(12) == 0 {
-            let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
-            let replacement = word(&mut random, index);
-            for rsp in [&mut stepped, &mut candidate] {
-                let address = PhysicalAddress(0x0400_1000 + 4 * index);
-                assert!(rsp.write_local_word(address, replacement));
+        match random.below(12) {
+            0 => {
+                let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
+                let replacement = word(&mut random, index);
+                for rsp in [&mut stepped, &mut candidate] {
+                    assert!(rsp.write_local_word(at(index), replacement));
+                }
             }
+            1 => {
+                let overlay = random.pick(&overlays);
+                let unused = random.next() as u32;
+                for rsp in [&mut stepped, &mut candidate] {
+                    for (index, word) in (0..).zip(overlay) {
+                        assert!(rsp.write_local_word(at(index), word));
+                    }
+                    assert!(rsp.write_local_word(at(PROGRAM_WORDS + 9), unused));
+                }
+            }
+            2 => saved.clone_from(&candidate),
+            3 => {
+                stepped.clone_from(&saved);
+                candidate.clone_from(&saved);
+            }
+            _ => {}
         }
         let words = random.below(80);
         let mut expected = 0;
@@ -377,7 +423,7 @@ fn compare_untimed(seed: u64, blocks: &mut Blocks) {
         );
         if ran < words {
             // Go on elsewhere after a word that is not local.
-            let pc = random.below(u64::from(PROGRAM_WORDS)) as u16 * 4;
+            let pc = pc(&mut random);
             for rsp in [&mut stepped, &mut candidate] {
                 (rsp.pc, rsp.resume_pc, rsp.taken_slot) = (pc, None, false);
             }
@@ -392,7 +438,9 @@ fn untimed_blocks_match_single_steps_on_generated_microcode() {
     let mut blocks = enabled();
     for seed in 0..300 {
         compare_untimed(seed, &mut blocks);
-        for code in blocks.code.iter_mut().flatten() {
+        end_cold_starts(&mut blocks);
+        compare_untimed(seed, &mut blocks);
+        for code in &mut blocks.code {
             code.until_promotion = code.until_promotion.min(1);
         }
         compare_untimed(seed, &mut blocks);
@@ -431,12 +479,18 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
     for seed in 0..seeds {
         compare_cold_and_hot(seed, &mut blocks);
         compare_untimed(seed, &mut untimed);
-        for code in untimed.code.iter_mut().flatten() {
+        end_cold_starts(&mut untimed);
+        compare_untimed(seed, &mut untimed);
+        for code in &mut untimed.code {
             code.until_promotion = code.until_promotion.min(1);
         }
         compare_untimed(seed, &mut untimed);
     }
-    eprintln!("{:?}\n{:?}", blocks.stats(), untimed.stats());
+    let (blocks, untimed) = (blocks.stats(), untimed.stats());
+    eprintln!("{blocks:?}\n{untimed:?}");
+    // Interpreted blocks would agree with the interpreter without a test.
+    assert!(blocks.compiled > seeds && untimed.compiled > seeds);
+    assert!(!VECTOR_ARITHMETIC || untimed.promotions > seeds);
 }
 
 #[test]
@@ -556,9 +610,16 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
     assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
     for hot in [false, true] {
         let mut blocks = enabled();
+        for (first, second) in [(0, 0), (1, 0), (0, 1)] {
+            let mut rsp = start.clone();
+            (rsp.registers[1], rsp.registers[2]) = (first, second);
+            assert_eq!(rsp.run_untimed(20, true, &mut blocks), 20);
+        }
+        assert_eq!(blocks.stats().runs, 0);
+        end_cold_starts(&mut blocks);
         if hot {
             assert_eq!(start.clone().run_untimed(10, true, &mut blocks), 10);
-            for code in blocks.code.iter_mut().flatten() {
+            for code in &mut blocks.code {
                 code.until_promotion = code.until_promotion.min(1);
             }
         }
@@ -591,6 +652,129 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
     }
 }
 
+/// Overlays take turns in IMEM. Each one's blocks are read once, also when
+/// words that no block runs change with every load.
+#[test]
+fn returning_programs_keep_their_untimed_blocks() {
+    let mut start = Rsp::default();
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let programs = super::MAX_PROGRAMS as u32 + 2;
+    let mut load = 0;
+    for round in 0..3 {
+        for program in 1..=programs {
+            load += 1;
+            let mut rsp = start.clone();
+            for (pc, word) in [
+                (0, i_type(9, 0, 1, program)), // addiu r1, r0, program
+                (4, 0x0800_0008),              // j 0x20
+                (8, i_type(9, 2, 2, 1)),       // addiu r2, r2, 1
+                (0x20, i_type(9, 1, 3, 1)),    // addiu r3, r1, 1
+                (0x24, 0x0800_0000),           // j 0
+                (0x28, i_type(9, 4, 4, 1)),    // addiu r4, r4, 1
+                (0x800, load),
+            ] {
+                assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
+            }
+            assert_eq!(rsp.run_untimed(12, true, &mut blocks), 12);
+            assert_eq!(rsp.registers[1..5], [program, 2, program + 1, 2]);
+        }
+        if round == 0 {
+            assert_eq!(blocks.stats().compiled, 0);
+            end_cold_starts(&mut blocks);
+        }
+        // A block goes on past its jump, so both hold the program's number.
+        assert_eq!(blocks.stats().builds, 2 * u64::from(programs), "{round}");
+        assert!(blocks.programs.len() <= super::MAX_PROGRAMS);
+    }
+    let stats = blocks.stats();
+    assert_eq!(stats.compiled, 2 * u64::from(programs));
+    assert_eq!(stats.block_words, 2 * 12 * u64::from(programs));
+}
+
+/// Positions in the code don't outlive it, nor do refusals of the host's
+/// compiler leave a word undone.
+#[test]
+fn a_flush_leaves_no_untimed_start_behind() {
+    let mut start = Rsp::default();
+    for (pc, word) in [(4, 0x0800_0000), (8, i_type(9, 1, 2, 1))] {
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let run = |blocks: &mut Blocks, number: u32| {
+        let mut rsp = start.clone();
+        let word = i_type(9, 0, 1, number); // addiu r1, r0, number
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), word));
+        assert_eq!(rsp.run_untimed(6, true, blocks), 6);
+        assert_eq!(rsp.registers[1..3], [number, number + 1]);
+    };
+    let mut blocks = enabled();
+    let mut number = 8;
+    while blocks.stats().flushes < 2 {
+        number += 1;
+        run(&mut blocks, number);
+        // Compiling everything would only take longer.
+        if !(40..MAX_ENTRIES - 40).contains(&blocks.code.len()) {
+            end_cold_starts(&mut blocks);
+            run(&mut blocks, number - 7);
+            run(&mut blocks, number);
+        }
+    }
+    assert!(blocks.stats().runs > 300);
+    // The same programs again, now with other positions.
+    for numbers in [[1, 2, 3, 4], [4, 3, 2, 1]] {
+        blocks.set_enabled(false);
+        blocks.set_enabled(true);
+        for number in numbers {
+            run(&mut blocks, number);
+            end_cold_starts(&mut blocks);
+            run(&mut blocks, number);
+        }
+    }
+
+    blocks
+        .compilation
+        .attempt(|| Err(pinch64_native::CompileError::Publication("denied".into())));
+    let compiled = blocks.stats().compiled;
+    for _ in 0..2 {
+        run(&mut blocks, 1);
+        end_cold_starts(&mut blocks);
+    }
+    assert_eq!(blocks.stats().compiled, compiled);
+}
+
+#[test]
+fn the_fast_engine_compiles_a_block_only_after_its_cold_starts() {
+    let mut start = Rsp::default();
+    for (index, word) in [i_type(9, 2, 2, 1), i_type(9, 3, 3, 1), 0x0800_0000, 0]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(start.write_local_word(address, word));
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let mut rsp = start.clone();
+    let laps = u64::from(super::COLD_STARTS);
+    assert_eq!(rsp.run_untimed(4 * laps, true, &mut blocks), 4 * laps);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
+    assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 1, 1));
+    assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 1);
+
+    // The pipeline model compiles a block at its first start.
+    let mut blocks = enabled();
+    let clocks = 8;
+    assert!(start.clone().try_block(&mut blocks, clocks).is_some());
+    assert_eq!(blocks.stats().compiled, 1);
+}
+
 #[test]
 fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     let mut start = Rsp::default();
@@ -606,7 +790,9 @@ fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     let mut blocks = enabled();
     let words = super::MAX_UNTIMED_WORDS as u64;
     assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
-    for code in blocks.code.iter_mut().flatten() {
+    end_cold_starts(&mut blocks);
+    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
+    for code in &mut blocks.code {
         code.until_promotion = code.until_promotion.min(1);
     }
     let run = |start: &Rsp, blocks: &mut Blocks| {
@@ -1146,7 +1332,7 @@ fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
             assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
         }
         let clocks = ordinary.clone().try_block(&mut blocks, 32).unwrap();
-        let code = blocks.code[0].last_mut().unwrap();
+        let code = blocks.code.last_mut().unwrap();
         assert_eq!(code.until_promotion != 0, supported);
         code.until_promotion = code.until_promotion.min(1);
         let mut hot = ordinary.clone();
@@ -1213,7 +1399,7 @@ fn clipping_forwards_both_flag_halves_and_preserves_the_taken_slot() {
                 );
             }
             let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
-            let code = blocks.code[0].last_mut().unwrap();
+            let code = blocks.code.last_mut().unwrap();
             code.until_promotion = code.until_promotion.min(1);
             let before = blocks.stats();
             let mut hot = ordinary.clone();
@@ -1264,7 +1450,7 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
             assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
         }
         let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
-        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        blocks.code.last_mut().unwrap().until_promotion = 1;
         let mut hot = ordinary.clone();
         assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
         let before = blocks.stats();
@@ -1363,7 +1549,7 @@ fn compare_hot_arithmetic(with_sums: bool) {
         // several passes with the real local clock and pipeline checks.
         assert!(super::may_start(words[0]));
         rsp.try_block(&mut blocks, 100).unwrap();
-        let code = blocks.code[0].last_mut().unwrap();
+        let code = blocks.code.last_mut().unwrap();
         assert_eq!(code.until_promotion, super::PROMOTION_RUNS - 1);
         code.until_promotion = 1;
         rsp.clone_from(&raw);
@@ -1377,7 +1563,11 @@ fn compare_hot_arithmetic(with_sums: bool) {
         assert!(blocks.issue_stats().unwrap().generated > generated + 8);
         assert!(blocks.stats().transfer_words >= before.transfer_words + 2);
         assert!(blocks.stats().product_words >= before.product_words + 8);
-        let calls = blocks.code[0].last().unwrap().plan.calls.len();
+        let position = *blocks.code_at[0].last().unwrap();
+        let Stage::Ready(plan) = &blocks.code[position].stage else {
+            panic!("it ran");
+        };
+        let calls = plan.calls.len();
         assert!(blocks.stats().move_words >= before.move_words + 2);
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 4);
@@ -1431,7 +1621,7 @@ fn stopped_compilation_keeps_guarded_code_without_promoting_it() {
     start.vector.write_scalar(3, 0, 0x5ac0);
     let mut blocks = enabled();
     start.clone().try_block(&mut blocks, 4).unwrap();
-    let code = &mut blocks.code[0][0];
+    let code = &mut blocks.code[0];
     assert!(code.until_promotion > 0);
     code.until_promotion = 1;
     blocks
@@ -1883,7 +2073,7 @@ fn promoted_transfers_match_the_interpreter_at_every_element() {
         }
         let mut first = original.clone();
         let clocks = first.try_block(&mut blocks, 100).unwrap();
-        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        blocks.code.last_mut().unwrap().until_promotion = 1;
         for (load, store) in [(1, u32::MAX), (0x103, 0x80), (0xffe, 0xff9)] {
             let mut rsp = original.clone();
             rsp.registers[1] = load;
@@ -1933,7 +2123,7 @@ fn scalar_moves_alone_promote_and_keep_the_load_interlock_and_slot() {
             assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
         }
         let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
-        let code = blocks.code[0].last_mut().unwrap();
+        let code = blocks.code.last_mut().unwrap();
         assert_eq!(code.until_promotion != 0, supported);
         if supported {
             code.until_promotion = 1;
@@ -1993,7 +2183,7 @@ fn check_shuffled_transfers(load: u32, slot: u32) {
         assert_eq!(cold.helpers - before.helpers, 2);
         // Use the same promoted code with every byte offset, including
         // both kinds of wrap in the scalar address calculation.
-        let code = blocks.code[0].last_mut().unwrap();
+        let code = blocks.code.last_mut().unwrap();
         assert_eq!(code.until_promotion != 0, supported);
         if supported {
             code.until_promotion = 1;

@@ -1891,6 +1891,122 @@ fn everybody_waits_for_a_guest_whose_link_is_cut() {
     lost.take(SOON).unwrap();
 }
 
+/// Two guests' links are there, but nothing comes from their machines. Everybody
+/// waits until they go on or the host does without them, and hears nothing
+/// before it asks.
+#[test]
+fn a_host_goes_on_without_silent_guests_only_when_told() {
+    let (_cables, mut rooms) = party(3, 2);
+    let none = [false; 4];
+    let last_two = [false, false, true, true];
+    let controllers = |request| std::array::from_fn(|port| pad(port, request));
+    // The other two take what they can, and then wait for request `stops`.
+    let wait = |rooms: &mut [Room], stops: u32| {
+        for request in stops - 2..stops {
+            all(&mut rooms[..2], request, shared(4, request, 2, &[]));
+        }
+        let begun = Instant::now();
+        for room in &mut rooms[..2] {
+            room.submit(controllers(stops));
+        }
+        assert_eq!(rooms[0].take(Duration::from_secs(3)), None);
+        assert_eq!(rooms[0].silent_ports(), none);
+        // It comes too early.
+        rooms[0].go_on();
+        news(&rooms[0], |room| room.silent_ports() == last_two);
+        let waited = begun.elapsed();
+        assert!(waited >= Duration::from_secs(5), "{waited:?}");
+        assert!(waited < Duration::from_secs(8), "{waited:?}");
+        for room in rooms {
+            assert_eq!((room.away_ports(), room.departed()), (none, None));
+        }
+    };
+    for request in 0..5 {
+        all(&mut rooms, request, shared(4, request, 2, &[]));
+    }
+    wait(&mut rooms, 7);
+    // A guest can't tell who it waits for, or go on without them.
+    assert_eq!(rooms[1].silent_ports(), none);
+    rooms[1].go_on();
+    // One of them answers, and then the other one.
+    for request in 5..8 {
+        rooms[2].submit(controllers(request));
+        if request < 7 {
+            assert_eq!(rooms[2].take(SOON), Some(shared(4, request, 2, &[])));
+        }
+    }
+    let last = [false, false, false, true];
+    news(&rooms[0], |room| room.silent_ports() == last);
+    for request in 5..7 {
+        assert_eq!(step(&mut rooms[3], request), shared(4, request, 2, &[]));
+    }
+    rooms[3].submit(controllers(7));
+    for room in &mut rooms {
+        assert_eq!(room.take(SOON), Some(shared(4, 7, 2, &[])));
+        assert_eq!(room.silent_ports(), none);
+    }
+    wait(&mut rooms, 10);
+    rooms[0].go_on();
+    assert_eq!(rooms[0].silent_ports(), none);
+    let rests = [(2, 8), (3, 8)];
+    let mut silent = rooms.split_off(2);
+    for room in &mut rooms {
+        assert_eq!(room.take(SOON), Some(shared(4, 10, 2, &rests)));
+    }
+    for request in 11..16 {
+        all(&mut rooms, request, shared(4, request, 2, &rests));
+    }
+    for room in &rooms {
+        news(room, |room| room.gone_ports() == last_two);
+        assert_eq!((room.away_ports(), room.departed()), (none, None));
+    }
+    // They hear it, and can play on alone.
+    for room in &mut silent {
+        news(room, |room| room.departed() == Some(Reason::Left));
+        for request in 8..20 {
+            step(room, request);
+        }
+    }
+}
+
+/// The time counts from when the host itself began to wait, and again from when
+/// the link came back.
+#[test]
+fn a_host_does_not_call_a_guest_silent_that_had_no_time_to_answer() {
+    let (cable, mut ours, mut theirs) = cabled();
+    for request in 0..3 {
+        both(&mut ours, &mut theirs, request);
+    }
+    // The host stands still, as in a pause.
+    std::thread::sleep(Duration::from_millis(5200));
+    assert_eq!(ours.silent_ports(), [false; 4]);
+    for request in 3..6 {
+        ours.submit(std::array::from_fn(|port| pad(port, request)));
+        let taken = ours.take(Duration::from_millis(300));
+        assert_eq!(taken.is_some(), request < 5);
+    }
+    assert_eq!(ours.silent_ports(), [false; 4]);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    assert_eq!(ours.silent_ports(), [false; 4]);
+    let back = Instant::now();
+    cable.cut(false);
+    until_away(&ours, false);
+    assert_eq!(ours.silent_ports(), [false; 4]);
+    news(&ours, |room| room.silent_ports() == GUEST);
+    let waited = back.elapsed();
+    assert!(waited >= Duration::from_secs(5), "{waited:?}");
+    // Its link is cut just as the host goes on without it.
+    cable.cut(true);
+    ours.go_on();
+    assert!(ours.take(SOON).is_some());
+    assert_eq!(ours.departed(), Some(Reason::Lost));
+    assert_eq!((ours.away(), theirs.departed()), (false, None));
+    cable.cut(false);
+    news(&theirs, |room| room.departed() == Some(Reason::Left));
+}
+
 #[test]
 fn everybody_pauses_restarts_and_parts_at_the_same_request() {
     let (_cables, mut rooms) = party(3, 1);

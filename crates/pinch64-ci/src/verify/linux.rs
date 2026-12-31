@@ -23,6 +23,7 @@ pub fn player() -> Result<()> {
         &[
             "surface_tests::desktop_controls_on_the_semantic_backend",
             "dbus_tests::desktop_replies_keep_their_serial_across_extension_fields",
+            "dbus_tests::registration::a_screen_reader_gets_answers_while_the_player_registers",
             "dbus_tests::reserved_and_mistyped_fields_still_fail_validation",
         ],
     )

@@ -786,7 +786,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     if let Some(clock) = clock {
         assert!(
             session.set_cartridge_clock(clock),
-            "a booted session with a clock accepts a whole-second state"
+            "a booted session with a clock accepts a validated clock state"
         );
     }
     let mut late = [0; 4];
@@ -1188,9 +1188,7 @@ pub(super) fn booted(
         expansion_pak: hardware.expansion_pak,
         eeprom_mode: hardware.eeprom_mode,
         save,
-        clock: session
-            .cartridge_clock()
-            .map(|clock| Start::clock_blocks(&clock)),
+        clock: session.cartridge_clock().map(Box::new),
         pak,
         ports: [second, third, fourth],
     }

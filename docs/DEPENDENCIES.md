@@ -369,6 +369,7 @@ and lockfiles for routine version and feature changes.
 | `slint` | `pinch64-slint` | Desktop window, accessibility and presentation. Winit, FemtoVG/WGPU and software. Versioned unstable APIs need coordinated updates. | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build`, `i-slint-backend-testing` | `pinch64-slint` | Build-time UI compiler and test-only backend. Default build features and test-only `renderer-software`. | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers. Use the portal and Wayland parent on Linux. | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
+| `accesskit`, `accesskit_unix` with [local registration patch](../third_party/accesskit_unix-0.24.2/PINCH64.md) | Slint on Linux, `pinch64-slint` tests | Answer screen readers from the moment the player registers. The direct entries are test-only. | Apache-2.0 selected | [AccessKit](https://github.com/AccessKit/accesskit) |
 | `zbus` | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play. No defaults. `async-io`, and test-only `p2p`. | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
 | `futures-lite` | `pinch64-slint` | Read Linux settings signals asynchronously. | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
 | `async-io`, `x11rb`, `url` | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad. Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb`. | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
@@ -678,8 +679,9 @@ and lockfiles for routine version and feature changes.
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
   M5-05 verifies the notices and corresponding source for the actual package,
-  including linked native code and runtime libraries. The temporary Cargo patch
-  is [rfd](../third_party/rfd-0.18.0/PINCH64.md).
+  including linked native code and runtime libraries. The temporary Cargo patches
+  are [accesskit_unix](../third_party/accesskit_unix-0.24.2/PINCH64.md) and
+  [rfd](../third_party/rfd-0.18.0/PINCH64.md).
   There are no Cargo git sources. For derived inputs check the corresponding
   source and license.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
@@ -760,14 +762,17 @@ The desktop player also carries the [rfd 0.18.0 cleanup patch](../third_party/rf
 for the native Wayland export lifetime defect (#2261) and registry reuse
 ([#2275](https://github.com/boburning/pinch64/issues/2275)). Only Linux enables
 Wayland. The Windows backend is unchanged. Remove the patch on a compatible
-upstream #2261 fix and recheck #2275 separately. Cargo Deny does not apply
-registry advisories to a local path.
+upstream #2261 fix and recheck #2275 separately.
+The [accesskit_unix 0.24.2 registration patch](../third_party/accesskit_unix-0.24.2/PINCH64.md)
+lets the player answer a screen reader from its first question
+([#2547](https://github.com/boburning/pinch64/issues/2547)). Its record states
+when to remove it. Cargo Deny does not apply registry advisories to a local path.
 [CI](../crates/pinch64-package/src/advisories.rs) verifies the single resolved source and tree
-hash on every run. The advisory lookup below compares the upstream entries in
-the same RustSec database, including the absence of any rfd notice in the
-reviewed revision. Reassess any changed or new notice
+hash of each patch on every run. The advisory lookup below compares the upstream entries in
+the same RustSec database, including the absence of any rfd or accesskit_unix
+notice in the reviewed revisions. Reassess any changed or new notice
 before updating those hashes. Track removal in
-[#2261](https://github.com/boburning/pinch64/issues/2261).
+[#2261](https://github.com/boburning/pinch64/issues/2261) and #2547.
 
 On the M0-04 graph, with RustSec advisory database revision `3fb8d8a`
 (2026-12-07), cargo-deny reported `advisories ok, bans ok, licenses ok,
@@ -2291,14 +2296,15 @@ locks with that note or refresh them in the trial. Check product alerts
 separately. [Two-player rooms](MULTIPLAYER.md#two-player-rooms) adopted Quinn
 in the maintained workspace.
 
-Renovate scans the [rfd cleanup patch](../third_party/rfd-0.18.0/PINCH64.md)
-but skips routine proposals from its manifest. CI pins the copied declarations,
-and Cargo treats this excluded crate as a separate workspace. Even an in-range
+Renovate scans the [rfd](../third_party/rfd-0.18.0/PINCH64.md) and
+[accesskit_unix](../third_party/accesskit_unix-0.24.2/PINCH64.md) patches
+but skips routine proposals from their manifests. CI pins the copied declarations,
+and Cargo treats each excluded crate as a separate workspace. Even an in-range
 update there targets a different lockfile. Use Monday workspace maintenance or
 a targeted update from the repository root for compatible versions. Keep
 vulnerability alerts enabled and check fixes against the full workspace graph.
-Remove the file-specific rule with the patch in
-[#2261](https://github.com/boburning/pinch64/issues/2261).
+Remove each file from the rule with its patch
+([#2261](https://github.com/boburning/pinch64/issues/2261), #2547).
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler

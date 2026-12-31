@@ -228,7 +228,8 @@ The next word is `buffered-eeprom` only for a buffered launch. Replay
 requires the same EEPROM mode. Then come `save SHA256` for a save file read
 at boot, `clock HEX` with a
 cartridge clock's three blocks at boot (48 hexadecimal digits; see the Clock
-row), and
+row), optionally followed by `ticks N` for the elapsed guest ticks in a
+partial second, and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
 included), or `rumble` for a Rumble Pak, then `port P pak SHA256` or `port P
 rumble` for each of controllers 2–4 that holds a Pak, in port order. A save file that holds a blank board still counts as a save file.

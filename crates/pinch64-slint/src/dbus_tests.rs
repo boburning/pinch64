@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! D-Bus header field compatibility for the Linux desktop clients.
-//! Exercise the linked decoder in memory without a session bus.
+//! D-Bus compatibility of the linked Linux desktop clients, without a session bus.
+
+mod registration;
 
 use zbus::{
     Message,

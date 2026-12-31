@@ -671,6 +671,16 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   program that ended without a word leaves the other player waiting until
   that one chooses too. A guest that the host hears before it noticed the
   break is refused and tries again.
+- **A silent guest.** A computer can stop running the game while its link
+  lives on. The host is offered the same choice then, once the game has stood
+  still for that guest for 5 seconds. That is as long as it takes to notice a
+  cut link, so the host waits equally long for either, and a short hitch
+  offers nobody up. Nobody is dropped without that choice, because a slow
+  computer or link can look the same. If the missing controllers come, the
+  offer ends and the game goes on where it stood. The guest that is given up
+  hears that the room is over. A guest whose host is silent can only wait or
+  leave: with more computers, the host can itself wait for another guest. A guest that
+  sends one entry in just under 5 seconds is never offered up.
 - **Parting.** When the other player leaves, or this one goes on alone, the
   remaining entries apply and then the other's ports stay connected
   with the controllers at rest. With two players no agreement is needed:
@@ -720,7 +730,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   because it seems far longer for a while after a computer stood still.
   Otherwise it is not known: that can be a link or a computer that stood
   still now and then. The first two seconds after a start and the time while
-  a link is cut are left out. In a wait of a quarter second, a player who has
+  a link is cut or a guest is silent are left out. In a wait of a quarter second, a player who has
   acknowledged every entry by then and gives none itself has a computer that
   is behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
@@ -881,16 +891,18 @@ them, with one player on each computer that joins if there are several. What
 - **A cut link.** Everybody waits until the guest is back or the host goes on
   without it. The host tells the other guests whose link it is, again every
   quarter second. They can only leave.
+- **Silent guests.** The host alone is offered to go on without them. Only
+  those whose own controllers are missing count, not others who wait for them
+  too. It gives up everyone who is away or silent at that moment.
 - **A guest who breaks the protocol.** The host refuses whatever the others
-  would, before it passes it on, so only that guest is out. One whose link lives
-  but who stands still holds everybody up until it goes or the host leaves.
+  would, before it passes it on, so only that guest is out.
 - **A host who leaves.** The room is over. Each guest can play on alone.
 - **Load and reserve.** The host tells each guest the highest load and the
   least reserve of all the others. The player with the least reserve falls
   back until it has as much as the next.
 
 Tests over loopback cover rooms of two, three and four with lost datagrams, a
-cut link, departures, pauses, restarts and a machine that differs. A model
+cut link, silent guests, departures, pauses, restarts and a machine that differs. A model
 without sockets covers links that lose, repeat and reorder. Nothing here was
 tried between physical computers, or for its speed.
 

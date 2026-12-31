@@ -64,6 +64,29 @@ class DocumentChoiceTest {
     }
 
     @Test
+    fun lateForgetPreservesANewerCleanEndOfTheSameDocument() {
+        val file = GameFile("content://test/game", byteArrayOf(42))
+        for (playedHere in listOf(true, false)) {
+            val old = foregroundChoices()
+            if (playedHere) {
+                old.consume(file)
+                old.gameClosed(true)
+            }
+            val request = checkNotNull(old.begin())
+            assertTrue(old.dispatch(request, ready = true, shortcut = true))
+
+            // Forget passed its cancellation check. While Android releases
+            // the grant, the successor uses the ordinary picker independently.
+            val fresh = old.replacement().apply { setForeground(true) }
+            val selectedAgain = file.copy()
+            fresh.consume(selectedAgain)
+            fresh.gameClosed(true)
+            old.forget(file.copy())
+            assertSame(selectedAgain, fresh.lastPlayed())
+        }
+    }
+
+    @Test
     fun replacementRejectsThePreviousPickerEvenDuringAnotherOpen() {
         val old = DocumentChoice()
         old.setForeground(true)
