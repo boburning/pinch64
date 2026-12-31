@@ -63,6 +63,7 @@ pub(super) fn evidence(
     require_segment: bool,
 ) -> Result<Value> {
     let stats = report.as_object_mut().unwrap().remove("rsp_blocks");
+    let fast = report["engine"] == "fast";
     if stats.is_none() {
         ensure!(!requested, "requested RSP block evidence is missing");
     } else {
@@ -70,7 +71,7 @@ pub(super) fn evidence(
     }
     let total = stats
         .as_ref()
-        .map(|stats| validate(stats, mode, require_segment))
+        .map(|stats| validate(stats, fast, mode, require_segment))
         .transpose()?
         .flatten();
     let fraction = total.filter(|&count| count > 0).map(|count| {
@@ -87,7 +88,12 @@ pub(super) fn evidence(
 
 // Check every u64 before using it. Widen sums and signed differences so a
 // bogus near-limit counter cannot wrap into a plausible set of observations.
-fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<Option<u64>> {
+fn validate(
+    stats: &Value,
+    fast: bool,
+    mode: Option<Mode>,
+    require_segment: bool,
+) -> Result<Option<u64>> {
     ensure!(schema(stats), "unsupported rsp_blocks schema");
     let enabled = stats["enabled"] == true;
     ensure!(
@@ -115,7 +121,8 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
 
     // Replacing a compiled plan needs its original helpers, and a generated
     // vector word needs such a replacement. The Fast engine can finish a plan
-    // that never runs. Scalar calls cover distinct words.
+    // that never runs, and its replacements can also just be longer, which
+    // needs only a run of the original. Scalar calls cover distinct words.
     let promotions = counter("promotions");
     let vectors: i128 = VECTORS.into_iter().map(counter).sum();
     let compiled = counter("compiled");
@@ -128,7 +135,7 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
             && (runs > 0) == (clocks > 0)
             && (runs == 0 || initial > 0)
             && initial <= counter("builds")
-            && promotions <= initial.min(helpers)
+            && promotions <= initial.min(if fast { runs } else { helpers })
             && (vectors == 0 || promotions > 0)
             && (stats.get("promotions").is_none() || calls <= runs)
             && runs <= host_min + helpers
@@ -154,10 +161,13 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
         })?);
     }
     let [generated, committed_helpers, jumps, outside] = issues;
+    // A direct J ends a block, except in the Fast engine's longer plans.
+    let jump_runs = if fast { jumps.min(1) } else { jumps };
     ensure!(
         (generated <= vectors || calls > 0)
             && committed_helpers <= helpers
-            && jumps <= runs.min(generated + committed_helpers)
+            && jump_runs <= runs
+            && jumps <= generated + committed_helpers
             && host_min.max(generated) + helpers + jumps <= words,
         "inconsistent RSP issue accounting"
     );
@@ -170,7 +180,7 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
         ensure!(
             inside != 1
                 && discarded != 1
-                && i128::from(inside > 0).max(jumps) + i128::from(discarded > 0) <= runs,
+                && i128::from(inside > 0).max(jump_runs) + i128::from(discarded > 0) <= runs,
             "inconsistent RSP block runs"
         );
         // Each pair needs both units. Transfers are scalar. Moves and

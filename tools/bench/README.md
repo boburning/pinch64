@@ -3555,7 +3555,9 @@ blocks disabled. Host work must fit in `block_words`, including helpers,
 generated vector words and discarded leads. At most two words fit per
 block clock. A pair cannot cross a block boundary or include a delay slot.
 Generated vector work can run without a scalar segment.
-Each direct J resolved by a block exit needs a committed slot. Older executables may
+Each direct J resolved by a block exit needs a committed slot. A block holds
+at most one such J, except on the Fast engine, whose longer plans follow
+jumps. Such a plan can also replace one that had no helpers. Older executables may
 have no vector counters. Subsequent formats added `promotions` with
 `product_words`, then `transfer_words`, `sum_words` and `select_words`.
 Next came `logic_words` and `move_words` together. The current format adds
