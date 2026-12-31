@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod apk;
+mod export;
 mod reports;
 
 use crate::{checkout, digest, nonce};
@@ -45,7 +46,13 @@ fn build(cmd: &mut Command, stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn configuration(sdk: &Path, host: &Path, game: bool, stop: &AtomicBool) -> Result<Value> {
+fn configuration(
+    sdk: &Path,
+    host: &Path,
+    game: bool,
+    stop: &AtomicBool,
+    export: Option<&mut export::GameApk>,
+) -> Result<Value> {
     // A missing task or NO-SOURCE cannot recycle an old report. Use only
     // lowercase hexadecimal in the name accepted by Gradle's checkDir.
     let name = format!("check-{}", nonce()?);
@@ -78,8 +85,13 @@ fn configuration(sdk: &Path, host: &Path, game: bool, stop: &AtomicBool) -> Resu
     )?;
     let mut result = reports::inspect(dir.path(), game)?;
     let apk = dir.path().join("outputs/apk");
-    result["debug"] = apk::inspect(&apk.join("debug/app-debug.apk"), sdk, game, dir.path())?;
-    if !game {
+    let debug = apk.join("debug/app-debug.apk");
+    result["debug"] = apk::inspect(&debug, sdk, game, dir.path())?;
+    if game {
+        if let Some(export) = export {
+            export.stage(&debug)?;
+        }
+    } else {
         result["release_unsigned"] = apk::inspect(
             &apk.join("release/app-release-unsigned.apk"),
             sdk,
@@ -91,7 +103,7 @@ fn configuration(sdk: &Path, host: &Path, game: bool, stop: &AtomicBool) -> Resu
     Ok(result)
 }
 
-fn verify(revision: &str, result: &mut Value) -> Result<()> {
+fn verify(revision: &str, game_apk: Option<&Path>, result: &mut Value) -> Result<()> {
     ensure!(
         cfg!(all(target_os = "linux", target_arch = "x86_64")),
         "Run the APK check on x86-64 Linux"
@@ -101,6 +113,7 @@ fn verify(revision: &str, result: &mut Value) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     let stop = AtomicBool::new(false);
     checkout(revision, true)?;
+    let mut export = game_apk.map(export::GameApk::new).transpose()?;
     let sdk = env::var_os("ANDROID_HOME")
         .filter(|v| !v.is_empty())
         .context("Set ANDROID_HOME")?;
@@ -117,17 +130,20 @@ fn verify(revision: &str, result: &mut Value) -> Result<()> {
         &stop,
     )?;
     result["host_sha256"] = json!(digest(&host)?);
-    for (name, game) in [("diagnostic", false), ("game", true)] {
-        result[name] = configuration(&sdk, &host, game, &stop)?;
-    }
+    result["diagnostic"] = configuration(&sdk, &host, false, &stop, None)?;
+    result["game"] = configuration(&sdk, &host, true, &stop, export.as_mut())?;
     dir.close()?;
     ensure!(!stop.load(Ordering::Relaxed), "Build interrupted");
-    checkout(revision, true)
+    checkout(revision, true)?;
+    if let Some(export) = export {
+        export.publish(&result["game"]["debug"]["apk_sha256"], &stop)?;
+    }
+    Ok(())
 }
 
-pub fn run(revision: &str) -> ExitCode {
+pub fn run(revision: &str, game_apk: Option<&Path>) -> ExitCode {
     let mut result = json!({"revision":revision,"outcome":"failed"});
-    let status = match verify(revision, &mut result) {
+    let status = match verify(revision, game_apk, &mut result) {
         Ok(()) => {
             result["outcome"] = json!("pass");
             ExitCode::SUCCESS

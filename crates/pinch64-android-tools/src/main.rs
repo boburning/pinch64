@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
@@ -28,7 +28,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Task {
     /// Check both configurations in fresh directories on prepared x86-64 Linux.
-    Check { revision: String },
+    Check {
+        revision: String,
+        /// Keep the verified game debug APK in a new file outside the checkout.
+        #[arg(long, value_name = "FILE")]
+        game_apk: Option<PathBuf>,
+    },
     /// Install or reuse the diagnostic and verify neutral input on an authorized Linux USB device.
     #[cfg(target_os = "linux")]
     Smoke(smoke::Options),
@@ -85,7 +90,7 @@ fn checkout(revision: &str, renderer: bool) -> Result<()> {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Task::Check { revision } => check::run(&revision),
+        Task::Check { revision, game_apk } => check::run(&revision, game_apk.as_deref()),
         #[cfg(target_os = "linux")]
         Task::Smoke(options) => options.run(),
     }
