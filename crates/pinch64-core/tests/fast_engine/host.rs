@@ -503,7 +503,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     const SLOT: u32 = 0x200;
     const OTHER_PAGE: u32 = 0x1300;
     const FAR_CALL: u32 = 3 << 26 | FAR_STEP >> 2 & 0x03ff_ffff;
-    let rounds: [(&str, Vec<u32>); 18] = [
+    let rounds: [(&str, Vec<u32>); 19] = [
         ("nothing more", vec![]),
         (
             "a running RSP",
@@ -515,6 +515,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 immediate(ADDIU, 0, T7, 0),
             ],
         ),
+        ("an RSP that stops", vec![]),
         ("a step in the bank of the picture", vec![FAR_CALL, 0]),
         ("sound beside a picture in a bank of its own", vec![]),
         (
@@ -548,7 +549,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 immediate(SW, T4, T7, SLOT),
                 immediate(BNE, T2, 0, 5),
                 immediate(LW, T4, T7, OTHER_PAGE),
-                immediate(SLTIU, T7, T2, 3),
+                immediate(SLTIU, T7, T2, 5),
                 addu(T7, T7, T2),
                 immediate(SW, T4, T7, OTHER_PAGE),
                 0,
@@ -620,6 +621,20 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 let mut in_pass = Vec::new();
                 match *name {
                     "a running RSP" => put(&mut in_pass, 0xa404, 0x10, &[1]),
+                    "an RSP that stops" => {
+                        // Another page for each wait, which only the record of
+                        // written pages remembers.
+                        in_pass.extend([
+                            immediate(ANDI, S1, T7, 0x3f),
+                            T7 << 16 | T7 << 11 | 12 << 6, // sll
+                            addu(T7, T7, T4),
+                            immediate(SW, T7, 0, 0x2000),
+                        ]);
+                        // It sends sooner, then runs BREAK before the jump.
+                        put(&mut in_pass, 0xa400, 0x1008, &[immediate(ANDI, 1, 2, 0x3f)]);
+                        put(&mut in_pass, 0xa400, 0x102c, &[0xd, 2 << 26, 0]);
+                        put(&mut in_pass, 0xa404, 0x10, &[1]);
+                    }
                     name if name.starts_with("sound") => {
                         // About 44 kHz, from a page that no round writes or
                         // around the word at `MASK`.
@@ -680,7 +695,9 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                         }
                         let sums = [S0, S1, S2, S4].map(|at| run.register(at));
                         let sound = format!("{:?}", run.machine.take_audio());
-                        seen.push((sums, sound, run.machine.state_digest()));
+                        let written = run.machine.take_rdram_writes_for_rdp();
+                        assert_eq!(written.is_some(), index > 0, "{name}");
+                        seen.push((sums, sound, written, run.machine.state_digest()));
                     }
                     seen
                 };

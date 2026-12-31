@@ -154,6 +154,15 @@ impl Machine {
     /// After an ERET that lets the slice go on. Returns the instructions that
     /// passed.
     pub(super) fn pass_yields(&mut self, request: &RunRequest, retired: u64) -> u64 {
+        // A running RSP can act at any time, so look again once it has stopped.
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+        {
+            self.leave_yields();
+            return 0;
+        }
         let (now, pc) = (self.cpu.time.ticks(), self.cpu.pc.0);
         let yields = &mut self.yields;
         if yields.pc != pc {
@@ -172,11 +181,7 @@ impl Machine {
         }
         let same = !yields.broken
             && yields.gpr == self.cpu.gpr
-            && self.fast.as_ref().is_some_and(|fast| fast.traffic == 0)
-            && !self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::cpu_clock_active);
+            && self.fast.as_ref().is_some_and(|fast| fast.traffic == 0);
         if !same || !self.compare_round(retired) {
             let yields = &mut self.yields;
             yields.tries -= 1;
@@ -271,10 +276,10 @@ impl Machine {
             return;
         }
         let written = written.to_vec();
-        let pages = pages(&written)
-            .flat_map(|page| &self.ram[page])
-            .copied()
-            .collect();
+        let mut bytes = Vec::with_capacity(Yields::PAGES as usize * WRITTEN_PAGE_BYTES);
+        for page in pages(&written) {
+            bytes.extend_from_slice(&self.ram[page]);
+        }
         self.yields.kept = Some(Box::new(Kept {
             time: self.cpu.time.ticks(),
             retired,
@@ -282,7 +287,7 @@ impl Machine {
             round: None,
             state: self.round_state(),
             written,
-            pages,
+            pages: bytes,
         }));
     }
 
@@ -388,7 +393,14 @@ impl Machine {
 
 /// The byte ranges of the pages marked.
 fn pages(marked: &[u64]) -> impl Iterator<Item = std::ops::Range<usize>> {
-    (0..64 * marked.len())
-        .filter(|page| marked[page / 64] >> (page % 64) & 1 != 0)
+    marked
+        .iter()
+        .enumerate()
+        .flat_map(|(index, &word)| {
+            // Each step clears the lowest bit.
+            std::iter::successors(Some(word), |word| Some(word & word.wrapping_sub(1)))
+                .take_while(|&word| word != 0)
+                .map(move |word| 64 * index + word.trailing_zeros() as usize)
+        })
         .map(|page| page * WRITTEN_PAGE_BYTES..(page + 1) * WRITTEN_PAGE_BYTES)
 }
