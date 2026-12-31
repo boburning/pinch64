@@ -140,6 +140,8 @@ pub mod tests {
         let profile = app.join(pinch64_player::PORTABLE_PROFILE);
         let ordinary = folder.path().join("Pinch64");
         let game = |root: &std::path::Path| Played {
+            member: None,
+            transfers: Default::default(),
             path: root.join("a.z64"),
             digest: None,
             patched: None,

@@ -9,7 +9,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use pinch64_player::{
-    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent, can_go_on,
+    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent,
+    can_resume_recent,
 };
 use slint::{Model, ModelRc, VecModel};
 
@@ -39,6 +40,26 @@ fn look(game: &Played) -> Look {
         own,
         played: own.or(game.patched),
         cheats: add_on.and_then(AddOn::cheats).is_some(),
+    }
+}
+
+/// A picture can be shared across several rows with different cartridges.
+/// Retain file choices but avoid copying lists of enabled cheats for this check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Offer {
+    image: Look,
+    patch: Option<PathBuf>,
+    cheats: Option<PathBuf>,
+    transfers: pinch64_player::recent::Transfers,
+}
+
+fn offer(game: &Played) -> Offer {
+    let add_on = game.add_on.as_ref();
+    Offer {
+        image: look(game),
+        patch: add_on.and_then(AddOn::patch).map(Path::to_owned),
+        cheats: add_on.and_then(AddOn::cheats).map(Path::to_owned),
+        transfers: game.transfers.clone(),
     }
 }
 
@@ -163,8 +184,8 @@ pub(super) struct Recents {
     looked_at: Option<Played>,
     /// The games to offer going on in and where they start when they open, as
     /// of the last look, and the look under way. Opening the game checks again.
-    going_on: Vec<(Look, Chosen)>,
-    going_on_look: Option<Job<(), Vec<(Look, Chosen)>>>,
+    going_on: Vec<(Offer, Chosen)>,
+    going_on_look: Option<Job<(), Vec<(Offer, Chosen)>>>,
     profile: PathBuf,
     wake: Wake,
 }
@@ -226,14 +247,15 @@ impl Recents {
         for file in self.recent.games().iter().flat_map(files) {
             self.checks.look(file);
         }
-        let games: Vec<_> = self.games().iter().map(look).collect();
+        let games: Vec<_> = self.games().iter().map(offer).collect();
         let profile = self.profile.clone();
         let find = move || {
             let games = games.into_iter().filter_map(|game| {
-                let played = game.played?;
+                let played = game.image.played?;
                 // One that can't be used counts as none.
                 let start = || Chosen::load(&profile, played).unwrap_or_default();
-                can_go_on(&profile, &played, game.cheats).then(|| (game, start()))
+                can_resume_recent(&profile, &played, game.image.cheats, Some(&game.transfers))
+                    .then(|| (game, start()))
             });
             games.collect()
         };
@@ -247,7 +269,7 @@ impl Recents {
     /// This offered point failed a closer check. A new look can offer it
     /// again; for now only a new, explicit choice of Beginning may use it.
     pub(super) fn refuse_left_off(&mut self, game: &Played) {
-        let refused = look(game);
+        let refused = offer(game);
         self.going_on.retain(|(offered, _)| *offered != refused);
         self.project();
     }
@@ -257,11 +279,12 @@ impl Recents {
     pub(super) fn left_off(&self, row: usize) -> Option<(Played, [u8; 32])> {
         let game = self.games().get(row)?;
         let look = look(game);
-        self.offered(&look)?;
+        self.offered(game)?;
         look.played.map(|played| (game.clone(), played))
     }
 
-    fn offered(&self, look: &Look) -> Option<Chosen> {
+    fn offered(&self, row: &Played) -> Option<Chosen> {
+        let look = &offer(row);
         let offered = self.going_on.iter().find(|(game, _)| game == look);
         offered.map(|(_, start)| *start)
     }
@@ -471,6 +494,14 @@ impl Recents {
         self.starting.as_ref()?.0.add_on.as_ref()
     }
 
+    /// A launch consumes the Home choice even when history cannot be written.
+    pub(super) fn started(&self, view: &Observation) -> bool {
+        self.starting.is_some()
+            && matches!(view.phase, Phase::Playing | Phase::Paused)
+            && view.picture != Picture::Refused
+            && !(view.phase == Phase::Playing && view.picture == Picture::Starting)
+    }
+
     /// Follow one observation. True when the list changed.
     pub(super) fn observe(&mut self, profile: &Path, view: &Observation) -> bool {
         let (phase, pending) = (view.phase, view.pending);
@@ -482,7 +513,7 @@ impl Recents {
             self.playing = None;
         }
         match phase {
-            _ if self.starting.is_none() || !self.readable => answered,
+            _ if self.starting.is_none() => answered,
             // Whether it can start shows in its first moments.
             Phase::Playing if view.picture == Picture::Starting => answered,
             Phase::Playing | Phase::Paused if view.picture == Picture::Refused => {
@@ -491,6 +522,12 @@ impl Recents {
             }
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
+                if !self.readable {
+                    return answered;
+                }
+                game.transfers = view.transfers.clone();
+                game.member = (several && game.transfers.iter().any(Option::is_some))
+                    .then_some(view.source_digest);
                 game.digest = (!several).then_some(view.source_digest);
                 let patch = game.add_on.as_ref().and_then(AddOn::patch);
                 game.patched = patch.map(|_| view.save_digest);
@@ -700,7 +737,7 @@ impl Recents {
                     },
                     found: gone.is_none(),
                     continues: gone.is_none() && self.left_off(row).is_some(),
-                    start: self.offered(&look(game)).unwrap_or_default().into(),
+                    start: self.offered(game).unwrap_or_default().into(),
                 }
             })
             .collect()
@@ -718,6 +755,8 @@ mod tests {
 
     fn at(path: &Path) -> Played {
         Played {
+            member: None,
+            transfers: Default::default(),
             path: path.to_owned(),
             digest: None,
             patched: None,
@@ -790,8 +829,8 @@ mod tests {
             Recent::add(profile, game).unwrap();
         }
         let mut recents = load(profile);
-        let answer = |recents: &mut Recents, looks: Vec<Look>| {
-            let looks = looks.into_iter().map(|look| (look, Chosen::LeftOff));
+        let answer = |recents: &mut Recents, looks: Vec<Played>| {
+            let looks = looks.iter().map(|game| (offer(game), Chosen::LeftOff));
             let looks: Vec<_> = looks.collect();
             let look = Job::start((), recents.wake.clone(), move || looks);
             recents.going_on_look = Some(look);
@@ -813,11 +852,11 @@ mod tests {
         }
         assert_eq!(answer(&mut recents, Vec::new()), [false; 3]);
         assert!(recents.left_off(0).is_none());
-        let offered = vec![look(&patched)];
+        let offered = vec![patched.clone()];
         assert_eq!(answer(&mut recents, offered), [false, true, false]);
         assert_eq!(recents.left_off(1), Some((patched.clone(), PATCHED)));
         // An older entry has no digest of what its patch made.
-        let all = vec![look(&plain), look(&patched), look(&older)];
+        let all = vec![plain.clone(), patched.clone(), older.clone()];
         assert_eq!(answer(&mut recents, all.clone()), [true, true, false]);
         assert_eq!(recents.left_off(0), Some((plain, ID)));
         assert!(recents.left_off(3).is_none());
@@ -1110,7 +1149,10 @@ mod tests {
         let mut recents = load(profile);
         assert!(!recents.readable() && recents.games().is_empty());
         recents.opening(Some(at(&game)));
-        assert!(!recents.observe(profile, &seen(Phase::Playing, Pending::None)));
+        let playing = seen(Phase::Playing, Pending::None);
+        assert!(recents.started(&playing));
+        assert!(!recents.observe(profile, &playing));
+        assert!(!recents.started(&playing));
         recents.finish();
         assert!(!recents.readable());
         assert_eq!(std::fs::read(&path).unwrap(), b"damaged");
@@ -1122,6 +1164,8 @@ mod tests {
         let profile = directory.path();
         let (old, new) = (profile.join("old.z64"), profile.join("new.z64"));
         let known = Played {
+            member: None,
+            transfers: Default::default(),
             path: old.clone(),
             digest: Some(ID),
             patched: None,
@@ -1171,6 +1215,8 @@ mod tests {
         let profile = directory.path();
         let file = |name: &str| profile.join(name);
         let game = |name: &str, digest| Played {
+            member: None,
+            transfers: Default::default(),
             path: file(name),
             digest: Some([digest; 32]),
             patched: None,
@@ -1317,5 +1363,67 @@ mod tests {
         );
         recents.finish();
         assert_eq!(load(profile).games(), recents.games());
+    }
+
+    #[test]
+    fn only_a_started_game_updates_its_remembered_transfer_paks() {
+        use pinch64_player::recent::Transfer;
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let game = at(&profile.join("game.z64"));
+        let mut recents = load(profile);
+        let mut view = seen(Phase::Playing, Pending::None);
+        view.transfers = Arc::new([
+            Some(Transfer::Cartridge {
+                path: profile.join("cart.zip"),
+                digest: [9; 32],
+                clock: false,
+            }),
+            None,
+            Some(Transfer::Empty),
+            None,
+        ]);
+        recents.opening(Some(game.clone()));
+        recents.observe(profile, &seen(Phase::Home, Pending::Choosing));
+        recents.observe(profile, &view);
+        assert_eq!(recents.games()[0].member, Some(ID));
+        assert_eq!(recents.games()[0].digest, None);
+        recents.opening(Some(game));
+        recents.observe(profile, &seen(Phase::Home, Pending::None));
+        recents.finish();
+        assert_eq!(load(profile).games()[0].transfers, view.transfers);
+    }
+
+    #[test]
+    fn continuation_offers_belong_to_the_row_even_with_shared_artwork() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut recents = load(directory.path());
+        let row = |file: &str, port: usize| {
+            let mut game = at(&directory.path().join("game.z64"));
+            game.digest = Some(ID);
+            game.add_on = Some(AddOn::Cheats {
+                file: directory.path().join(file),
+                on: None,
+                patch: None,
+            });
+            Arc::make_mut(&mut game.transfers)[port] =
+                Some(pinch64_player::recent::Transfer::Cartridge {
+                    path: directory.path().join("cart.gb"),
+                    digest: [5; 32],
+                    clock: false,
+                });
+            game
+        };
+        let first = row("first.txt", 0);
+        let second = row("second.txt", 1);
+        recents.remember(second.clone());
+        recents.remember(first.clone());
+        recents.going_on.push((offer(&first), Chosen::LeftOff));
+        assert!(recents.left_off(0).is_some());
+        assert!(recents.left_off(1).is_none());
+        recents.going_on.push((offer(&second), Chosen::LeftOff));
+        recents.refuse_left_off(&first);
+        assert!(recents.left_off(0).is_none());
+        assert!(recents.left_off(1).is_some());
     }
 }

@@ -9,6 +9,7 @@ use pinch64_host::{
     SaveLock, WriteStateError, check_output_paths, create_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
+use pinch64_sdl::recent::{Transfer, Transfers};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1023,6 +1024,45 @@ fn write_copy(parent: &Path, name: &str, media: &[(&Path, &[u8])]) -> io::Result
     Err(io::Error::other("choose another folder for copies"))
 }
 
+pub(crate) fn read_game_boy(
+    rom_path: &Path,
+    expected: Option<&[u8; 32]>,
+    cancel: &AtomicBool,
+) -> Result<Arc<[u8]>, Problem> {
+    let rom: Arc<[u8]> = pinch64_host::content::open_game_boy(rom_path, cancel)
+        .map_err(|error| {
+            report_error!("read Game Boy cartridge: {error}");
+            if expected.is_some() {
+                Problem::MissingGameBoy
+            } else {
+                Problem::ReadGameBoy
+            }
+        })?
+        .into();
+    // Check the bytes actually mounted, before choosing or locking any save.
+    if let Some(expected) = expected {
+        use sha2::{Digest, Sha256};
+        if <[u8; 32]>::from(Sha256::digest(&rom)) != *expected {
+            return Err(Problem::ChangedGameBoy);
+        }
+    }
+    Ok(rom)
+}
+
+pub(crate) struct GameBoyInputs<'a> {
+    pub paths: &'a [Option<PathBuf>; PORTS],
+    pub remembered: Option<&'a Transfers>,
+}
+
+impl<'a> From<&'a [Option<PathBuf>; PORTS]> for GameBoyInputs<'a> {
+    fn from(paths: &'a [Option<PathBuf>; PORTS]) -> Self {
+        Self {
+            paths,
+            remembered: None,
+        }
+    }
+}
+
 impl Progress {
     /// One-based card and controller numbers for the first duplicate.
     pub(crate) fn card_conflict(
@@ -1046,7 +1086,7 @@ impl Progress {
         clippy::too_many_arguments,
         reason = "each port's accessory, card and Game Boy ROM come from the launch plan"
     )]
-    pub(crate) fn boot<'a>(
+    pub(crate) fn boot<'a, 'b>(
         image: CartridgeImage,
         cartridge: &Path,
         home: impl Into<SaveHome<'a>>,
@@ -1054,7 +1094,7 @@ impl Progress {
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
         card_serial: u64,
-        game_boys: &[Option<PathBuf>; PORTS],
+        game_boys: impl Into<GameBoyInputs<'b>>,
     ) -> Result<(CartridgeSession, Self), Problem> {
         let home = home.into();
         let profile = home.folder;
@@ -1104,7 +1144,8 @@ impl Progress {
         // A Transfer Pak's cartridge, `None` for an empty Pak, and the
         // paths of its save when it keeps one.
         let mut transfer: [Option<Option<Inserted>>; PORTS] = Default::default();
-        for (port, rom_path) in game_boys.iter().enumerate() {
+        let inputs = game_boys.into();
+        for (port, rom_path) in inputs.paths.iter().enumerate() {
             if paks[port] != PakChoice::Transfer {
                 continue;
             }
@@ -1115,13 +1156,11 @@ impl Progress {
             // A raw dump, or a ZIP holding one Game Boy ROM. Nothing cancels
             // this read; the ROM and archive limits and the read deadline
             // bound it once the regular file is open.
-            let rom: Arc<[u8]> =
-                pinch64_host::content::open_game_boy(rom_path, &AtomicBool::new(false))
-                    .map_err(|error| {
-                        report_error!("read Game Boy cartridge: {error}");
-                        Problem::ReadGameBoy
-                    })?
-                    .into();
+            let expected = inputs.remembered.and_then(|ports| match &ports[port] {
+                Some(Transfer::Cartridge { path, digest, .. }) if path == rom_path => Some(digest),
+                _ => None,
+            });
+            let rom = read_game_boy(rom_path, expected, &AtomicBool::new(false))?;
             let digest: Arc<str> = pinch64_host::sha256_hex(&rom).into();
             // One cartridge cannot be in two Paks, and one save file must
             // have one writer.
@@ -1829,6 +1868,21 @@ impl Progress {
     }
 
     /// Each port's Transfer Pak save, by its cartridge's ROM SHA-256.
+    pub(crate) fn transfers(&self, session: &CartridgeSession) -> Transfers {
+        Arc::new(std::array::from_fn(|port| {
+            transfer_pak(session, port).map(|cart| match cart {
+                None => Transfer::Empty,
+                Some(cart) => Transfer::Cartridge {
+                    path: self.game_boy_roms[port]
+                        .clone()
+                        .expect("mounted cartridge has a source"),
+                    digest: *cart.rom_sha256(),
+                    clock: cart.clock_at(GuestTime::default()).is_some(),
+                },
+            })
+        }))
+    }
+
     pub(crate) fn game_boy_saves(&self) -> [Option<Arc<str>>; PORTS] {
         self.game_boys
             .each_ref()
@@ -2062,6 +2116,7 @@ pub(crate) fn written_since(
     profile: &Path,
     game: [u8; 32],
     cards: &[u8],
+    game_boys: &[u8],
 ) -> io::Result<bool> {
     let save = || SavePaths::by_digest(profile, game);
     let cards = cards.iter().filter(|&&card| card != 0).map(|&card| {
@@ -2071,7 +2126,16 @@ pub(crate) fn written_since(
             SavePaths::numbered(profile, card.into())
         }
     });
-    for paths in std::iter::once(save()).chain(cards) {
+    let cartridges = game_boys
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .filter(|hash| hash.iter().any(|&byte| byte != 0))
+        .map(|hash| {
+            let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            SavePaths::game_boy(profile, &digest)
+        });
+    for paths in std::iter::once(save()).chain(cards).chain(cartridges) {
         match fs::metadata(&paths.data) {
             Ok(file) if file.modified()? > time => return Ok(true),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),

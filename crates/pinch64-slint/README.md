@@ -210,7 +210,7 @@ fails to open or is cancelled, so a network drive that does not answer holds up
 neither Home nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits for the
 system to give up, like any other open. The list is `recent.bin` in the
-profile. It holds file paths, also of patches and cheat files, and the SHA-256
+profile. It holds game, patch, cheat and Game Boy paths, cartridge identities and the SHA-256
 of each game before and after any patch. Deleting it removes only the list,
 never saves or settings. A list written on another operating system is ignored
 and replaced by the next game.
@@ -231,8 +231,10 @@ nothing that it saves as it starts can get in the way. Choose the game's name to
 start it as usual. If the game [continues by itself](#manage-progress), the name
 does that, and the button says **Start over**. **Continue** shows only if
 Pinch64 kept that point, can still read it, and nothing was saved since in the
-game or on the cards it used. It doesn't show for a point with a Game Boy
-cartridge in a Transfer Pak, or one from **Open buffered…**. It can still show
+game, on its cards or on its Game Boy cartridges. A Transfer Pak needs the
+same cartridge on the same port. A cartridge with a clock can reopen from
+its save, but **Continue** cannot rewind its clock. A point from **Open
+buffered…** is also excluded. It can still show
 if you changed a Pak during play. Home looks again when you return from a game,
 and opening the game checks everything once more. If the point can't be used
 after all, the game waits at its beginning on the pause menu, which says why.
@@ -1351,16 +1353,22 @@ to move between cheats.
     accepted speech. Wait for the game to read the answer before stopping.
     If the game discards an answer or leaves it unread, the recording
     stops without saving a movie. Your game keeps its progress.
-- A **Transfer Pak** is a Home choice for this window only. Choose
+- On Home, choose a **Transfer Pak** for the next game. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP
   holding exactly one. A ZIP with several Game Boy ROMs is reported when
-  the game starts; extract the one to use.
+  the game starts. Extract the one to use.
+  Recent games remember the Pak on each port, including an empty Pak.
+  Reopening or choosing **Continue** checks the cartridge before play.
+  If the file is missing or has changed, restore it or choose the original
+  cartridge at its new location in **Game setup**. Choose a different file
+  there to change cartridges. The same ROM shares one save across games,
+  and only one session can write it at a time.
   The cartridge's save is `gameboy/<ROM SHA-256>.sav` in the profile, in
   the format BGB, SameBoy and VBA-M use. A Transfer Pak stays inserted
   until the game ends, and **Save as defaults** keeps the port's earlier
-  accessory. **Use built-in setup** and **Clear port overrides** remove
-  it. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
+  accessory. **Clear port overrides** clears a pending choice.
+  To remove a remembered Pak, choose **No Pak** before opening the game. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
   for when the save is written.
 
 To save choices for one game, pause it and choose **Game setup…**. Check
@@ -1613,7 +1621,7 @@ from Home, if its point was retained. An archive with several unknown games stil
 after End game. The open game ends as with **End game**, so you
 can also switch back later. A line at the
 top says whether you can continue it later. You can't in the first minute of
-play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
+play, during a save or with a Game Boy cartridge that has a timer. If its
 progress can't be written, or you cancel a question about the end, you stay in
 the game. If something else needs your attention, such as a save state that
 couldn't be written, Home says so instead of opening the other game. The row

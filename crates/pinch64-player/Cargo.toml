@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Standalone session, device and progress services for Pinch64"
 
 [dependencies]
+sha2.workspace = true
 getrandom.workspace = true
 # Reads the pictures that people choose for their games.
 image = { workspace = true, features = ["jpeg", "png"] }
@@ -23,7 +24,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 [dev-dependencies]
 # Seal the save states that tests change.
 crc32fast.workspace = true
-sha2.workspace = true
 tempfile = { workspace = true, default-features = true }
 # Writes test ZIPs; the same pinned version the host reads them with.
 zip.workspace = true

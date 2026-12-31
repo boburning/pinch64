@@ -332,6 +332,8 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
                 PakPreference::Manual(PakChoice::NoPak),
                 PakPreference::Manual(PakChoice::NoPak),
             ],
+            remembered: Default::default(),
+            transfer_game: None,
             game_boys: Default::default(),
             room: None,
         };
@@ -2100,6 +2102,8 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
             session_ports: 0,
             session_paks: 0,
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+            remembered: Default::default(),
+            transfer_game: None,
             game_boys: Default::default(),
             room: None,
         };
@@ -3920,6 +3924,8 @@ fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progres
     let digest = active.session.cartridge_sha256();
     let expansion = Some(active.session.hardware().expansion_pak);
     let game = Played {
+        member: None,
+        transfers: Default::default(),
         path: scratch.0.join("wait.z64"),
         digest: Some(digest),
         patched: None,
@@ -4044,6 +4050,8 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
     );
     let digest = active.session.cartridge_sha256();
     let game = Played {
+        member: None,
+        transfers: Default::default(),
         path: folder.join("card.z64"),
         digest: Some(digest),
         patched: None,
@@ -4194,6 +4202,8 @@ fn a_switch_distinguishes_a_dedicated_game_card_from_numbered_media() {
     );
     let digest = active.session.cartridge_sha256();
     let game = Played {
+        member: None,
+        transfers: Default::default(),
         path: scratch.0.join("dedicated.z64"),
         digest: Some(digest),
         patched: None,
@@ -4243,6 +4253,8 @@ fn a_switch_checks_patch_and_cheat_files_with_the_normal_loader() {
     );
     let profile = scratch.0.join("unopened");
     let mut game = Played {
+        member: None,
+        transfers: Default::default(),
         path: path.clone(),
         digest: Some(image.sha256()),
         patched: Some(patched.sha256()),
@@ -4308,6 +4320,8 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
     // Distinguishable, complete images, with the same save board.
     fs::write(&path, &a).unwrap();
     let mut game = Played {
+        member: None,
+        transfers: Default::default(),
         path: path.clone(),
         digest: None,
         patched: None,
@@ -4346,6 +4360,39 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
     }
     zip.finish().unwrap();
     assert!(player.open_switch(path.clone(), None, profile.clone(), identity, None));
+    refused(&mut player);
+    // A recent multi-member archive still asks, but a different member
+    // must never run with the previously selected writable cartridge.
+    let mut bound = game.clone();
+    bound.member = Some(played);
+    Arc::make_mut(&mut bound.transfers)[0] = Some(Transfer::Empty);
+    let mut disabled = switch_settings(None);
+    disabled.presence[0] = Presence::Empty;
+    disabled.session_ports = 1;
+    assert_eq!(
+        check_switch(&bound, &profile, None, &disabled, &cancel),
+        Err(SwitchRefusal::Content(Problem::TransferPortEmpty))
+    );
+    assert_eq!(
+        check_switch(&bound, &profile, None, &switch_settings(None), &cancel),
+        Ok(SwitchIdentity::Archive)
+    );
+    bound.transfers = Arc::new([
+        Some(Transfer::Cartridge {
+            path: scratch.0.join("missing.gb"),
+            digest: [7; 32],
+            clock: false,
+        }),
+        None,
+        None,
+        None,
+    ]);
+    assert!(player.open_recent(bound, profile.clone(), RecentStart::Beginning));
+    let view = wait_for(&mut player, &|view| view.pending == Pending::Choosing);
+    assert!(player.request(Action::Select {
+        request: view.revision.request,
+        index: 1
+    }));
     refused(&mut player);
     game.digest = Some(played);
     assert_eq!(
@@ -5960,4 +6007,197 @@ fn a_held_rewind_goes_back_until_release_or_pause() {
     let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
     assert_eq!((paused.phase, paused.rewind), (Phase::Paused, None));
     player.finish().unwrap();
+}
+
+#[test]
+fn continue_needs_the_same_remembered_cartridge_and_current_progress() {
+    let scratch = Scratch::new("continue-transfer");
+    let rom = scratch.0.join("cart.gb");
+    let mut bytes = vec![0; 0x8000];
+    bytes[0x147] = 3;
+    bytes[0x149] = 2;
+    fs::write(&rom, &bytes).unwrap();
+    let save = scratch
+        .0
+        .join("gameboy")
+        .join(format!("{}.sav", pinch64_host::sha256_hex(&bytes)));
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, vec![17; 8192]).unwrap();
+    let open = || {
+        let mut fitted = Fitted::default();
+        fitted.paks[0] = PakChoice::Transfer;
+        fitted.game_boys[0] = Some(rom.clone());
+        boot_with(&scratch.0, "count.z64", counting_game(), fitted)
+    };
+    let mut active = open();
+    step(&mut active);
+    let game = active.session.cartridge_sha256();
+    let transfers = active.progress.transfers(&active.session);
+    assert!(active.keep_end());
+    drop(active);
+    let offered =
+        |ports: &Transfers| crate::can_resume_recent(&scratch.0, &game, false, Some(ports));
+    assert!(offered(&transfers));
+    assert!(!crate::can_go_on(&scratch.0, &game, false));
+    let mut other = transfers.clone();
+    let Some(Transfer::Cartridge { clock, .. }) = &mut Arc::make_mut(&mut other)[0] else {
+        panic!()
+    };
+    *clock = true;
+    assert!(!offered(&other));
+    let Some(Transfer::Cartridge { digest, clock, .. }) = &mut Arc::make_mut(&mut other)[0] else {
+        panic!()
+    };
+    *clock = false;
+    digest[31] ^= 1;
+    assert!(!offered(&other));
+    let recent = Played {
+        digest: Some(game),
+        transfers: transfers.clone(),
+        ..Played::new(scratch.0.join("count.z64"), None)
+    };
+    let check = || {
+        check_switch(
+            &recent,
+            &scratch.0,
+            Some(game),
+            &switch_settings(Some(false)),
+            &AtomicBool::new(false),
+        )
+    };
+    assert!(check().is_ok(), "{:?}", check().err());
+    let mut settings = switch_settings(None);
+    settings.presence[0] = Presence::Empty;
+    settings.session_ports = 1;
+    assert_eq!(
+        check_switch(
+            &recent,
+            &scratch.0,
+            None,
+            &settings,
+            &AtomicBool::new(false)
+        ),
+        Err(SwitchRefusal::Content(Problem::TransferPortEmpty))
+    );
+    settings.session_paks = 1;
+    assert!(
+        check_switch(
+            &recent,
+            &scratch.0,
+            None,
+            &settings,
+            &AtomicBool::new(false)
+        )
+        .is_ok()
+    );
+    fs::remove_file(&rom).unwrap();
+    assert_eq!(
+        check(),
+        Err(SwitchRefusal::Content(Problem::MissingGameBoy))
+    );
+    fs::write(&rom, &bytes).unwrap();
+    assert_eq!(open().go_on(game), StateResult::Loaded);
+    fs::write(&save, vec![18; 8192]).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&save)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(!offered(&transfers));
+    assert_eq!(open().go_on(game), StateResult::ProtectProgress);
+    assert_eq!(fs::read(save).unwrap(), vec![18; 8192]);
+}
+
+#[test]
+fn a_recent_launch_refuses_replaced_files_before_progress() {
+    let _desktop = desktop_io_test();
+    let scratch = Scratch::new("transfer-identity");
+    let profile = scratch.0.join("profile");
+    let path = scratch.0.join("game.z64");
+    let rom = scratch.0.join("cart.gb");
+    let bytes = counting_game();
+    fs::write(&path, &bytes).unwrap();
+    let mut game = Played::new(path, None);
+    game.transfers = Arc::new([
+        Some(Transfer::Cartridge {
+            path: rom.clone(),
+            digest: [7; 32],
+            clock: false,
+        }),
+        None,
+        None,
+        None,
+    ]);
+    let mut player = Player::new(|| {}).unwrap();
+    let mut refused = |game: &Played, mode, problem| {
+        assert!(player.open_recent(game.clone(), profile.clone(), mode));
+        let view = wait_for(&mut player, &|view| {
+            view.pending == Pending::None && view.problem != Problem::None
+        });
+        assert_eq!((view.phase, view.problem), (Phase::Home, problem));
+        assert!(!profile.exists());
+    };
+    game.digest = Some([9; 32]);
+    refused(&game, RecentStart::Beginning, Problem::SwitchChanged);
+    let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
+    game.digest = Some(digest);
+    refused(
+        &game,
+        RecentStart::Chosen { startup: false },
+        Problem::MissingGameBoy,
+    );
+    fs::write(&rom, vec![0; 0x8000]).unwrap();
+    refused(
+        &game,
+        RecentStart::Continue(digest),
+        Problem::ChangedGameBoy,
+    );
+    player.set_presence(0, Presence::Empty);
+    assert!(player.open_recent(game, profile.clone(), RecentStart::Beginning));
+    let view = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(view.problem, Problem::TransferPortEmpty);
+    assert!(!profile.exists());
+    player.finish().unwrap();
+}
+
+#[test]
+fn paused_preview_keeps_the_recent_pak_above_saved_port_settings() {
+    let mut player = Player::new(|| {}).unwrap();
+    {
+        let mut out = player.exchange.output.lock().unwrap();
+        out.phase = Phase::Paused;
+        let mut ports = GamePorts::default();
+        ports.paks[1] = Some(1);
+        out.game_ports = Some(ports);
+        Arc::make_mut(&mut out.transfers)[1] = Some(Transfer::Empty);
+    }
+    let view = player.observe(false);
+    let next = view.next_ports.unwrap()[1];
+    assert_eq!(next.pak, PakChoice::Transfer);
+    assert_eq!(next.card, None);
+    assert_eq!(view.session_paks & 2, 2);
+    assert_eq!(player.session_paks, 0);
+    player.exchange.output.lock().unwrap().phase = Phase::Home;
+    player.finish().unwrap();
+}
+
+#[test]
+fn continue_requires_an_empty_transfer_pak_on_the_same_port() {
+    let scratch = Scratch::new("continue-empty");
+    let mut fitted = Fitted::default();
+    fitted.paks[0] = PakChoice::Transfer;
+    let mut active = boot_with(&scratch.0, "count.z64", counting_game(), fitted);
+    step(&mut active);
+    let game = active.session.cartridge_sha256();
+    let mut ports = active.progress.transfers(&active.session);
+    assert!(active.keep_end());
+    drop(active);
+    let offered =
+        |ports: &Transfers| crate::can_resume_recent(&scratch.0, &game, false, Some(ports));
+    assert!(offered(&ports));
+    Arc::make_mut(&mut ports).swap(0, 1);
+    assert!(!offered(&ports));
+    assert!(!offered(&Default::default()));
 }

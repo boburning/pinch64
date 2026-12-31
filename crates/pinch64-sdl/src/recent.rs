@@ -19,7 +19,7 @@ use std::{
 const SETTINGS: SettingsFile = SettingsFile {
     name: "recent.bin",
     kind: "recent games",
-    header: *b"P64RCT\x07",
+    header: *b"P64RCT\x08",
 };
 
 /// This version held paths only.
@@ -34,6 +34,21 @@ const FOURTH: [u8; 7] = *b"P64RCT\x04";
 const FIFTH: [u8; 7] = *b"P64RCT\x05";
 /// This one had no digests of patched games.
 const SIXTH: [u8; 7] = *b"P64RCT\x06";
+
+const SEVENTH: [u8; 7] = *b"P64RCT\x07";
+
+/// Only the selected cartridge location and identity travel with the game.
+/// Save data and writable targets never come from this record.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Transfer {
+    Empty,
+    Cartridge {
+        path: PathBuf,
+        digest: [u8; 32],
+        clock: bool,
+    },
+}
+pub type Transfers = std::sync::Arc<[Option<Transfer>; 4]>;
 
 /// The list keeps at most this many games.
 pub const LIMIT: usize = 8;
@@ -85,6 +100,10 @@ impl AddOn {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Played {
+    /// When a ZIP still needs the member picker, bind its Transfer Paks
+    /// to the selected image without treating the archive as a single game.
+    pub member: Option<[u8; 32]>,
+    pub transfers: Transfers,
     pub path: PathBuf,
     /// SHA-256 of the normalized image in that file, before any patch, to
     /// find the game in another file.
@@ -100,7 +119,19 @@ pub struct Played {
 }
 
 impl Played {
-    fn is(&self, other: &Self) -> bool {
+    pub fn new(path: PathBuf, add_on: Option<AddOn>) -> Self {
+        Self {
+            path,
+            add_on,
+            digest: None,
+            patched: None,
+            member: None,
+            transfers: Default::default(),
+        }
+    }
+
+    /// Match the recent row independently of the choices made from those files.
+    pub fn is(&self, other: &Self) -> bool {
         self.path == other.path && self.same_add_on(other)
     }
 
@@ -118,6 +149,8 @@ impl Played {
         let settle = |path: &PathBuf| portable::settle(profile, path);
         Self {
             path: settle(&self.path),
+            member: self.member,
+            transfers: self.transfers.clone(),
             digest: self.digest,
             patched: self.patched,
             add_on: self.add_on.as_ref().map(|add_on| match add_on {
@@ -132,7 +165,14 @@ impl Played {
     }
 
     fn fits(&self) -> bool {
-        encode(&self.path).is_some()
+        (self.digest.is_some()
+            || self.member.is_some()
+            || self.transfers.iter().all(Option::is_none))
+            && encode(&self.path).is_some()
+            && self.transfers.iter().all(|pak| match pak {
+                Some(Transfer::Cartridge { path, .. }) => encode(path).is_some(),
+                _ => true,
+            })
             && self
                 .add_on
                 .as_ref()
@@ -183,15 +223,25 @@ impl Recent {
         };
         let mut bytes = Vec::new();
         // Never trust the length of a damaged file.
-        let limit =
-            (SETTINGS.header.len() + 2 + LIMIT * (3 * (2 + 2 * LONGEST) + 68 + LONGEST_CHOICE) + 1)
-                as u64;
+        let limit = (SETTINGS.header.len()
+            + 2
+            + LIMIT * (7 * (2 + 2 * LONGEST) + 68 + 32 + 4 * 33 + LONGEST_CHOICE)
+            + 1) as u64;
         file.by_ref().take(limit).read_to_end(&mut bytes)?;
-        let (payload, version) = [FIRST, SECOND, THIRD, FOURTH, FIFTH, SIXTH, SETTINGS.header]
-            .iter()
-            .zip(1..)
-            .find_map(|(header, version)| Some((bytes.strip_prefix(&header[..])?, version)))
-            .ok_or_else(|| SETTINGS.invalid())?;
+        let (payload, version) = [
+            FIRST,
+            SECOND,
+            THIRD,
+            FOURTH,
+            FIFTH,
+            SIXTH,
+            SEVENTH,
+            SETTINGS.header,
+        ]
+        .iter()
+        .zip(1..)
+        .find_map(|(header, version)| Some((bytes.strip_prefix(&header[..])?, version)))
+        .ok_or_else(|| SETTINGS.invalid())?;
         let [platform, count, rest @ ..] = payload else {
             return Err(SETTINGS.invalid());
         };
@@ -241,6 +291,49 @@ impl Recent {
             games.push((encoded, digest, patched, add_on, on, patch));
             rest = tail;
         }
+        let mut bindings = Vec::with_capacity(count);
+        for (_, source, _, _, _, _) in &games {
+            let mut bound = false;
+            let mut ports: [Option<Transfer>; 4] = std::array::from_fn(|_| None);
+            if version >= 8 {
+                for slot in &mut ports {
+                    bound |= rest.first().is_some_and(|tag| *tag != 0);
+                    rest = match rest {
+                        [0, tail @ ..] => tail,
+                        [1, tail @ ..] => {
+                            *slot = Some(Transfer::Empty);
+                            tail
+                        }
+                        [kind @ 2..=3, tail @ ..] => {
+                            let (path, tail) = native_path::split(tail, platform)
+                                .ok_or_else(|| SETTINGS.invalid())?;
+                            let (digest, tail) = tail
+                                .split_first_chunk::<32>()
+                                .ok_or_else(|| SETTINGS.invalid())?;
+                            if platform == PLATFORM {
+                                *slot = Some(Transfer::Cartridge {
+                                    path: portable::decode_in(profile, path),
+                                    digest: *digest,
+                                    clock: *kind == 3,
+                                });
+                            }
+                            tail
+                        }
+                        _ => return Err(SETTINGS.invalid()),
+                    };
+                }
+            }
+            let member = if bound && source.is_none() {
+                let (selected, tail) = rest
+                    .split_first_chunk::<32>()
+                    .ok_or_else(|| SETTINGS.invalid())?;
+                rest = tail;
+                Some(*selected)
+            } else {
+                None
+            };
+            bindings.push((ports, member));
+        }
         if !rest.is_empty() || platform > 1 {
             return Err(SETTINGS.invalid());
         }
@@ -250,23 +343,28 @@ impl Recent {
         let decode = |units| portable::decode_in(profile, units);
         let games = games
             .into_iter()
-            .map(|(path, digest, patched, add_on, on, patch)| Played {
-                path: decode(path),
-                digest,
-                patched,
-                add_on: add_on.map(|(kind, path)| {
-                    let path = decode(path);
-                    if kind == 1 {
-                        AddOn::Patch(path)
-                    } else {
-                        AddOn::Cheats {
-                            file: path,
-                            on,
-                            patch: patch.map(decode),
+            .zip(bindings)
+            .map(
+                |((path, digest, patched, add_on, on, patch), (ports, member))| Played {
+                    member,
+                    transfers: ports.into(),
+                    path: decode(path),
+                    digest,
+                    patched,
+                    add_on: add_on.map(|(kind, path)| {
+                        let path = decode(path);
+                        if kind == 1 {
+                            AddOn::Patch(path)
+                        } else {
+                            AddOn::Cheats {
+                                file: path,
+                                on,
+                                patch: patch.map(decode),
+                            }
                         }
-                    }
-                }),
-            })
+                    }),
+                },
+            )
             .collect::<Vec<_>>();
         // The folder can have moved to where a file from outside it was.
         let mut listed = Vec::with_capacity(games.len());
@@ -318,7 +416,7 @@ impl Recent {
             };
             match games.iter_mut().find(|other| other.is(&listed)) {
                 Some(other) if path.is_some() => {
-                    (other.digest, other.patched) = (game.digest, game.patched);
+                    *other = listed;
                 }
                 Some(_) => {}
                 None => games.push(listed),
@@ -383,6 +481,27 @@ impl Recent {
                 put_digest(&mut payload, game.patched);
             }
         }
+        // Version 8 appends a fixed number of port records per game.
+        for game in &self.games {
+            for pak in game.transfers.iter() {
+                match pak {
+                    None => payload.push(0),
+                    Some(Transfer::Empty) => payload.push(1),
+                    Some(Transfer::Cartridge {
+                        path,
+                        digest,
+                        clock,
+                    }) => {
+                        payload.push(if *clock { 3 } else { 2 });
+                        payload.extend(encode_in(profile, path).expect("encodable Game Boy path"));
+                        payload.extend(digest);
+                    }
+                }
+            }
+            if game.digest.is_none() && game.transfers.iter().any(Option::is_some) {
+                payload.extend(game.member.expect("a selected image for bound cartridges"));
+            }
+        }
         payload
     }
 
@@ -408,6 +527,8 @@ mod tests {
 
     fn at(path: &Path) -> Played {
         Played {
+            member: None,
+            transfers: Default::default(),
             path: path.to_owned(),
             digest: None,
             patched: None,
@@ -471,12 +592,12 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x07\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps\x01++++++++++++++++++++++++++++++++"
+            b"P64RCT\x08\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps\x01++++++++++++++++++++++++++++++++\0\0\0\0\0\0\0\0"
         );
         #[cfg(windows)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x07\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0\x01++++++++++++++++++++++++++++++++"
+            b"P64RCT\x08\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0\x01++++++++++++++++++++++++++++++++\0\0\0\0\0\0\0\0"
         );
     }
 
@@ -510,7 +631,7 @@ mod tests {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("recent.bin");
         for bytes in [
-            &b"P64RCT\x08\x00\x00"[..],
+            &b"P64RCT\x09\x00\x00"[..],
             b"P64RCT\x07\x00\x01\x02\x00/a\x00\x01\x02\x00/p",
             b"P64RCT\x07\x00\x01\x02\x00/a\x00\x01\x02\x00/p\x02",
             b"P64RCT\x07\x00\x01\x02\x00/a\x00\x01\x02\x00/p\x01*******************************",
@@ -687,13 +808,15 @@ mod tests {
             ..at(Path::new("/b"))
         };
         assert_eq!(Recent::add(profile, &known).unwrap().games(), [known, a]);
-        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x07"));
+        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x08"));
     }
 
     #[test]
     fn a_game_is_listed_once_and_keeps_its_place_when_it_moves() {
         let TestProfile(profile) = &TestProfile::new();
         let game = |path: &str, digest| Played {
+            member: None,
+            transfers: Default::default(),
             path: path.into(),
             digest: Some([digest; 32]),
             patched: Some([!digest; 32]),
@@ -764,7 +887,7 @@ mod tests {
         Recent::add(profile, &cheating).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x07\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x\x00"
+            b"P64RCT\x08\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x\x00\0\0\0\0\0\0\0\0"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [cheating, patched]);
     }
@@ -791,7 +914,7 @@ mod tests {
         Recent::add(profile, &chosen).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x07\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0"
+            b"P64RCT\x08\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0\0\0\0\0\0\0\0\0"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [chosen, other]);
     }
@@ -856,7 +979,7 @@ mod tests {
         let list = [chosen, other, patched, plain];
         assert_eq!(Recent::load(profile).unwrap().games(), list);
         let bytes = fs::read(&path).unwrap();
-        let start = b"P64RCT\x07\x00\x04\x02\x00/a\x00\x03\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L\x02\x00/p\x01++++++++++++++++++++++++++++++++\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/q\x00\x02\x00/a";
+        let start = b"P64RCT\x08\x00\x04\x02\x00/a\x00\x03\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L\x02\x00/p\x01++++++++++++++++++++++++++++++++\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/q\x00\x02\x00/a";
         assert!(bytes.starts_with(start), "{bytes:?}");
         // A patch path that can't be kept keeps the entry out.
         let long = "/".repeat(LONGEST + 1);
@@ -868,6 +991,8 @@ mod tests {
     fn a_game_and_its_patched_versions_are_separate_entries() {
         let TestProfile(profile) = &TestProfile::new();
         let game = |path: &str, patch: Option<&str>| Played {
+            member: None,
+            transfers: Default::default(),
             path: path.into(),
             digest: Some([1; 32]),
             patched: None,
@@ -889,5 +1014,40 @@ mod tests {
         let long = "/".repeat(LONGEST + 1);
         let kept = Recent::add(profile, &game("/b", Some(&long))).unwrap();
         assert_eq!(kept.games().len(), 2);
+    }
+
+    #[test]
+    fn a_recent_game_keeps_each_transfer_port_and_rejects_a_partial_binding() {
+        let TestProfile(profile) = &TestProfile::new();
+        let mut game = at(&profile.join("game.z64"));
+        game.member = Some([22; 32]);
+        game.transfers = std::sync::Arc::new([
+            Some(Transfer::Empty),
+            None,
+            Some(Transfer::Cartridge {
+                path: profile.join("raw.gb"),
+                digest: [7; 32],
+                clock: false,
+            }),
+            Some(Transfer::Cartridge {
+                path: profile.join("timer.zip"),
+                digest: [8; 32],
+                clock: true,
+            }),
+        ]);
+        Recent::add(profile, &game).unwrap();
+        Recent::add(profile, &at(&profile.join("other.z64"))).unwrap();
+        assert_eq!(Recent::load(profile).unwrap().games()[1], game);
+        let path = profile.join("recent.bin");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.pop();
+        fs::write(&path, bytes).unwrap();
+        assert!(Recent::load(profile).is_err());
+        let mut bytes = SEVENTH.to_vec();
+        bytes.extend([PLATFORM, 1]);
+        bytes.extend(encode_in(profile, &game.path).unwrap());
+        bytes.extend([0, 0]);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(Recent::load(profile).unwrap().games(), [at(&game.path)]);
     }
 }

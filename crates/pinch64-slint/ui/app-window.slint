@@ -71,7 +71,7 @@ export global PlayerMessages {
     out property <string> switch-checking: @tr("Checking the other game. Back cancels the switch.");
     out property <string> switch-wait: @tr("Wait for the current check, then choose again. This game is still open.");
     out property <string> switch-choice-changed: @tr("The list has changed or is still being checked. Choose the game again.");
-    out property <string> switch-changed: @tr("The other game’s files no longer match the remembered game. Check them and try again.");
+    out property <string> switch-changed: @tr("These files don’t match the remembered game. Check the game, ZIP selection and any add-ons before trying again.");
     out property <string> switch-point: @tr("The other game’s saved point can no longer be used. Choose again. This game is still open.");
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
@@ -138,6 +138,9 @@ export global PlayerMessages {
     out property <string> mouse-failed: @tr("No relative mouse input. Try a local Windows or X11 session, or change the port on Home.");
     out property <string> mouse-brief: @tr("Mouse unavailable. Try local Windows or X11.");
     out property <string> mouse-held: @tr("N64 Mouse · Esc releases the pointer");
+    out property <string> missing-game-boy: @tr("The remembered Game Boy cartridge is missing or unreadable. Restore the file or choose its new location under Game setup → Pak. The game didn’t start.");
+    out property <string> changed-game-boy: @tr("The remembered Game Boy file now holds a different cartridge. Restore the original or choose another file under Game setup → Pak. The game didn’t start.");
+    out property <string> transfer-port-empty: @tr("A remembered Transfer Pak needs its controller. Connect the port in Game setup before opening the game.");
     out property <string> read-game-boy: @tr("Pinch64 couldn’t use a Transfer Pak’s Game Boy cartridge. Check that the ROM and its save in the gameboy folder are readable and that the cartridge is supported. If the save is missing, its backups are in the .sav.previous folder beside it.");
     out property <string> game-boy-in-use: @tr("A Game Boy cartridge is in use. Choose each cartridge for one Transfer Pak, and end other sessions using its save.");
     out property <string> missing-card-with-history: @tr("A card is missing. Keep its backups in the .mpk.previous folder in paks. In Game setup, choose Restore previous card… or No accessory.");

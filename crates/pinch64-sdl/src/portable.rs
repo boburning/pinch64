@@ -144,6 +144,8 @@ mod tests {
         let (app, moved) = (folder.join("app"), folder.join("moved"));
         let ordinary = folder.join("Pinch64");
         let game = |path: PathBuf| Played {
+            member: None,
+            transfers: Default::default(),
             path,
             digest: None,
             patched: None,

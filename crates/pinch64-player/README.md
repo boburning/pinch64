@@ -333,7 +333,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `wider-view-<digest>.bin` | Whether one game shows more of its 3D scenes at both sides. `change_wider_view` turns it on or off, or returns it to off if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
+| `recent.bin` | Game and add-on paths, Transfer Pak selections and Game Boy ROM identities, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
@@ -348,9 +348,21 @@ alone leaves the next launch unchanged. An Auto choice asks the player
 to resolve the device. An inherited choice delegates to the profile.
 Keep these distinct in the UI, files and tests.
 
-A Transfer Pak, empty or holding a Game Boy ROM chosen on Home, lasts for
-the window. Neither record stores it: saving defaults keeps the port's
-saved accessory, and a game's port choices cannot select it.
+A Transfer Pak chosen on Home overrides the next ordinary launch. Once the
+game starts, its recent entry remembers the Pak and the window releases
+that choice for the next game. Saving defaults keeps the previous accessory.
+Neither setup nor per-game port settings store cartridge paths.
+
+Version 8 of `recent.bin` appends four port records per game in list order.
+Each byte selects no binding (0), an empty Pak (1), or a cartridge without
+(2) or with (3) a timer. A cartridge adds a portable native path and 32 bytes
+of SHA-256 over the full ROM inside any ZIP. When a game has bindings
+but no single source digest (a multi-game ZIP), its four records are
+followed by the 32-byte SHA-256 of the selected N64 image before patching.
+Choosing another member refuses the launch. Forget the entry to start
+with another member. Versions 1–7 have no bindings.
+An older player cannot read version 8. Forgetting a game removes the binding
+and leaves its cartridge save alone.
 
 - [Setup](../pinch64-sdl/src/setup.rs) begins with `P64SET`, a version,
   memory code, four connection codes and four accessory codes. Memory
@@ -519,7 +531,9 @@ After `Action::Return`, Home reports a point that couldn't be kept.
 `can_go_on` says, by the same digest, whether to offer that point while no game
 is open. It reads only the head of the state and compares file times, so it
 finds a state of another layout and newer progress, but not damage or other
-Paks. A state with a Game Boy cartridge or a buffered EEPROM is never offered.
+Paks. For recent games, `can_resume_recent` also checks the remembered
+Game Boy digests by port and the ages of their saves. Buffered EEPROM and
+Game Boy timers stay excluded. A timer must match at the exact guest tick.
 `Player::open_left_off` checks everything: it opens the game, compares its
 digest with the one offered, and restores the point before the first request
 runs. The session starts paused either way. `state_result` says `Loaded`, or why
