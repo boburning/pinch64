@@ -9,6 +9,9 @@
 //! to the slice's end or a word that the CPU or a device could notice or that
 //! depends on one. Until then no such change has to wait for it.
 //!
+//! Rounds of a thread that yields to itself ([`super::yields`]) pass up to such
+//! a word too, so for them it can go past the slice's end.
+//!
 //! [`super::FastState::rsp_time`] keeps the time that the guest has brought it
 //! to. The words run ahead change only SP memory and RSP state. Before the CPU
 //! accesses those or writes the DPC, and at a request's end, the RSP returns to
@@ -24,8 +27,9 @@ pub(crate) struct Ahead {
     origin: Option<Box<Rsp>>,
     /// While ahead, that time and the time reached, in half ticks.
     span: Option<(u64, u64)>,
-    /// What DPC_CURRENT reports between them.
+    /// What DPC_CURRENT reports between them, and whether the RSP read it.
     current: CurrentView,
+    reads: bool,
 }
 
 impl Ahead {
@@ -69,6 +73,22 @@ impl Machine {
             }
             self.return_rsp();
         }
+        self.save_rsp();
+        let ahead = &mut self.rsp_ahead;
+        let rsp = self.rsp.as_mut().expect("a running RSP");
+        match &self.dp {
+            Some(dp) => dp.current_view(&mut ahead.current, end / 2),
+            None => ahead.current = CurrentView::default(),
+        }
+        let (to, reads) =
+            rsp.run_foreseen(from, end, RSP_WORD, &ahead.current, &mut self.rsp_blocks);
+        ahead.span = (to > from).then_some((from, to));
+        ahead.reads = reads;
+        to >= owed
+    }
+
+    /// Keep the RSP as it is, before it goes ahead.
+    fn save_rsp(&mut self) {
         let ahead = &mut self.rsp_ahead;
         let rsp = self.rsp.as_mut().expect("a running RSP");
         match &mut ahead.origin {
@@ -76,13 +96,31 @@ impl Machine {
             None => ahead.origin = Some(Box::new(rsp.clone())),
         }
         self.rsp_blocks.save_lead_issues();
-        match &self.dp {
-            Some(dp) => dp.current_view(&mut ahead.current, end / 2),
-            None => ahead.current = CurrentView::default(),
-        }
-        let to = rsp.run_foreseen(from, end, RSP_WORD, &ahead.current, &mut self.rsp_blocks);
-        ahead.span = (to > from).then_some((from, to));
-        to >= owed
+    }
+
+    /// The tick up to which, but no further than `end`, the running RSP does
+    /// nothing that the CPU or a device could notice and reads nothing of
+    /// theirs. It goes ahead that far.
+    pub(super) fn rsp_unnoticed_until(&mut self, end: u64) -> u64 {
+        let from = self.fast.as_ref().expect("the fast engine runs").rsp_time;
+        let reached = match self.rsp_ahead.span {
+            Some(_) if self.rsp_ahead.reads => return 0,
+            Some((_, to)) => to,
+            None => {
+                self.save_rsp();
+                (self.rsp_ahead.current, self.rsp_ahead.reads) = (CurrentView::default(), false);
+                from
+            }
+        };
+        let rsp = self.rsp.as_mut().expect("a running RSP");
+        let unknown = CurrentView::default();
+        let blocks = &mut self.rsp_blocks;
+        let (to, _) = rsp.run_foreseen(reached, 2 * end, RSP_WORD, &unknown, blocks);
+        self.rsp_ahead.span = match self.rsp_ahead.span {
+            Some((origin, _)) => Some((origin, to)),
+            None => (to > from).then_some((from, to)),
+        };
+        to / 2
     }
 
     /// Bring the DPC to `time`. It then forgets what CURRENT reported before,
@@ -92,7 +130,7 @@ impl Machine {
     pub(in crate::reference) fn advance_dpc(&mut self, time: GuestTime) {
         let Some(dp) = &mut self.dp else { return };
         dp.advance(time);
-        if self.rsp_ahead.is_ahead() {
+        if self.rsp_ahead.is_ahead() && self.rsp_ahead.reads {
             let reached = self.fast.as_ref().expect("the fast engine runs").rsp_time;
             let current = &self.rsp_ahead.current;
             if current.known() && current.steady_through(reached / 2) < time.ticks() {
@@ -113,7 +151,7 @@ impl Machine {
         let origin = ahead.origin.as_deref_mut();
         std::mem::swap(rsp, origin.expect("saved when it went ahead"));
         self.rsp_blocks.discard_lead_issues();
-        let to = rsp.run_foreseen(
+        let (to, _) = rsp.run_foreseen(
             from,
             reached,
             RSP_WORD,

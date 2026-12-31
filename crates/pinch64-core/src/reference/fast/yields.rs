@@ -12,7 +12,16 @@
 //! took only the steps that [`repeats`] names. Then every later round does the
 //! same up to the next edge of a device, the timer or the request, and passes
 //! without running.
+//!
+//! A running RSP goes ahead for this, and rounds pass up to the first word that
+//! could be noticed. The round that meets it runs. What repeats after it is the
+//! same as before, unless the word wrote or drew over memory that a round
+//! reads. A round that fills no line and creates none reads only lines that the
+//! caches hold.
 
+use std::ops::Range;
+
+use super::{FastState, burst::LINE};
 use crate::cop0::Cop0;
 use crate::{
     GuestTime, RunRequest,
@@ -26,6 +35,9 @@ pub(crate) struct Yields {
     pub(super) slice: u64,
     /// The current round can't repeat, whatever it leaves.
     pub(super) broken: bool,
+    /// The RSP ran a word in the current round that could be noticed. The
+    /// devices may have caught up for that alone, which rounds that pass don't.
+    pub(super) rsp_acted: bool,
     /// When the devices caught up in the current round, and how often. A
     /// store to MI's mask has them do so before it and after it.
     syncs: [u64; 4],
@@ -42,6 +54,8 @@ pub(crate) struct Yields {
     /// Pages that were in the record of written ones before this round, which
     /// starts it empty. They go back at the end of the request.
     written: Vec<u64>,
+    /// Those of this round, while the RSP writes.
+    aside: Vec<u64>,
 }
 
 /// A round that repeats.
@@ -79,10 +93,44 @@ struct Kept {
     /// Every page that a round writes, and its bytes.
     written: Vec<u64>,
     pages: Vec<u8>,
+    lines: Lines,
+    /// Every page with a line in those records.
+    held: Vec<u64>,
 }
 
-/// All state of the CPU, MI and [`super::FastState`] but the registers and
-/// Random. Much of it can only differ if something else here does too.
+/// The records of the caches and of recent stores.
+struct Lines {
+    fetched: Vec<u32>,
+    data: Vec<u32>,
+    unwritten: Vec<[u8; 16]>,
+    posted: Vec<u32>,
+    posted_old: Vec<[u8; 16]>,
+}
+
+impl Lines {
+    fn of(fast: &FastState) -> Self {
+        let posts = fast.posts as usize;
+        Self {
+            fetched: fast.fetched.clone(),
+            data: fast.data.clone(),
+            unwritten: fast.unwritten.clone(),
+            posted: fast.posted[..posts].to_vec(),
+            posted_old: fast.posted_old[..posts].to_vec(),
+        }
+    }
+
+    fn same(&self, fast: &FastState) -> bool {
+        let posts = fast.posts as usize;
+        self.fetched == fast.fetched
+            && self.data == fast.data
+            && self.unwritten == fast.unwritten
+            && self.posted == fast.posted[..posts]
+            && self.posted_old == fast.posted_old[..posts]
+    }
+}
+
+/// All state of the CPU, MI and [`super::FastState`] but the registers, Random
+/// and [`Lines`]. Much of it can only differ if something else here does too.
 #[derive(PartialEq)]
 struct State {
     hi_lo: HiLo,
@@ -93,13 +141,9 @@ struct State {
     stores: [u8; 4],
     mi: Option<crate::mi::MipsInterface>,
     interrupts: u8,
+    rsp_runs: bool,
     /// How long the slice has run.
     slice: u64,
-    fetched: Vec<u32>,
-    data: Vec<u32>,
-    unwritten: Vec<[u8; 16]>,
-    posted: Vec<u32>,
-    posted_old: Vec<[u8; 16]>,
 }
 
 impl Default for Yields {
@@ -107,6 +151,7 @@ impl Default for Yields {
         Self {
             slice: 0,
             broken: false,
+            rsp_acted: false,
             syncs: [0; 4],
             synced: 0,
             pc: Self::NOWHERE,
@@ -116,6 +161,7 @@ impl Default for Yields {
             gpr: [0; 32],
             kept: None,
             written: Vec::new(),
+            aside: Vec::new(),
         }
     }
 }
@@ -130,6 +176,56 @@ impl Yields {
     const LONGEST_PAUSE: u64 = 1 << 18;
     /// A context, the thread's stack and the queues.
     const PAGES: u32 = 8;
+
+    pub(super) fn follows(&self) -> bool {
+        self.pc != Self::NOWHERE
+    }
+
+    /// The RSP is about to write `span`, which doesn't count as written by the
+    /// round.
+    pub(super) fn before_rsp_write(
+        &mut self,
+        fast: &FastState,
+        span: &Range<usize>,
+        pages: &mut [u64],
+    ) {
+        let reaches = |kept: &Kept| {
+            (span.start / WRITTEN_PAGE_BYTES..span.end.div_ceil(WRITTEN_PAGE_BYTES)).any(|page| {
+                // A transfer can run past the end of memory.
+                let pages = kept.held.get(page / 64).copied().unwrap_or(0);
+                pages >> (page % 64) & 1 != 0
+            }) && fast
+                .lines_held()
+                .any(|line| line.start < span.end && span.start < line.end)
+        };
+        if self.kept.as_deref().is_some_and(reaches) {
+            self.kept = None;
+        }
+        self.aside.clear();
+        self.aside.extend(pages.iter_mut().map(std::mem::take));
+    }
+
+    pub(super) fn after_rsp_write(&mut self, pages: &mut [u64]) {
+        for ((all, page), own) in self.written.iter_mut().zip(pages).zip(&self.aside) {
+            *all |= std::mem::replace(page, *own);
+        }
+    }
+}
+
+impl FastState {
+    /// The physical lines in the records of the caches.
+    fn lines_held(&self) -> impl Iterator<Item = Range<usize>> {
+        let lines = |held: u32, bytes: usize| {
+            let line = (held as usize).checked_sub(1)?;
+            Some(line * bytes..(line + 1) * bytes)
+        };
+        let code = self.fetched.iter().filter_map(move |&held| lines(held, 32));
+        let data = self
+            .data
+            .iter()
+            .filter_map(move |held| lines(held & LINE, 16));
+        code.chain(data)
+    }
 }
 
 /// Whether a round with this exact step can repeat: ERET, a move of Status or
@@ -154,15 +250,6 @@ impl Machine {
     /// After an ERET that lets the slice go on. Returns the instructions that
     /// passed.
     pub(super) fn pass_yields(&mut self, request: &RunRequest, retired: u64) -> u64 {
-        // A running RSP can act at any time, so look again once it has stopped.
-        if self
-            .rsp
-            .as_ref()
-            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
-        {
-            self.leave_yields();
-            return 0;
-        }
         let (now, pc) = (self.cpu.time.ticks(), self.cpu.pc.0);
         let yields = &mut self.yields;
         if yields.pc != pc {
@@ -199,7 +286,7 @@ impl Machine {
         }
         self.start_round();
         let passed = self.pass_rounds(request, retired);
-        if passed == 0 {
+        if passed == 0 && !self.rsp_runs() {
             // Rounds too long for the time between two edges never pass.
             self.yields.tries -= 1;
             if self.yields.tries == 0 {
@@ -221,6 +308,30 @@ impl Machine {
         }
     }
 
+    fn rsp_runs(&self) -> bool {
+        let rsp = self.rsp.as_ref();
+        rsp.is_some_and(crate::rsp::Rsp::cpu_clock_active)
+    }
+
+    /// Whether the word at `pc`, which an exact step fetches, is in a line that
+    /// the caches hold.
+    pub(super) fn holds_code(&self, pc: u64) -> bool {
+        let (Some(map), Some(fast)) = (&self.fast_map, &self.fast) else {
+            return false;
+        };
+        let at = map.entries[(pc as u32 >> 12) as usize] & !0xfff | pc as u32 & 0xfff;
+        fast.fetched[(pc >> 5) as usize % super::FETCH_LINES] == (at >> 5) + 1
+    }
+
+    /// Whether deferred drawing guards a page with a line that a round may read.
+    fn drawing_reaches_round(&mut self) -> bool {
+        let map = self.fast_map.as_mut().expect("a burst ran");
+        map.update(self.dp.as_mut());
+        let held = &self.yields.kept.as_ref().expect("compared").held;
+        let mut pairs = map.guarded.iter().zip(held);
+        map.any_guarded && pairs.any(|((read, write), held)| (read | write) & held != 0)
+    }
+
     /// The devices catch up now.
     pub(super) fn note_sync(&mut self) {
         let yields = &mut self.yields;
@@ -240,7 +351,8 @@ impl Machine {
     fn start_round(&mut self) {
         let hidden = self.hidden_rdram.as_mut();
         let (_, pages) = hidden.expect("the fast engine needs it").values_and_pages();
-        (self.yields.broken, self.yields.synced) = (false, 0);
+        let yields = &mut self.yields;
+        (yields.broken, yields.rsp_acted, yields.synced) = (false, false, 0);
         self.yields.written.resize(pages.len(), 0);
         for (all, page) in self.yields.written.iter_mut().zip(pages) {
             *all |= std::mem::take(page);
@@ -249,7 +361,6 @@ impl Machine {
 
     fn round_state(&self) -> State {
         let now = self.cpu.time.ticks();
-        let fast = self.fast.as_ref().expect("the fast engine runs");
         State {
             hi_lo: self.hi_lo,
             cop1: self.cop1,
@@ -258,12 +369,8 @@ impl Machine {
             stores: self.store_buffer.remaining(now),
             mi: self.mi,
             interrupts: self.mi_interrupt_sources(),
+            rsp_runs: self.rsp_runs(),
             slice: now - self.yields.slice,
-            fetched: fast.fetched.clone(),
-            data: fast.data.clone(),
-            unwritten: fast.unwritten.clone(),
-            posted: fast.posted[..fast.posts as usize].to_vec(),
-            posted_old: fast.posted_old[..fast.posts as usize].to_vec(),
         }
     }
 
@@ -280,6 +387,14 @@ impl Machine {
         for page in pages(&written) {
             bytes.extend_from_slice(&self.ram[page]);
         }
+        let fast = self.fast.as_ref().expect("the fast engine runs");
+        let mut held = vec![0; written.len()];
+        fast.lines_held().for_each(|line| {
+            let page = line.start / WRITTEN_PAGE_BYTES;
+            if let Some(word) = held.get_mut(page / 64) {
+                *word |= 1 << (page % 64);
+            }
+        });
         self.yields.kept = Some(Box::new(Kept {
             time: self.cpu.time.ticks(),
             retired,
@@ -288,6 +403,8 @@ impl Machine {
             state: self.round_state(),
             written,
             pages: bytes,
+            lines: Lines::of(fast),
+            held,
         }));
     }
 
@@ -305,7 +422,9 @@ impl Machine {
         let mut state = self.round_state();
         // Nothing in a round reads Random.
         state.cop0.tlb.take_random(&kept.state.cop0.tlb);
+        let fast = self.fast.as_ref().expect("the fast engine runs");
         let same = state == kept.state
+            && kept.lines.same(fast)
             && pages(&kept.written)
                 .zip(kept.pages.as_chunks::<WRITTEN_PAGE_BYTES>().0)
                 .all(|(page, bytes)| self.ram[page] == *bytes);
@@ -315,7 +434,7 @@ impl Machine {
         let now = self.cpu.time.ticks();
         let edge = self.device_deadlines.idle;
         // A device that acted may have done so for this round alone.
-        if edge == kept.edge && now < edge {
+        if edge == kept.edge && now < edge && !self.yields.rsp_acted {
             kept.round = Some(Round {
                 ticks: now - kept.time,
                 instructions: retired - kept.retired,
@@ -353,6 +472,13 @@ impl Machine {
         if !passes_samples {
             edge = edge.min(self.device_deadlines.idle);
         }
+        if self.rsp_runs() {
+            // Two rounds have to fit, as below.
+            if edge <= now + 2 * ticks || self.drawing_reaches_round() {
+                return 0;
+            }
+            edge = edge.min(self.rsp_unnoticed_until(edge));
+        }
         let budget = request.instruction_budget - retired;
         // An exact step closes the open RDRAM row of the bank that it came
         // from. VI reads can open one there again as they pass. So the last
@@ -384,15 +510,17 @@ impl Machine {
         count
     }
 
-    /// Bring the devices to `tick` with the CPU there.
+    /// Bring the RSP and the devices to `tick` with the CPU there.
     fn catch_up_at(&mut self, tick: u64) {
         self.cpu.time = GuestTime::from_ticks(tick);
+        let ran = self.run_fast_rsp();
+        debug_assert!(ran.is_ok() && !self.rdp_output_pending(), "unnoticed words");
         self.catch_up_devices(self.cpu.time);
     }
 }
 
 /// The byte ranges of the pages marked.
-fn pages(marked: &[u64]) -> impl Iterator<Item = std::ops::Range<usize>> {
+fn pages(marked: &[u64]) -> impl Iterator<Item = Range<usize>> {
     marked
         .iter()
         .enumerate()

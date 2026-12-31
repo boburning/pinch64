@@ -503,7 +503,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     const SLOT: u32 = 0x200;
     const OTHER_PAGE: u32 = 0x1300;
     const FAR_CALL: u32 = 3 << 26 | FAR_STEP >> 2 & 0x03ff_ffff;
-    let rounds: [(&str, Vec<u32>); 19] = [
+    let rounds: [(&str, Vec<u32>); 25] = [
         ("nothing more", vec![]),
         (
             "a running RSP",
@@ -516,6 +516,61 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
             ],
         ),
         ("an RSP that stops", vec![]),
+        (
+            // It sends into the line before.
+            "a running RSP beside a word that each round reads",
+            vec![
+                immediate(LUI, 0, T7, 0xa010),
+                immediate(LW, T7, T7, 0x250),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        ("a running RSP that changes code", vec![FAR_CALL, 0]),
+        (
+            // The function moves EPC or Status, and only that has bit 29.
+            "a running RSP that changes the only word of a line, an exact step",
+            vec![
+                FAR_CALL + 7,
+                0,
+                T7 << 16 | T7 << 11 | 29 << 6 | 2, // srl
+                immediate(ANDI, T7, T7, 1),
+                addu(S2, S2, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            // Create Dirty Exclusive, then Hit Invalidate.
+            "a running RSP that changes a line that each round creates and drops",
+            vec![
+                immediate(LUI, 0, T7, 0x8012),
+                immediate(CACHE, T7, 0x0d, 0x240),
+                immediate(LW, T7, T7, 0x244),
+                immediate(ANDI, T7, T7, 0x400),
+                addu(S2, S2, T7),
+                immediate(LUI, 0, T7, 0x8012),
+                immediate(CACHE, T7, 0x11, 0x240),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            // Each switch opens and closes the CPU's gate for its interrupts.
+            "sound beside a bank and an RSP that reads the RDP's clock",
+            [
+                vec![immediate(ORI, T0, T0, 0x400), immediate(ADDIU, 0, T7, 4)],
+                delay(T7).to_vec(),
+            ]
+            .concat(),
+        ),
+        (
+            "a running RSP that draws over a word",
+            vec![
+                immediate(LUI, 0, T7, 0x8020),
+                immediate(LW, T7, T7, 0x40),
+                immediate(ANDI, T7, T7, 0x400),
+                addu(S2, S2, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
         ("a step in the bank of the picture", vec![FAR_CALL, 0]),
         ("sound beside a picture in a bank of its own", vec![]),
         (
@@ -618,9 +673,68 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     std::thread::scope(|scope| {
         for (name, in_round) in &rounds {
             scope.spawn(move || {
-                let mut in_pass = Vec::new();
+                let (mut before, mut in_pass) = (Vec::new(), Vec::new());
                 match *name {
-                    "a running RSP" => put(&mut in_pass, 0xa404, 0x10, &[1]),
+                    name if name.starts_with("a running RSP") => {
+                        // The word at DMEM 4 says what the RSP sends or draws.
+                        // It takes the one of two by turns.
+                        let other = |difference| {
+                            [
+                                immediate(LW, 0, 3, 4),
+                                immediate(14, 3, 3, difference), // xori
+                                immediate(SW, 0, 3, 4),
+                            ]
+                        };
+                        let first = |before: &mut _, start, words: &[u32], task: &[u32]| {
+                            put(before, 0xa400, 4, &[start]);
+                            put(before, 0xa400, 0x10, words);
+                            put(before, 0xa400, 0x1014, task);
+                        };
+                        if name.contains("changes") {
+                            let (high, at, slots) = if name.contains("only") {
+                                put(&mut before, FAR_STEP >> 16, 0x20, &[JR_RA, 0]);
+                                let moves = [0, mfc0(T7, EPC), 0, mfc0(T7, STATUS)];
+                                (FAR_STEP >> 16, 0x18, moves)
+                            } else if name.contains("creates") {
+                                (0x8012, 0x240, [0, 0, 0, 0x400])
+                            } else {
+                                // The delay slot at `FAR_STEP`: as it was, or
+                                // one that counts.
+                                let counts = immediate(ADDIU, S2, S2, 1);
+                                let slots = [immediate(ADDIU, 0, T7, 0), 0, counts, 0];
+                                (FAR_STEP >> 16, 8, slots)
+                            };
+                            put(&mut before, high, at, &slots[..2]);
+                            // Its line leaves the data cache again.
+                            before.push(immediate(LW, T0, T1, 0x2000 + at));
+                            let send = [
+                                mtc0(3, 0),
+                                immediate(LUI, 0, 2, high & 0x1fff),
+                                immediate(ORI, 2, 2, at),
+                                mtc0(2, 1),
+                                immediate(ADDIU, 0, 2, 7),
+                                mtc0(2, 3),
+                                2 << 26,
+                                0,
+                            ];
+                            first(&mut before, 0x10, &slots, &[&other(8)[..], &send].concat());
+                        } else if name.contains("draws") {
+                            let draw = [
+                                mtc0(3, 8),
+                                immediate(ADDIU, 3, 3, 0x40),
+                                mtc0(3, 9),
+                                2 << 26,
+                                0,
+                            ];
+                            let task = [&other(0x40)[..], &draw].concat();
+                            first(&mut before, 0x11_0000, &[], &task);
+                            let mut dark = FILL;
+                            dark[4][1] = 0x1234_5278;
+                            put(&mut before, 0x8011, 0, FILL.as_flattened());
+                            put(&mut before, 0x8011, 0x40, dark.as_flattened());
+                        }
+                        put(&mut in_pass, 0xa404, 0x10, &[1]);
+                    }
                     "an RSP that stops" => {
                         // Another page for each wait, which only the record of
                         // written pages remembers.
@@ -646,6 +760,26 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                         put(&mut in_pass, 0xa450, 8, &[1]);
                         put(&mut in_pass, 0xa450, 0x10, &[1103, 15]);
                         put(&mut in_pass, 0xa450, 0, &buffer);
+                        if name.contains("clock") {
+                            // Reads it many times, then waits.
+                            let task = [
+                                immediate(ADDIU, 0, 4, 144),
+                                mfc0(6, 12),
+                                immediate(ADDIU, 4, 4, 0xffff),
+                                immediate(BNE, 4, 0, 0xfffd),
+                                0,
+                                immediate(ADDIU, 0, 4, 468),
+                                immediate(ADDIU, 4, 4, 0xffff),
+                                immediate(BNE, 4, 0, 0xfffe),
+                                0,
+                                2 << 26,
+                                0,
+                            ];
+                            put(&mut before, 0xa400, 0x1000, &task);
+                            // MI lets the interrupt of the SP in.
+                            put(&mut in_pass, 0xa430, 0xc, &[2]);
+                            put(&mut in_pass, 0xa404, 0x10, &[1]);
+                        }
                     }
                     "lines that replace each other beside drawing" => {
                         put(&mut in_pass, 0x8011, 0, FILL.as_flattened());
@@ -659,7 +793,9 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 } else {
                     0x4_0000
                 };
-                let words = yielding_guest(&in_pass, in_round, picture);
+                // Wrong rounds rarely leave a trace there.
+                let requests = if name.contains("clock") { 900 } else { 240 };
+                let words = yielding_guest(&before, &in_pass, in_round, picture);
                 let run = |request: Option<u64>| {
                     let mut run = Run {
                         machine: fast_machine(&words),
@@ -668,8 +804,9 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                         pauses: 0,
                     };
                     assert!(run.machine.set_rdp_output(RdpOutput::Host));
+                    run.machine.set_rdp_deferral(name.contains("draws"));
                     let mut seen = Vec::new();
-                    for index in 0..240 {
+                    for index in 0..requests {
                         // To a guest time, or by a number of instructions.
                         let mut left = 3001 + index * 7;
                         let at = run.machine.observe_cpu().time.ticks() + 8009;
@@ -702,8 +839,8 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                     seen
                 };
                 let expected = run(Some(1));
-                let [_, waits, _, timers] = expected[239].0;
-                assert!(waits > 20 && timers > 20, "{name}: {:?}", expected[239].0);
+                let [_, waits, _, timers] = expected.last().unwrap().0;
+                assert!(waits > 20 && timers > 20, "{name}: {timers}");
                 for request in [None, Some(1_009)] {
                     let actual = run(request);
                     let first = expected.iter().zip(&actual).position(|(a, b)| a != b);
