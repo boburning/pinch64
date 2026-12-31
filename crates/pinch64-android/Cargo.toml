@@ -53,4 +53,5 @@ slint = { workspace = true, optional = true, features = ["renderer-software"] }
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+pinch64-fixtures = { path = "../pinch64-fixtures" }
 tempfile = { workspace = true, default-features = true }
