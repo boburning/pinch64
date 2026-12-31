@@ -760,6 +760,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             beats_per_minute: sensor.beats_per_minute,
         });
     }
+    if options.paks.no_pak && accessories[0].is_some() {
+        options.format.startup_failure(StartupStage::ReadPak);
+        return Err("--no-pak conflicts with an accessory on port 1".into());
+    }
     let mut planned_changes = options
         .paks
         .changes()

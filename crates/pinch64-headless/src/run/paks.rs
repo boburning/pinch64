@@ -32,7 +32,7 @@ pub struct PakOptions {
     /// Leave controller 1's slot empty at boot, even for an exact image
     /// with verified Auto rumble. Other ports are unaffected.
     #[arg(long, conflicts_with_all = ["controller_pak", "rumble_pak"])]
-    no_pak: bool,
+    pub(super) no_pak: bool,
     /// Mount an independent copy of an existing 32 KiB Controller Pak on
     /// port 2, 3 or 4. Repeatable.
     #[arg(long, value_name = "PORT=FILE", value_parser = extra_port_file)]
@@ -435,9 +435,6 @@ impl PakOptions {
                     port + 1
                 ));
             }
-        }
-        if self.no_pak && paks[0].is_some() {
-            return Err("--no-pak conflicts with an accessory on port 1".into());
         }
         Ok((paks, transfers))
     }

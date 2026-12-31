@@ -7198,6 +7198,9 @@ fn a_bio_sensor_answers_its_pulse_block_and_is_reported() {
     assert!(output.status.success(), "{replay}");
     assert_eq!(replay["movie"]["result"], "complete", "{replay}");
     assert_eq!(replay["paks"], report["paks"], "{replay}");
+    let (output, _) = run_json(&rom, &["--movie", movie.to_str().unwrap(), "--no-pak"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--no-pak conflicts"));
     // Another rate on port 1 beats in the read block, so the run differs.
     let other = scratch.file(
         "other.movie",
