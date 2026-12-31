@@ -3887,6 +3887,31 @@ fn a_reset_keeps_the_time_a_cartridge_clock_counted() {
     assert!(counted.subsecond_ticks > 0);
     session.reset();
     assert_eq!(session.machine().cartridge_clock(), Some(counted));
+
+    // A new session using only the recorded boot must continue like reset.
+    use pinch64_host::script::{Script, Start};
+    let start = Start::Boot {
+        expansion_pak: session.hardware().expansion_pak,
+        eeprom_mode: session.hardware().eeprom_mode,
+        save: None,
+        clock: session.cartridge_clock().map(Box::new),
+        pak: None,
+        ports: Default::default(),
+    };
+    let script = Script::parse(&start.to_string()).unwrap();
+    let mut replay = guest.boot();
+    assert!(replay.set_cartridge_clock(script.start().unwrap().boot_clock().unwrap()));
+    assert_eq!(replay.cartridge_clock(), Some(counted));
+    for run in [&mut session, &mut replay] {
+        assert_eq!(
+            run.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+    }
+    assert_eq!(
+        session.machine().state_digest(),
+        replay.machine().state_digest()
+    );
 }
 
 #[test]

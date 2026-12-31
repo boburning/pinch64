@@ -773,8 +773,10 @@ impl Machine {
                         ri.video_read(address.0 as usize);
                     }
                 }
+                // advance_devices already scheduled every device. Only the
+                // next VI read can have moved since then.
+                self.device_deadlines.next = vi.next_service_tick().min(self.device_deadlines.idle);
             }
-            self.device_deadlines = self.next_device_deadlines();
         }
         Ok(true)
     }
@@ -883,9 +885,7 @@ impl Machine {
             self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
         ]
         .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(u64::MAX)
+        .fold(u64::MAX, |edge, tick| edge.min(tick.unwrap_or(u64::MAX)))
     }
 
     /// Execute a request on the fast engine. Returns the exit and the retired

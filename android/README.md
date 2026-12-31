@@ -228,6 +228,49 @@ and the same process. A surface change alone is insufficient.
 This checks a live handoff when Android supplies it. It cannot recover
 uncommitted changes after process death.
 
+#### With the ordinary game APK
+
+An [app language change](https://developer.android.com/reference/android/app/LocaleManager#setApplicationLocales(android.os.LocaleList))
+can also make Android replace the activity during play. This tests the
+installed debug APK without a call to `recreate()`. The override persists.
+Keep the lease through restoration, even on failure.
+
+1. Use an isolated test profile on Android 13 or later. In the leased
+   device shell, check `cmd locale -h` for both commands and the reset
+   syntax. Set `pkg=io.github.boburning.pinch64` and `u=$(am get-current-user)`.
+   Verify the test user and record the system languages. Run
+   `cmd locale get-app-locales "$pkg" --user "$u"`.
+   Proceed only with an empty app list and a test language different
+   from the system languages. Leave existing preferences alone.
+2. Open the two-save probe through the picker. Note both counters after
+   boot. Compare Home and return separately. Start an
+   [app trace](#tracing-game-controls). Record the PID and `Local Activity`
+   from `dumpsys activity "$pkg/.CartridgeActivity"`.
+3. With the game focused, run
+   `cmd locale set-app-locales "$pkg" --user "$u" --locales en-GB`
+   if British English is the chosen test language. Read the override back.
+   Check the handoff below, then press and release B once. Only SRAM
+   should advance.
+4. Even if a check failed, recheck the user and override. Only for the
+   same test user and test override, run
+   `cmd locale set-app-locales "$pkg" --user "$u"` without a language.
+   Never overwrite an unexpected value. Verify an empty app list and
+   unchanged system languages. On a successful run, check the second
+   handoff, then press and release Z once. Only the Pak should advance.
+
+For each change, look for `wm_on_destroy_called` and `wm_on_create_called`
+for `CartridgeActivity` in the process's events log. Require the same PID,
+a different `Local Activity`, surface loss and return, and one worker
+thread handling commands across the change. The task and activity record
+can stay the same. Match the `suspended`, `reattached` and next
+`playing=true` ticks. Verify both probe locks, unchanged counters before
+input, fresh pictures and resumed audio delivery. A language change
+without replacement leaves this check open.
+
+End normally and verify lock release. Repeat with a
+[known game scene](#device-journey) and a game-specific input. Check
+the guest response, actual sound and committed progress separately.
+
 ### Cartridge document access
 
 Open requires a picker result with read permission. The activity checks

@@ -17,7 +17,7 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [expansion-pak] [buffered-eeprom] [save SHA256] [clock HEX] [PAK] [port P PAK]...` the starting
+//! `start boot [expansion-pak] [buffered-eeprom] [save SHA256] [clock HEX [ticks N]] [PAK] [port P PAK]...` the starting
 //! point (a fresh direct load at field 0, a state file restored before field
 //! `FIELD`, or a cartridge cold-booted at field 0). A boot with `expansion-pak`
 //! uses 8 MiB of RDRAM. Omitting the marker means 4 MiB of RDRAM.
@@ -28,7 +28,10 @@
 //! lowercase hexadecimal digits, in the layout of a
 //! [cartridge clock file](crate::cartridge_clock): a recording of a cartridge
 //! with a clock names it, and a replay boots with that state instead of
-//! correcting the clock for the time now. The `port` parts name accessories for controllers 2–4 in
+//! correcting the clock for the time now. A restart can carry part of a
+//! second. Only then does `ticks N` follow the blocks, naming the guest
+//! ticks already counted toward the next second.
+//! The `port` parts name accessories for controllers 2–4 in
 //! increasing port order. Each unnamed controller has no accessory.
 //! `PAK` is `pak SHA256` for a Controller Pak with these contents,
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
@@ -40,7 +43,7 @@
 //! state into fields that were never recorded. Recording writes the identity
 //! lines, one line per change, and the end.
 
-use pinch64_core::{ControllerState, EepromMode};
+use pinch64_core::{CartridgeClock, ControllerState, EepromMode};
 use std::fmt::Write as _;
 
 /// Where a sequence starts.
@@ -57,8 +60,8 @@ pub enum Start {
         expansion_pak: bool,
         eeprom_mode: EepromMode,
         save: Option<String>,
-        /// A cartridge clock's three blocks at boot.
-        clock: Option<Box<ClockBlocks>>,
+        /// The complete cartridge clock at boot, including any partial second.
+        clock: Option<Box<CartridgeClock>>,
         pak: Option<Pak>,
         ports: [Option<Pak>; 3],
     },
@@ -111,8 +114,11 @@ impl std::fmt::Display for Start {
                 }
                 if let Some(clock) = clock {
                     write!(f, " clock ")?;
-                    for byte in clock.iter() {
+                    for byte in [clock.control, clock.block1, clock.time].as_flattened() {
                         write!(f, "{byte:02x}")?;
+                    }
+                    if clock.subsecond_ticks != 0 {
+                        write!(f, " ticks {}", clock.subsecond_ticks)?;
                     }
                 }
                 let write_pak = |f: &mut std::fmt::Formatter<'_>, pak: &Pak| match pak {
@@ -182,67 +188,65 @@ fn sha256(text: &str) -> Option<String> {
     hex(text, 64)
 }
 
-/// A cartridge clock's three eight-byte blocks, as a `clock` part holds
-/// them.
-pub type ClockBlocks = [u8; 24];
-
-/// A `clock` part's 48 lowercase hexadecimal digits as blocks.
-fn clock_blocks(text: &str) -> Option<Box<ClockBlocks>> {
-    let digits = hex(text, 2 * size_of::<ClockBlocks>())?;
-    let mut blocks = [0; 24];
-    for (byte, pair) in blocks.iter_mut().zip(digits.as_bytes().chunks(2)) {
+/// Decode the three blocks. Older recordings always start on a whole second.
+fn parse_clock(text: &str) -> Option<CartridgeClock> {
+    let digits = hex(text, 48)?;
+    let mut blocks = [[0; 8]; 3];
+    for (byte, pair) in blocks
+        .as_flattened_mut()
+        .iter_mut()
+        .zip(digits.as_bytes().chunks(2))
+    {
         *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
-    Some(Box::new(blocks))
+    let [control, block1, time] = blocks;
+    Some(CartridgeClock {
+        control,
+        block1,
+        time,
+        subsecond_ticks: 0,
+    })
+}
+
+fn parse_ticks(count: &str, line: usize) -> Result<u64, String> {
+    use pinch64_core::GUEST_TICKS_PER_SECOND;
+    count.parse::<u64>().ok()
+        .filter(|ticks| (1..GUEST_TICKS_PER_SECOND).contains(ticks) && ticks.to_string() == count)
+        .ok_or_else(|| format!("line {line}: clock ticks must be a positive decimal integer below {GUEST_TICKS_PER_SECOND} without leading zeros"))
 }
 
 impl Start {
-    /// The `clock` part for a cartridge clock in this state.
-    pub fn clock_blocks(clock: &pinch64_core::CartridgeClock) -> Box<ClockBlocks> {
-        let blocks = [clock.control, clock.block1, clock.time];
-        Box::new(blocks.as_flattened().try_into().expect("three blocks"))
+    /// Only the three whole-second blocks, as used by the original room
+    /// handshake. A movie start must keep the complete clock instead.
+    pub fn clock_blocks(clock: &CartridgeClock) -> Box<CartridgeClock> {
+        Box::new(CartridgeClock {
+            subsecond_ticks: 0,
+            ..*clock
+        })
     }
 
     /// For a boot with a clock, take the clock that `recorded` (a script's
     /// start) names instead, and return it for the session to boot with.
     /// A replay thereby starts from the recorded state rather than one
     /// corrected for the time now. Otherwise changes nothing.
-    pub fn adopt_recorded_clock(
-        &mut self,
-        recorded: Option<&Start>,
-    ) -> Option<pinch64_core::CartridgeClock> {
-        let (
-            Self::Boot {
-                clock: Some(own), ..
-            },
-            Some(Self::Boot {
-                clock: Some(blocks),
-                ..
-            }),
-        ) = (&mut *self, recorded)
-        else {
-            return None;
-        };
-        own.clone_from(blocks);
-        self.boot_clock()
-    }
-
-    /// A boot's `clock` part as a clock at a whole second, if it names one.
-    pub fn boot_clock(&self) -> Option<pinch64_core::CartridgeClock> {
+    pub fn adopt_recorded_clock(&mut self, recorded: Option<&Start>) -> Option<CartridgeClock> {
         let Self::Boot {
-            clock: Some(blocks),
-            ..
+            clock: Some(own), ..
         } = self
         else {
             return None;
         };
-        let block = |first: usize| blocks[first..first + 8].try_into().expect("a block");
-        Some(pinch64_core::CartridgeClock {
-            control: block(0),
-            block1: block(8),
-            time: block(16),
-            subsecond_ticks: 0,
-        })
+        let clock = recorded?.boot_clock()?;
+        **own = clock;
+        Some(clock)
+    }
+
+    /// The recorded clock, if this boot names one.
+    pub fn boot_clock(&self) -> Option<CartridgeClock> {
+        match self {
+            Self::Boot { clock, .. } => clock.as_deref().copied(),
+            _ => None,
+        }
     }
 }
 
@@ -304,7 +308,14 @@ impl Script {
                         };
                         let (clock, rest) = match rest {
                             ["clock", blocks, rest @ ..] => {
-                                (Some(clock_blocks(blocks).ok_or_else(bad)?), rest)
+                                let mut clock = parse_clock(blocks).ok_or_else(bad)?;
+                                let rest = if let ["ticks", count, tail @ ..] = rest {
+                                    clock.subsecond_ticks = parse_ticks(count, index + 1)?;
+                                    tail
+                                } else {
+                                    rest
+                                };
+                                (Some(Box::new(clock)), rest)
                             }
                             _ => (None, rest),
                         };
@@ -887,7 +898,7 @@ mod tests {
             expansion_pak: false,
             eeprom_mode: EepromMode::Timed,
             save: Some("ab".repeat(32)),
-            clock: Some(Start::clock_blocks(&clock)),
+            clock: Some(Box::new(clock)),
             pak: Some(Pak::Rumble),
             ports: Default::default(),
         };
@@ -910,11 +921,15 @@ mod tests {
             pak: Some(Pak::Rumble),
             ports: Default::default(),
         };
-        let mut run = with_clock(Some(Start::clock_blocks(
-            &pinch64_core::CartridgeClock::default(),
-        )));
+        let mut run = with_clock(Some(Box::default()));
         assert_eq!(run.adopt_recorded_clock(Some(&start)), Some(clock));
         assert_eq!(run, start);
+        let partial = pinch64_core::CartridgeClock {
+            subsecond_ticks: 42,
+            ..clock
+        };
+        assert_eq!(with_clock(Some(Start::clock_blocks(&partial))), start);
+        assert_ne!(with_clock(Some(Box::new(partial))), start);
         let mut clockless = with_clock(None);
         assert_eq!(clockless.adopt_recorded_clock(Some(&start)), None);
         assert!(script.check(&"00".repeat(32), &clockless).is_err());
@@ -923,6 +938,24 @@ mod tests {
         for bad in [&part[1..], &part.to_uppercase()] {
             assert!(Script::parse(&format!("start boot clock {bad}\n")).is_err());
         }
+    }
+
+    #[test]
+    fn only_a_clock_can_name_a_partial_second() {
+        let clock = format!("start boot clock {}", "00".repeat(24));
+        let read = |part: &str| Script::parse(&format!("{clock} {part} rumble\n"));
+        for count in ["0", "01", "+1", "-1", "93750000", "18446744073709551616"] {
+            let error = read(&format!("ticks {count}")).unwrap_err();
+            assert!(error.contains("clock ticks"), "{error}");
+        }
+        assert!(read("ticks 1 ticks 2").is_err());
+        assert!(read("ticks").is_err());
+        assert!(Script::parse("start boot ticks 1").is_err());
+        let script = read("ticks 1").unwrap();
+        let start = script.start().unwrap();
+        assert_eq!(start.boot_clock().unwrap().subsecond_ticks, 1);
+        assert_eq!(start.to_string(), format!("{clock} ticks 1 rumble"));
+        assert_ne!(start, read("").unwrap().start().unwrap());
     }
 
     #[test]

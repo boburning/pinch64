@@ -769,7 +769,7 @@ impl<'a> Launch<'a> {
             })?;
             assert!(
                 session.set_cartridge_clock(clock),
-                "a booted session that has not run accepts a whole-second clock"
+                "a booted session that has not run accepts a validated clock"
             );
             // A missing file is written at the end of the first field, so
             // the clock keeps counting from this launch. Without a file only
@@ -810,9 +810,7 @@ impl<'a> Launch<'a> {
             expansion_pak: session.hardware().expansion_pak,
             eeprom_mode: session.hardware().eeprom_mode,
             save: existing.as_deref().map(host::sha256_hex),
-            clock: session
-                .cartridge_clock()
-                .map(|clock| script::Start::clock_blocks(&clock)),
+            clock: session.cartridge_clock().map(Box::new),
             pak,
             ports,
         };
@@ -912,7 +910,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     {
         assert!(
             session.set_cartridge_clock(clock),
-            "a booted session that has not run accepts a whole-second clock"
+            "a booted session that has not run accepts a validated clock"
         );
         if let Some(file) = files.clock.as_mut().filter(|file| file.path.is_none()) {
             file.persisted = Some(host::cartridge_clock::file(&clock, 0).to_vec());

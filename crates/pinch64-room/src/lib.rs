@@ -62,6 +62,8 @@ mod ledger;
 mod link;
 mod nearby;
 #[cfg(test)]
+mod noise;
+#[cfg(test)]
 mod tests;
 mod tls;
 mod witness;
