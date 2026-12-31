@@ -90,6 +90,7 @@ fn row(view: &Observation, port: usize) -> SetupPort {
         active_card: i32::from(view.cards[port]),
         automatic: accessory(view.auto_paks[port]),
         override_mode: view.session_ports & (1 << port) != 0,
+        remembered_transfer: view.transfers[port].is_some(),
         override_pak: view.session_paks & (1 << port) != 0,
         cartridge: if game || pak != Choice::Transfer {
             SharedString::default()
@@ -861,5 +862,32 @@ fn a_repair_is_offered_for_a_known_fault_of_the_paused_game_alone() {
         outcome(EditResult::Failed, Status::SavedGame),
         Status::Failed
     );
+    player.finish().unwrap();
+}
+
+#[test]
+fn automatic_transfer_is_not_a_remembered_override() {
+    use pinch64_player::{PortPlan, recent::Transfer};
+    let profile = tempfile::tempdir().unwrap();
+    let (mut player, _) = pinch64_player::Player::connect(profile.path(), || {}).unwrap();
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    view.session_paks = 1;
+    view.auto_paks[0] = PakChoice::Transfer;
+    view.auto_paks[3] = PakChoice::Voice;
+    let mut plans = [PortPlan {
+        presence: Presence::Auto,
+        pak: PakChoice::NoPak,
+        card: None,
+    }; 4];
+    plans[0].pak = PakChoice::Transfer;
+    view.next_ports = Some(plans);
+    assert_eq!(row(&view, 3).automatic, Choice::Voice);
+    assert_eq!(row(&view, 3).next_pak, Choice::NoPak);
+    assert_eq!(row(&view, 0).next_pak, Choice::Transfer);
+    assert!(row(&view, 0).override_pak);
+    assert!(!row(&view, 0).remembered_transfer);
+    std::sync::Arc::make_mut(&mut view.transfers)[0] = Some(Transfer::Empty);
+    assert!(row(&view, 0).remembered_transfer);
     player.finish().unwrap();
 }

@@ -28,6 +28,80 @@ impl PortPresence {
     }
 }
 
+/// Qualified normal-play hardware. A mouse or voice unit replaces the pad,
+/// while the empty Transfer Pak leaves its controller connected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpecialDevice {
+    RequiredVoice,
+    OptionalMouse,
+    EmptyTransfer,
+}
+
+const IMAGES: [(&str, [u8; 32]); 4] = include!(concat!(env!("OUT_DIR"), "/special.rs"));
+
+impl crate::AutoPak {
+    /// Match only a complete normalized cartridge. The caller reserves ports
+    /// already owned by settings, input, media or a recording.
+    pub fn special_device(
+        game: crate::AutoPakGame,
+        available: [bool; 4],
+    ) -> Option<(usize, SpecialDevice)> {
+        use SpecialDevice::*;
+        let (id, _) = IMAGES
+            .into_iter()
+            .find(|&(_, digest)| digest == game.sha256)?;
+        let (port, device) = match id {
+            "0283" => (3, RequiredVoice),
+            "0165" => (1, OptionalMouse),
+            "0576" => (0, EmptyTransfer),
+            // An empty Pak can trigger a connector warning in game 4.
+            "0583" => return None,
+            _ => unreachable!(),
+        };
+        (available[port] && Self::at_launch(game)[port] == Self::Empty).then_some((port, device))
+    }
+}
+
+#[test]
+fn specials_never_move_to_another_port_or_follow_modified_bytes() {
+    use SpecialDevice::*;
+    for ((_, image), expected) in IMAGES.into_iter().zip([
+        Some((3, RequiredVoice)),
+        Some((1, OptionalMouse)),
+        Some((0, EmptyTransfer)),
+        None,
+    ]) {
+        let resolve = |sha256, free| {
+            crate::AutoPak::special_device(
+                crate::AutoPakGame {
+                    sha256,
+                    has_save: true,
+                    uses_rumble: false,
+                },
+                free,
+            )
+        };
+        let Some(expected) = expected else {
+            assert_eq!(resolve(image, [true; 4]), None);
+            continue;
+        };
+        if expected.0 == 0 {
+            let needs_card = crate::AutoPakGame {
+                sha256: image,
+                ..Default::default()
+            };
+            assert_eq!(crate::AutoPak::special_device(needs_card, [true; 4]), None);
+        }
+        let mut free = [true; 4];
+        assert_eq!(resolve(image, free), Some(expected));
+        free[expected.0] = false;
+        assert_eq!(resolve(image, free), None);
+        let mut changed = image;
+        changed[31] ^= 1;
+        assert_eq!(resolve(changed, [true; 4]), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::PortPresence::{self, *};

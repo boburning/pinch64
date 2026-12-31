@@ -154,7 +154,12 @@ struct Playback {
 }
 
 impl Playback {
-    fn open(game: &CartridgeSession, root: &Path, number: u32) -> Result<Self, MovieStatus> {
+    fn open(
+        game: &CartridgeSession,
+        root: &Path,
+        number: u32,
+        auto: Option<(usize, PakChoice)>,
+    ) -> Result<Self, MovieStatus> {
         let dir = root.join(number.to_string());
         if !plain(root, true) || !plain(&dir, true) {
             return Err(Unreadable);
@@ -164,16 +169,46 @@ impl Playback {
         let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?, &timing)?;
         let image = game.machine().cartridge_image().ok_or(WrongGame)?;
         let board = movie.cartridge();
-        let scale = game.render_scale().ok_or(MovieStatus::Renderer)?;
-        if movie.render() != Render::Scale(scale.factor()) {
+        let render = match game.render_scale() {
+            Some(scale) => Render::Scale(scale.factor()),
+            None if cfg!(test) => Render::Off,
+            _ => return Err(MovieStatus::Renderer),
+        };
+        if movie.render() != render {
             return Err(WrongHardware);
         }
-        if movie.devices().mouse != game.machine().mouse_port().map(|p| p as u8 + 1) {
-            return Err(Mouse);
-        }
+        let mouse = movie.devices().mouse.map(|p| usize::from(p - 1));
         let (script, voice, _, lines) = movie.into_parts();
         let port = voice.as_ref().map(|unit| usize::from(unit.port - 1));
-        if port != game.machine().voice_unit_port() {
+        let mut installed = PakChoice::installed(game);
+        // Only the Auto slot can follow the recording in either direction.
+        // A loaded cartridge always requires the ordinary media checks.
+        let mut automatic_transfer = None;
+        if let Some((p, choice)) = auto
+            && (installed[p] == choice || installed[p] == PakChoice::NoPak)
+            && transfer_pak(game, p).flatten().is_none()
+        {
+            match choice {
+                PakChoice::Mouse | PakChoice::Voice => {
+                    let recorded = if choice == PakChoice::Mouse {
+                        mouse
+                    } else {
+                        port
+                    };
+                    installed[p] = if recorded == Some(p) {
+                        choice
+                    } else {
+                        PakChoice::NoPak
+                    };
+                }
+                PakChoice::Transfer => automatic_transfer = Some(p),
+                _ => {}
+            }
+        }
+        if mouse != installed.iter().position(|d| *d == PakChoice::Mouse) {
+            return Err(Mouse);
+        }
+        if port != installed.iter().position(|d| *d == PakChoice::Voice) {
             return Err(WrongHardware);
         }
         let id: String = image.sha256().iter().map(|b| format!("{b:02x}")).collect();
@@ -212,10 +247,13 @@ impl Playback {
             (None, None) => None,
             _ => return Err(Media),
         };
-        let installed = PakChoice::installed(game);
         let mut accessories: [Option<Accessory>; 4] = Default::default();
         for (port, slot) in std::iter::once(pak).chain(ports).enumerate() {
             accessories[port] = match (slot, installed[port]) {
+                (None, _) if automatic_transfer == Some(port) => None,
+                (Some(Pak::EmptyTransfer), _) if automatic_transfer == Some(port) => {
+                    Some(Accessory::TransferPak(None))
+                }
                 (Some(Pak::Controller(hash)), PakChoice::Controller) => {
                     let bytes = media(
                         &format!("port{}.mpk", port + 1),
@@ -258,7 +296,14 @@ impl Playback {
                 _ => return Err(WrongHardware),
             };
         }
-        let session = Self::disposable(game, save, accessories, clock.as_deref().copied())?;
+        let session = Self::disposable(
+            game,
+            save,
+            accessories,
+            clock.as_deref().copied(),
+            port,
+            mouse,
+        )?;
         Ok(Self {
             session,
             script,
@@ -280,11 +325,12 @@ impl Playback {
         save: Option<Box<[u8]>>,
         mut accessories: [Option<Accessory>; 4],
         clock: Option<pinch64_core::CartridgeClock>,
+        port: Option<usize>,
+        mouse: Option<usize>,
     ) -> Result<CartridgeSession, MovieStatus> {
         let image = game.machine().cartridge_image().ok_or(WrongGame)?;
         let hardware = game.hardware();
-        let port = game.machine().voice_unit_port();
-        let scale = game.render_scale().ok_or(MovieStatus::Renderer)?;
+
         // Reuse only the mounted, normalized image. Never reopen a game path.
         let image = CartridgeImage::from_bytes(image.bytes().to_vec()).map_err(|_| WrongGame)?;
         let mut session =
@@ -305,12 +351,19 @@ impl Playback {
         {
             return Err(WrongHardware);
         }
-        if let Some(port) = game.machine().mouse_port()
+        if let Some(port) = mouse
             && !session.attach_mouse(port)
         {
             return Err(Mouse);
         }
         session.set_engine(game.requested_engine());
+        let Some(scale) = game.render_scale() else {
+            return if cfg!(test) {
+                Ok(session)
+            } else {
+                Err(MovieStatus::Renderer)
+            };
+        };
         let renderer =
             pinch64_host::Renderer::scaled(RdpDevice::Own, hardware.expansion_pak, scale)
                 .map_err(|_| MovieStatus::Renderer)?;
@@ -345,6 +398,8 @@ impl Playback {
             source.save().map(Into::into),
             accessories,
             source.cartridge_clock(),
+            source.machine().voice_unit_port(),
+            source.machine().mouse_port(),
         )
         .ok()?;
         session.restore_owned(snapshot).ok()?;
@@ -599,11 +654,12 @@ pub(in crate::player) fn watch(
     game: &CartridgeSession,
     root: &Path,
     number: u32,
+    auto: Option<(usize, PakChoice)>,
     exchange: &Exchange,
     requests: &Receiver<Action>,
     wake: &Wake,
 ) {
-    let mut movie = match Playback::open(game, root, number) {
+    let mut movie = match Playback::open(game, root, number, auto) {
         Ok(movie) => movie,
         Err(reason) => {
             let mut output = exchange.observation();
@@ -615,6 +671,7 @@ pub(in crate::player) fn watch(
     {
         let mut output = exchange.observation();
         *exchange.mouse.lock().unwrap() = Default::default();
+        output.publish_ports(&movie.session, auto);
         output.playback = Some(PlaybackOutput {
             total: movie.verifier.requests() as u32,
             pictures: readback::Pictures::cleared(),
@@ -771,6 +828,7 @@ pub(in crate::player) fn watch(
                 output.timeline += 2;
             }
             *exchange.mouse.lock().unwrap() = Default::default();
+            output.publish_ports(game, auto);
             output.movie = result;
             output.phase = Phase::Paused;
             output.pending = Pending::None;
@@ -778,6 +836,26 @@ pub(in crate::player) fn watch(
         }
         wake();
     }
+}
+
+#[cfg(test)]
+pub(in crate::player) fn check_upgrade(
+    game: &CartridgeSession,
+    root: &Path,
+    auto: Option<(usize, PakChoice)>,
+) {
+    if auto.is_some() {
+        assert!(matches!(
+            Playback::open(game, root, 1, None),
+            Err(Mouse | WrongHardware)
+        ));
+    }
+    let mut movie = Playback::open(game, root, 1, auto).unwrap();
+    assert_eq!(PakChoice::installed(&movie.session), [PakChoice::NoPak; 4]);
+    let exchange = Exchange::default();
+    exchange.observation().playback = Some(PlaybackOutput::default());
+    movie.step(&exchange, &mut Clock::normal(), true).unwrap();
+    assert!(movie.verifier.complete());
 }
 
 #[cfg(test)]
@@ -803,7 +881,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Playback::open(&game, root.path(), 1).err(),
+            Playback::open(&game, root.path(), 1, None).err(),
             Some(WrongEngine)
         );
     }

@@ -114,6 +114,8 @@ fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {
 }
 
 mod playback;
+#[cfg(test)]
+pub(super) use playback::check_upgrade;
 pub(super) use playback::watch;
 
 #[derive(Default)]
@@ -340,7 +342,7 @@ impl Recording {
         self.trace.len() == REQUESTS
     }
 
-    fn finish(self) -> Result<MovieStatus, MovieStatus> {
+    pub(super) fn finish(self) -> Result<MovieStatus, MovieStatus> {
         self.publish(write_new)
     }
 

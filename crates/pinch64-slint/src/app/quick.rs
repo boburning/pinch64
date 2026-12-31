@@ -356,6 +356,11 @@ impl super::Desktop {
             Kind::Continue => text.invoke_continued(other_version),
             _ => text.invoke_state_loaded(self.state_slot(), other_version),
         };
+        let loaded = if self.view.recorded_layout {
+            format!("{loaded} {}", text.get_recorded_layout()).into()
+        } else {
+            loaded
+        };
         match run.next(View::from(&self.view)) {
             Next::Wait => self.quick = Some(run),
             Next::Load => {

@@ -12,7 +12,7 @@ use pinch64_player::{
     Player, Problem, Protection, RewindStop, RoomProblem, RoomView, StatePicture, StateResult,
     Unusable,
 };
-use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{
@@ -959,6 +959,18 @@ impl Desktop {
                 | WindowEvent::CursorMoved { .. } => return EventResult::PreventDefault,
                 _ => {}
             }
+        }
+        if let WindowEvent::MouseInput {
+            state,
+            button: MouseButton::Left,
+            ..
+        } = event
+            && self.capture_click(*state == ElementState::Pressed)
+        {
+            if *state == ElementState::Released {
+                self.follow_mouse(ui);
+            }
+            return EventResult::PreventDefault;
         }
         self.pointer_event(ui, event);
         if acts(event) {
@@ -1919,8 +1931,14 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        let recorded = next.recorded_layout
+            && (!self.view.recorded_layout
+                || next.movie == MovieStatus::Watching && self.view.movie != MovieStatus::Watching);
         let voice_changed = next.voice != self.view.voice;
         let before = std::mem::replace(&mut self.view, next).phase;
+        if recorded {
+            self.tell(ui.global::<crate::PlayerMessages>().get_recorded_layout());
+        }
         self.voice_notice(ui, voice_changed, before != Phase::Playing);
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);

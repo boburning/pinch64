@@ -150,11 +150,11 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 9 + FAST_ENGINE as usize] = [
     (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
     (
         VOICE_UNIT,
-        c"Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2",
+        c"Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); auto|off|controller 4|controller 3|controller 2",
     ),
     (
         MOUSE,
-        c"N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4",
+        c"N64 Mouse (reload game, reads the frontend's mouse for that port); auto|off|controller 1|controller 2|controller 3|controller 4",
     ),
     (
         BIO_SENSOR,
@@ -701,9 +701,17 @@ enum PakRequest {
 impl PakRequest {
     fn resolve(requests: [Self; PORTS], game: host::AutoPakGame) -> [PakChoice; PORTS] {
         let automatic = host::AutoPak::at_launch(game);
+        let special =
+            host::AutoPak::special_device(game, requests.map(|r| matches!(r, Self::Auto)));
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
             Self::LegacyMemory => PakChoice::Memory,
+            Self::Auto
+                if special == Some((port, host::SpecialDevice::EmptyTransfer))
+                    && automatic[port] == host::AutoPak::Empty =>
+            {
+                PakChoice::EmptyTransfer
+            }
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
                 host::AutoPak::ControllerSave | host::AutoPak::PossibleSave => PakChoice::Memory,
@@ -735,7 +743,10 @@ impl PakRequest {
                 PakChoice::Empty => "no recommendation, leaving slot empty",
                 // At load the frontend has not supplied the save file yet.
                 PakChoice::Memory => "Controller Pak recommended for saving",
-                PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_) => continue,
+                PakChoice::EmptyTransfer => {
+                    "the game can use a Transfer Pak, no Game Boy cartridge selected"
+                }
+                PakChoice::Transfer | PakChoice::Bio(_) => continue,
             };
             let message = std::ffi::CString::new(format!(
                 "Pinch64: controller {} Pak auto, {reason}\n",
@@ -890,6 +901,10 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<MotorComm
 /// assumes a joypad in every port until `retro_set_controller_port_device`
 /// says otherwise, and `retro_init` returns to that.
 static CONNECTED: [AtomicBool; PORTS] = [const { AtomicBool::new(true) }; PORTS];
+
+// A controller or None explicitly selected before loading content owns
+// that port. The implicit libretro joypad default does not reserve it.
+static ASSIGNED: [AtomicBool; PORTS] = [const { AtomicBool::new(false) }; PORTS];
 
 /// libretro.h `RETRO_DEVICE_MASK`: a device id without its subclass.
 const DEVICE_MASK: c_uint = (1 << 8) - 1;
@@ -2306,6 +2321,9 @@ pub unsafe extern "C" fn retro_set_input_state(callback: sys::retro_input_state_
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_init() {
+    for port in &ASSIGNED {
+        port.store(false, Ordering::Relaxed);
+    }
     for port in &CONNECTED {
         port.store(true, Ordering::Relaxed);
     }
@@ -2436,6 +2454,7 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
     let Some(connected) = CONNECTED.get(port) else {
         return;
     };
+    ASSIGNED[port].store(true, Ordering::Relaxed);
     let present = device & DEVICE_MASK != sys::RETRO_DEVICE_NONE;
     if !connected.swap(present, Ordering::Relaxed) || present {
         return;
@@ -3771,6 +3790,8 @@ fn load(
     }
     // Read the option first: the query can replace the environment.
     // The subsystem's Transfer Paks hold their controllers.
+    let auto_voice = option(VOICE_UNIT, |v| v == b"auto").unwrap_or(false);
+    let auto_mouse = option(MOUSE, |v| v == b"auto").unwrap_or(false);
     let requested_voice_port = voice_unit_port();
     let voice_port = requested_voice_port.filter(|&port| port >= game_boys.len());
     let mouse_port = mouse_port();
@@ -3946,6 +3967,31 @@ fn load(
         });
         if let Some(rate) = bio_sensor {
             choice[0] = PakChoice::Bio(rate);
+        }
+        // Explicit device and Pak options, mounted media and the GameShark
+        // button retain ownership. Missing options retain legacy behavior.
+        let mut voice_port = voice_port;
+        let mut mouse_port = mouse_port;
+        let available = std::array::from_fn(|p| {
+            !ASSIGNED[p].load(Ordering::Relaxed)
+                && matches!(requests[p], PakRequest::Auto)
+                && choice[p] == PakChoice::Empty
+                && voice_port != Some(p)
+                && mouse_port != Some(p)
+        });
+        if drive.is_none() {
+            match host::AutoPak::special_device(auto_pak_game, available) {
+                Some((port, host::SpecialDevice::RequiredVoice)) if auto_voice && !gameshark => {
+                    voice_port = Some(port);
+                    if let Some(current) = environment() {
+                        describe_inputs(current, true, false);
+                    }
+                }
+                Some((port, host::SpecialDevice::OptionalMouse)) if auto_mouse => {
+                    mouse_port = Some(port);
+                }
+                _ => {}
+            }
         }
         // The Voice Recognition Unit takes its port's controller and Pak.
         if let Some(port) = voice_port {

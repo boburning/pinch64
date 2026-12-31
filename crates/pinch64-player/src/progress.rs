@@ -52,6 +52,8 @@ const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
 /// Own the ordinary cartridge save, a cartridge clock's file, each
 /// mounted Controller Pak and each Transfer Pak cartridge's save.
 pub(crate) struct Progress {
+    /// Only the effective launch choice can authorize a recorded alternative.
+    pub(crate) auto_device: Option<(usize, PakChoice)>,
     image_path: PathBuf,
     game_card: Option<game_card::Binding>,
     profile: PathBuf,
@@ -1430,6 +1432,7 @@ impl Progress {
         Ok((
             session,
             Self {
+                auto_device: None,
                 image_path,
                 game_card,
                 profile: profile.to_owned(),
