@@ -112,8 +112,9 @@ impl Burst<'_> {
         // So close to the time to keep a state, compiled code hardly ever
         // reaches it, as it takes the time of a whole block first.
         const NEAR: i64 = 200;
-        // A burst that stops sooner than this often waits for a device, and
-        // ends before it could pass any round. Its state is not worth keeping.
+        // Compiled code that stops this soon after the burst began often waits
+        // for a device. The burst then ends before it could pass any round, so
+        // its state is not worth keeping.
         const SOON: i64 = 32;
         self.pc = pc;
         while self.left > 0 {
