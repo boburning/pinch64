@@ -109,13 +109,15 @@ fn foreign_shader_compiler(binary: &Path, work: &Path, cwd: &Path) -> Result<()>
         system.join("System32/version.dll"),
         dir.join("dxcompiler.dll"),
     )?;
-    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    // First, or a usable copy elsewhere on `PATH` could take its place.
+    let mut path = dir.into_os_string();
     path.push(";");
-    path.push(&dir);
+    path.push(std::env::var_os("PATH").unwrap_or_default());
     let mut cmd = command(binary, cwd);
     cmd.args(["--profile", "graphics"])
         .env("SLINT_BACKEND", "winit-femtovg-wgpu")
         .env("SLINT_WGPU_CPU", "1")
+        .env("WGPU_BACKEND", "dx12")
         .env("PATH", path);
     let mut player = Session::start(&mut cmd)?;
     let until = Instant::now() + Duration::from_secs(30);

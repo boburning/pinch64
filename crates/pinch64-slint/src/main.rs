@@ -86,7 +86,7 @@ fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
 
 /// Compile the window's shaders with the compiler that Windows includes.
 /// wgpu otherwise prefers any `dxcompiler.dll` on `PATH`. With one older
-/// than it supports, left there by another program, no window opens.
+/// than it supports, left there by another program, Direct3D draws no window.
 #[cfg(windows)]
 fn use_system_shader_compiler() {
     const COMPILER: &str = "WGPU_DX12_COMPILER";
