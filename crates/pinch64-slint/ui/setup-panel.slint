@@ -34,6 +34,7 @@ export struct SetupPort {
     automatic: SetupChoice,
     override-mode: bool,
     override-pak: bool,
+    remembered-transfer: bool,
     /// The file name of the Game Boy ROM chosen for a Transfer Pak on Home.
     cartridge: string,
 }
@@ -271,7 +272,7 @@ export component SetupPanel inherits FocusScope {
     }
 
     pure function overrides(port: SetupPort) -> string {
-        return port.next-pak == SetupChoice.transfer && port.override-pak ? @tr("This game remembers its Transfer Pak.")
+        return port.remembered-transfer && port.override-pak ? @tr("This game remembers its Transfer Pak.")
             : port.override-mode && port.override-pak ? @tr("Window overrides the connection and Pak.")
             : port.override-mode ? @tr("Window overrides the connection.")
             : port.override-pak ? @tr("Window overrides the Pak.") : "";
@@ -298,7 +299,7 @@ export component SetupPanel inherits FocusScope {
             : (status == SetupStatus.saved-game || status == SetupStatus.overridden) && root.setup.conflict > 0
                 ? @tr("Saved. Card {} is assigned twice. Change a Pak before reopening.", root.setup.conflict)
             : status == SetupStatus.saved-game ? @tr("Saved for the next launch of this game.")
-            : status == SetupStatus.overridden && root.setup.focus == SetupAction.accessory && root.setup.ports[root.seat].next-pak == SetupChoice.transfer
+            : status == SetupStatus.overridden && root.setup.focus == SetupAction.accessory && root.setup.ports[root.seat].remembered-transfer
                 ? @tr("Saved. The remembered Transfer Pak still takes priority. Choose another Pak on Home to replace it.")
             : status == SetupStatus.overridden ? @tr("Saved. To use this choice, clear port overrides in Game setup on Home.")
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")

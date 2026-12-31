@@ -3561,7 +3561,9 @@ impl Player {
                 output.active_presence
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
-            let automatic = PakChoice::recommendations(output.auto_pak_game, self.reserved_pads());
+            // Help describes what the game supports even when a reserved
+            // controller rules it out for the next launch.
+            let automatic = PakChoice::recommendations(output.auto_pak_game, [false; 4]);
             let mut next_paks = self.requested_paks;
             let mut next_overrides = self.session_paks;
             if output.phase == Phase::Paused {
@@ -3581,7 +3583,7 @@ impl Player {
                     next_paks,
                     next_overrides,
                     output.game_ports,
-                    automatic,
+                    PakChoice::recommendations(output.auto_pak_game, self.reserved_pads()),
                 );
                 (
                     Some(next.plans()),
