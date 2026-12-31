@@ -1034,9 +1034,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   both ways. Remove it when upstream accepts several commands at once.
 - **ARM64 Android command trial.** With storage32 and
   `PINCH64_ANDROID_DIRECT_TRIAL=1`, the [command patch](../crates/pinch64-rdp/native/direct-commands.patch)
-  runs the same commands in order on the game worker. This skips the
-  command ring and its wakeups. Owned devices keep their timeline and
-  compiler workers. Frontend devices already handle commands inline.
+  runs commands in order on the thread that submits them. For a
+  [deferred field](../crates/pinch64-rdp/src/field.rs), this is the
+  field worker. The patch skips the command ring and its wakeups.
+  Owned devices keep their timeline and compiler workers. Frontend
+  devices already handle commands inline. The trial forces the inline
+  path regardless of `PARALLEL_RDP_SINGLE_THREADED_COMMAND`. Leave
+  that process variable unset when comparing APKs.
   Keep the [command-boundary tests](../crates/pinch64-rdp/tests/command_boundary.rs)
   and [phone checks](GRAPHICS_STRATEGY.md#android-storage32-checks) on pin
   changes. Remove this [#12](https://github.com/boburning/pinch64/issues/12)

@@ -450,7 +450,8 @@ For the [ARM64 command comparison](../docs/DEPENDENCIES.md#parallel-rdp-integrat
 set `PINCH64_ANDROID_DIRECT_TRIAL=1` for the same build. Either bank
 works. Record the native digest and check the private process log for
 `Pinch64 Android command trial direct=1 ring=0 timeline=1` at open.
-Unset the variable and rebuild for the usual command worker. Check that
+Leave `PARALLEL_RDP_SINGLE_THREADED_COMMAND` unset in the app process.
+Unset the build variable and rebuild for the usual worker. Check that
 the digest returns to its original value for that bank and that the
 trial message disappears. The x86-64 library ignores this switch.
 
