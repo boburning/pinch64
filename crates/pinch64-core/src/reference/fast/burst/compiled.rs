@@ -112,6 +112,10 @@ impl Burst<'_> {
         // So close to the time to keep a state, compiled code hardly ever
         // reaches it, as it takes the time of a whole block first.
         const NEAR: i64 = 200;
+        // Compiled code that stops this soon after the burst began often waits
+        // for a device. The burst then ends before it could pass any round, so
+        // its state is not worth keeping.
+        const SOON: i64 = 32;
         self.pc = pc;
         while self.left > 0 {
             let before = self.left;
@@ -129,7 +133,11 @@ impl Burst<'_> {
             }
             if self.left > 0 && (self.pc == self.rounds.pc || self.left <= self.rounds.due) {
                 self.left -= self.pass_rounds(self.pc, 0);
-            } else if self.left > 0 && due > 0 && self.left - due <= NEAR {
+            } else if self.left > 0
+                && due > 0
+                && self.left - due <= NEAR
+                && self.rounds.start - self.left >= SOON
+            {
                 // Do it now, rather than interpret up to that time.
                 self.rounds.due = self.left;
                 self.left -= self.pass_rounds(self.pc, 0);

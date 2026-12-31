@@ -2380,8 +2380,13 @@ fn a_wait_that_calls_functions_passes_its_rounds() {
             0,
         ]);
         write(&mut probe.ram, CODE, &words);
-        let (end, _, left) = Bench::new().burst(&mut probe, 1 << 40);
-        assert!(end == End::Time && left > -FILL);
+        let mut compiled = Bench::new();
+        compiled.compile(&[(CODE, &words)]);
+        compiled.load(&probe.ram);
+        for mut bench in [Bench::new(), compiled] {
+            let (end, _, left) = bench.burst(&mut probe.clone(), 1 << 40);
+            assert!(end == End::Time && left > -FILL);
+        }
     }
 }
 
