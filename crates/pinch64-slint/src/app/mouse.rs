@@ -24,6 +24,7 @@ pub(crate) mod windows;
 #[derive(Default)]
 pub(super) struct Capture {
     input: Option<Arc<Mutex<Input>>>,
+    pressed: bool,
     accepted: bool,
     attempted: bool,
     announced: bool,
@@ -88,6 +89,7 @@ impl Capture {
             state.heartbeat = None;
             player.release_mouse_with_motion(state.dx, state.dy);
         }
+        self.pressed = false;
         self.accepted = false;
         self.attempted = false;
         self.announced = false;
@@ -143,13 +145,23 @@ impl Desktop {
             })
     }
 
-    pub(super) fn accept_mouse_capture(&mut self) -> bool {
+    // Start after release. X11 still holds the window's implicit grab
+    // during a press, and the capture click must never reach guest A.
+    pub(super) fn capture_click(&mut self, pressed: bool) -> bool {
         if self.context() != Context::Game
             || !self.automatic_mouse()
             || (self.view.movie == pinch64_player::MovieStatus::Watching && !self.view.practicing)
             || self.view.hold.is_some()
             || self.view.rewind.is_some()
         {
+            self.mouse.pressed = false;
+            return false;
+        }
+        if pressed {
+            self.mouse.pressed = true;
+            return true;
+        }
+        if !std::mem::take(&mut self.mouse.pressed) {
             return false;
         }
         self.mouse.announced = false;
@@ -172,7 +184,7 @@ impl Desktop {
             return;
         }
         let messages = ui.global::<crate::PlayerMessages>();
-        if self.automatic_mouse() && !self.mouse.accepted {
+        if self.automatic_mouse() && !self.mouse.accepted && !self.mouse.failed {
             if !self.mouse.announced && !self.mouse.attempted && self.current_notice().is_none() {
                 self.mouse.announced = true;
                 self.tell(messages.get_mouse_offer());
@@ -247,7 +259,16 @@ fn capture_feedback_waits_for_the_progress_notice() {
         ui.global::<crate::PlayerMessages>().get_mouse_offer()
     );
     desktop.notice = None;
-    assert!(desktop.accept_mouse_capture());
+    assert!(!desktop.capture_click(false));
+    assert!(desktop.capture_click(true));
+    desktop.follow_mouse(&ui);
+    assert!(!desktop.mouse.attempted);
+    desktop.focused = false;
+    desktop.follow_mouse(&ui);
+    desktop.focused = true;
+    assert!(!desktop.capture_click(false));
+    assert!(desktop.capture_click(true));
+    assert!(desktop.capture_click(false));
     desktop.tell("Continue available".into());
     desktop.follow_mouse(&ui);
     assert_eq!(desktop.notice(), "Continue available");

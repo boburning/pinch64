@@ -1745,6 +1745,17 @@ impl Exchange {
         ))
     }
 
+    // Opening and archive selection dispatch before the first SDL pump.
+    // The event thread holds output until it has published those pads,
+    // including their saved order. Read the sample after that handoff.
+    fn reserve_opening_pads(&self, reserved: &mut [bool; gamepad::PORTS]) {
+        let _opening = self.output.lock().unwrap();
+        let input = self.input.lock().unwrap();
+        for (port, pad) in input.gamepads.iter().enumerate() {
+            reserved[port] |= pad.is_some() || input.missing_pads & (1 << port) != 0;
+        }
+    }
+
     fn observation(&self) -> std::sync::MutexGuard<'_, Output> {
         self.output.lock().unwrap_or_else(|poisoned| {
             // Never expose a partially published result to an observer. The
@@ -6385,12 +6396,15 @@ fn run(
                 let mut auto_pak_game = AutoPakGame::default();
                 let mut explicit_transfers = [false; 4];
                 let mut renderer_refusal = None;
-                let mut result = prepared.and_then(|(request, image)| {
+                let mut result = prepared.and_then(|(mut request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
                     auto_pak_game = AutoPakGame::from(&image);
+                    if pinch64_host::AutoPak::special_device(auto_pak_game, [true; 4]).is_some() {
+                        exchange.reserve_opening_pads(&mut request.reserved_pads);
+                    }
                     explicit_transfers = request
                         .requested_paks
                         .map(|choice| choice == PakPreference::Manual(PakChoice::Transfer));
@@ -7423,6 +7437,23 @@ mod tests {
         session.run_field(ControllerState::default());
         output.inspect_progress(&session, None);
         assert_eq!(output.card_risk, CardRisk::Format(1));
+    }
+
+    #[test]
+    fn opening_pump_reserves_a_new_pad_before_auto_replaces_a_controller() {
+        let exchange = Exchange::default();
+        let mut reserved = [true, false, false, false];
+        std::thread::scope(|scope| {
+            let opening = exchange.observation();
+            let worker = scope.spawn(|| exchange.reserve_opening_pads(&mut reserved));
+            let mut input = exchange.input.lock().unwrap();
+            input.gamepads[1] = Some(ControllerState::default());
+            input.missing_pads = 1 << 3;
+            drop(input);
+            drop(opening);
+            worker.join().unwrap();
+        });
+        assert_eq!(reserved, [true, true, false, true]);
     }
 
     #[test]

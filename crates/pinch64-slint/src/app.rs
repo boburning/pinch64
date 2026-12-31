@@ -960,16 +960,16 @@ impl Desktop {
                 _ => {}
             }
         }
-        if matches!(
-            event,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            }
-        ) && self.accept_mouse_capture()
+        if let WindowEvent::MouseInput {
+            state,
+            button: MouseButton::Left,
+            ..
+        } = event
+            && self.capture_click(*state == ElementState::Pressed)
         {
-            self.follow_mouse(ui);
+            if *state == ElementState::Released {
+                self.follow_mouse(ui);
+            }
             return EventResult::PreventDefault;
         }
         self.pointer_event(ui, event);
