@@ -3,10 +3,12 @@
 //! Drive the NativeActivity's real window. A synthetic click alone can
 //! reach an off-screen control, so locate the targets in rendered pixels.
 
+use super::lifecycle::{Event::*, Lifecycle};
 use super::{Game, guest};
 use crate::window::GameWindow;
+use i_slint_core::input::{TouchPhase, TouchPhase::*};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{InternalEvent, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -185,10 +187,7 @@ fn controller_game() -> (tempfile::TempDir, Game) {
     panic!("guest did not poll");
 }
 
-#[test]
-fn the_first_tap_after_a_lost_release_reaches_the_guest() {
-    use super::lifecycle::{Event::*, Lifecycle};
-
+fn playing_window() -> GameWindow {
     slint::platform::set_platform(Box::new(Screen)).unwrap();
     let ui = GameWindow::new().unwrap();
     ui.set_playing(true);
@@ -197,11 +196,36 @@ fn the_first_tap_after_a_lost_release_reaches_the_guest() {
     let window = ui.window();
     window.set_size(PhysicalSize::new(360, 800));
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui
+}
 
+// Plain pointer events skip Slint's gesture recognizer. Supply the
+// same ID, position and phase as Slint's Android backend.
+fn touch(ui: &GameWindow, id: i32, position: LogicalPosition, phase: TouchPhase) {
+    ui.window()
+        .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+            id,
+            position: i_slint_core::lengths::logical_point_from_api(position),
+            phase,
+            event_time: None,
+            history: Default::default(),
+        }));
+}
+
+#[test]
+fn the_first_tap_after_a_lost_release_reaches_the_guest() {
+    let ui = playing_window();
+    let window = ui.window();
     let (_dir, game) = controller_game();
     let game = Rc::new(RefCell::new(game));
     let input = game.clone();
-    ui.on_button(move |mask, down| input.borrow_mut().button(mask as u16, down));
+    let active = Rc::new(Cell::new(false));
+    let playing = active.clone();
+    ui.on_button(move |mask, down| {
+        if playing.get() {
+            input.borrow_mut().button(mask as u16, down);
+        }
+    });
     let expect = |value| {
         let mut game = game.borrow_mut();
         let start = game.ticks();
@@ -214,8 +238,9 @@ fn the_first_tap_after_a_lost_release_reaches_the_guest() {
     let mut lifecycle = Lifecycle::default();
     let view = ui.as_weak();
     let mut dispatch = |event| {
-        lifecycle.dispatch(event, Some(&view), |active| {
-            if !active {
+        lifecycle.dispatch(event, Some(&view), |running| {
+            active.set(running);
+            if !running {
                 game.borrow_mut().pause();
             }
         });
@@ -232,30 +257,18 @@ fn the_first_tap_after_a_lost_release_reaches_the_guest() {
     expect(0x40);
     expect(0);
 
-    let button = PointerEventButton::Left;
-    let press_a = || {
-        window.dispatch_event(WindowEvent::PointerPressed {
-            position: a,
-            button,
-        });
-    };
-    // Slint maps an explicit Android cancel of a single touch to
-    // release followed by exit. Neither should keep A held.
-    press_a();
+    touch(&ui, 0, a, Started);
     expect(0x80);
-    window.dispatch_event(WindowEvent::PointerReleased {
-        position: a,
-        button,
-    });
-    window.dispatch_event(WindowEvent::PointerExited);
+    touch(&ui, 0, a, Cancelled);
     expect(0);
 
-    for (loss, back) in [
-        (Focus(false), Focus(true)),
-        (Surface(false), Surface(true)),
-        (Pause, Resume { focused: true }),
+    for (loss, back, old, new) in [
+        (Focus(false), Focus(true), 0, 0),
+        (Focus(false), Focus(true), 0, 1),
+        (Surface(false), Surface(true), 31, 0),
+        (Pause, Resume { focused: true }, 1, 31),
     ] {
-        press_a();
+        touch(&ui, old, a, Started);
         expect(0x80);
         dispatch(Focus(true)); // Duplicate notification must not release A.
         expect(0x80);
@@ -269,22 +282,53 @@ fn the_first_tap_after_a_lost_release_reaches_the_guest() {
             window.dispatch_event(WindowEvent::WindowActiveChanged(true));
         }
         dispatch(back);
-        tap(&ui, b);
+        touch(&ui, new, b, Started);
+        touch(&ui, new, b, Ended);
         assert_eq!(game.borrow().ticks(), before);
         expect(0x40);
         expect(0);
     }
 
-    // A late release over the old button must not be a click.
+    // The worker ignores a delayed Down while the surface is missing.
+    // Its grab must not carry into play when the surface returns.
+    dispatch(Surface(false));
+    touch(&ui, 3, a, Started);
+    dispatch(Surface(true));
+    touch(&ui, 4, b, Started);
+    touch(&ui, 4, b, Ended);
+    expect(0x40);
+    expect(0);
+}
+
+#[test]
+fn an_interrupted_end_press_ignores_a_late_release() {
+    let ui = playing_window();
     let ends = Rc::new(Cell::new(0));
     let observed = ends.clone();
     ui.on_end_game(move || observed.set(observed.get() + 1));
     let position = LogicalPosition::new(288., 32.);
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let button = PointerEventButton::Left;
+    let mut lifecycle = Lifecycle::default();
+    let view = ui.as_weak();
+    let mut dispatch = |event| lifecycle.dispatch(event, Some(&view), |_| {});
+    dispatch(Resume { focused: true });
+    dispatch(Surface(true));
+
+    touch(&ui, 31, position, Started);
     dispatch(Pause);
     dispatch(Resume { focused: true });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    touch(&ui, 31, position, Ended);
     assert_eq!(ends.get(), 0);
-    tap(&ui, position);
+
+    // A mouse grab has no associated touch ID.
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    dispatch(Surface(false));
+    dispatch(Surface(true));
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(ends.get(), 0);
+    touch(&ui, 1, position, Started);
+    touch(&ui, 1, position, Ended);
     assert_eq!(ends.get(), 1);
 }

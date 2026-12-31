@@ -48,9 +48,12 @@ or a clear reach the Slint window through a single replaceable slot.
 A dark VI field clears the image. A request without a field keeps it.
 
 Surface replacement keeps the same game and reader. Suspension clears
-input and host audio. It also sends a pointer exit to Slint so a pressed
-control releases its grab without a click, even if Android omits the release.
-Only resumed, focused play with a surface advances the machine.
+input and host audio. After requesting suspension and before resuming,
+the adapter [cancels touches in Slint](../../docs/DEPENDENCIES.md#android-cartridge-player).
+This releases a pressed control without a click and clears the old finger
+ID even if Android omits the release. A delayed press while inactive
+cannot capture the next tap. Only resumed, focused play with a surface
+advances the machine.
 End finishes drawing and drains the reader before checking
 both saves. A failed reader prevents resuming play or offering a shortcut,
 but still allows a confirmed close. Closing revokes queued pictures and
@@ -109,8 +112,9 @@ at the top.
 
 Run `cargo test --locked -p pinch64-android --features game window_tests`
 to check the stopped screen and interrupted touches with Slint's software
-renderer on the host. The input test also runs the authored cartridge and
-checks port 1 replies using the game session with a Vulkan renderer.
+renderer on the host. The input test sends touch events with reused and
+changed finger IDs. It runs the authored cartridge and checks port 1 replies
+using the game session with a Vulkan renderer.
 For a [device check](../../android/README.md#device-journey), use a
 disposable authored game. With its save locked by another session, check
 that opening it reports the failure. Rotate, read the explanation, try
