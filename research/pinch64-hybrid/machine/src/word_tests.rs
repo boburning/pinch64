@@ -61,6 +61,7 @@ fn fast(case: &Sample) -> (bool, State) {
         posted_old: &mut [[0; 16]; 128],
         posts: &mut 0,
         rsp_runs: false,
+        rsp_can_signal: false,
         fills: 0,
         data_fills: 0,
         stalls: 0,

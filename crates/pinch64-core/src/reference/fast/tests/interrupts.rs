@@ -256,3 +256,44 @@ fn start(m: &mut Machine, words: &mut Vec<u32>, source: u32, line: u32, padding:
         }
     }
 }
+
+#[test]
+fn drawing_on_the_last_rsp_word_preserves_interrupt_entry() {
+    for defer in [false, true] {
+        let mut m = at_a_word(MTC0_STATUS, IE | IP2);
+        m.set_engine(Engine::Fast);
+        m.dp = Some(Default::default());
+        assert!(m.set_rdp_output(crate::RdpOutput::Host));
+        m.set_rdp_deferral(defer);
+        let commands = [
+            0x3f10_000f_0000_2000u64, // color at 0x2000
+            0x2d00_0000_0004_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000, // fill
+        ];
+        for (dest, command) in m.ram.as_chunks_mut::<8>().0.iter_mut().zip(commands) {
+            *dest = command.to_be_bytes();
+        }
+        let mut rsp = crate::rsp::Rsp::default();
+        rsp.enable_cpu_clock();
+        let task = [
+            i(ADDIU, 0, 1, 16),
+            0x4081_2000, // SET_INTR
+            i(ADDIU, 0, 2, 32),
+            0x4082_4800, // DPC_END
+        ];
+        for (at, word) in (0x0400_1000..).step_by(4).zip(task) {
+            assert!(rsp.write_local_word(PhysicalAddress(at), word));
+        }
+        assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 5));
+        m.rsp = Some(rsp);
+        m.cpu.time = crate::GuestTime::from_ticks(6);
+        if !defer {
+            assert_eq!(m.run(request(1)).exit, ExecutionExit::RdpOutputPending);
+            assert_eq!(m.fast_state().rsp_time, 12);
+            m.complete_rdp(&[]).unwrap();
+        }
+        assert_eq!(m.run(request(1)).exit, ExecutionExit::InterruptDelivered);
+        assert_eq!(m.cop0.as_ref().unwrap().epc.0, CODE as i32 as u64);
+    }
+}
