@@ -845,9 +845,9 @@ The owner [confirmed two limits](https://github.com/boburning/pinch64/issues/4#i
   for that game is proposed to the owner before the beta. The fault is still a defect to repair,
   and the proposal does not change what the check or the beta requires.
 - **Hosts other than x86-64.** Until a port of the runtime is approved and qualified, these hosts
-  stay on the exact machine. One exception is approved: on December 30 the owner let the optional
-  Android game activity switch once a check inside the app showed right results and saves and a
-  faster app, and [it did on one phone](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010).
+  stay on the exact machine. One exception is approved: on December 30 the owner
+  [let the optional Android game activity switch](https://github.com/boburning/pinch64/issues/12#issuecomment-8238712545)
+  once a check inside the app showed right results and saves and a faster app, and [it did on one phone](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010).
   It remains a development build. The player and libretro core on ARM64 stay on the exact machine. [#2337](https://github.com/boburning/pinch64/issues/2337)
   is optional research on RK3566 ARM64 handhelds, outside PC beta acceptance. The December 29
   amendment below governs performance work on their current engine.

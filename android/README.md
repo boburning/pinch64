@@ -757,7 +757,10 @@ process death.
 - The game activity asks for the base runtime since an [in-app comparison](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010)
   on the same phone. Four games gave the expected states and saves and ran
   1.3 to 2.2 times as fast as on the exact machine, still at 0.26 to 0.63
-  times console speed. Tick counts from earlier journeys do not compare.
+  times console speed. That run was at `4966edba`. Later changes to how RSP
+  blocks are compiled and found were compared with x86-64 on an emulated ARM64
+  computer, and not timed on the phone. RSP code is compiled on Android 10 and
+  later and interpreted on Android 8 and 9. Tick counts from earlier journeys do not compare.
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through

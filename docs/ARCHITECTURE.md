@@ -7150,9 +7150,10 @@ persisted snapshots retain D31's current compatibility boundary.
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
 a host asks for it. The [player](../crates/pinch64-player/README.md) does on
 x86-64, in rooms too, unless a developer forces either engine, the headless
-tool with `--fast`, and the
+tool with `--fast`, the
 [libretro core](../crates/pinch64-libretro/README.md#engine) on x86-64 unless
-its option says otherwise
+its option says otherwise, and the
+[Android game activity](../android/README.md#android-evidence-and-limits)
 ([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states

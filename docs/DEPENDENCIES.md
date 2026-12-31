@@ -324,8 +324,12 @@ uses the same Slint version and GPLv3 choice. Its
 [Android activity backend](https://docs.rs/slint/1.19.1/slint/android/)
 uses `android-activity` 0.6.2, a NativeActivity subclass, and Skia for
 the Android window. It has no Winit or desktop UI requirement. The guest
-still uses the shared Vulkan renderer. Keep the diagnostic build independent
-of this optional graph.
+still uses the shared Vulkan renderer. RSP blocks compile through the
+[Cranelift graph](#cargo-graph). Android 8 and 9 kill an app that makes the
+`membarrier` call Cranelift needs on ARM64
+([Android 10 added it to the filter](https://android.googlesource.com/platform/bionic/+/refs/heads/android10-release/libc/SECCOMP_WHITELIST_COMMON.TXT)),
+so the activity interprets the RSP there. Keep the diagnostic build
+independent of this optional graph.
 
 For a renderer or toolkit update, check the resolved features separately
 for both Android targets. Review the publisher's asset digests, the unpacked
@@ -536,6 +540,7 @@ and lockfiles for routine version and feature changes.
   `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64.
+  The Android game build includes them too and turns them on for Android 10 and later.
   [Cranelift](../crates/pinch64-native/src/lib.rs) owns allocation, linking,
   finalization and executable-memory release. The [RSP compiler](../crates/pinch64-native/src/rsp.rs)
   borrows registers and banks for a straight-line block. Calls back to the
@@ -547,7 +552,8 @@ and lockfiles for routine version and feature changes.
   `f2806c6e85233af950703a0b7df4a804458563ed`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Keep the notices for linked crates in each player and libretro package.
+  Keep the notices for linked crates in each player and libretro package and
+  in any Android package that is distributed.
   Four linked crates from the Wasmtime repository ship no license file.
   The [shared collector](../crates/pinch64-package/src/notices.rs) uses
   `cranelift-codegen`'s license for them. The reference headless build uses
