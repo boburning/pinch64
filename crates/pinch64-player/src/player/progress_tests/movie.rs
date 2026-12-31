@@ -64,10 +64,16 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
             assert_eq!(view.state_result, StateResult::Restarted);
             command(&mut player, Action::Resume);
             advance(&mut player, 0);
+            // Preserve the short probe, then leave room to change speed and
+            // step before the altered input on the second recording.
+            let lead = if number == 1 { 0 } else { 12 };
+            for step in 1..=lead {
+                advance(&mut player, step);
+            }
             player.set_keys(1 << 8, true, true);
-            advance(&mut player, 1);
+            advance(&mut player, lead + 1);
             player.set_keys(0, true, true);
-            advance(&mut player, 2);
+            advance(&mut player, lead + 2);
             command(&mut player, Action::Pause);
             let ordinary = fs::read(&save).unwrap();
             if recording {
@@ -247,7 +253,8 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
         assert_eq!(playing.movie, MovieStatus::Watching);
         assert_eq!(playing.phase, Phase::Playing);
         assert!(!player.request(Action::CaptureState));
-        assert!(!player.request(Action::Advance));
+        assert!(playing.movie_position.is_some());
+        assert!(playing.hold.is_none() && playing.fast_forward.is_none());
         assert!(!player.request(Action::Restart));
         assert!(!player.next_state_slot());
     };
@@ -292,6 +299,96 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
     assert_eq!(done.guest_ticks, at.guest_ticks);
     assert_eq!(done.revision.field, at.revision.field);
 
+    if number == 2 {
+        let total = text.split_once("\ntrace\n").unwrap().1.lines().count() as u32;
+        let speed = player.speed();
+        let settings = fs::read(profile.join("speed.bin")).ok();
+        let restored = |v: &Observation| {
+            assert_eq!(v.phase, Phase::Paused);
+            assert_eq!(
+                (v.guest_ticks, v.revision.field),
+                (at.guest_ticks, at.revision.field)
+            );
+            assert!(v.movie_position.is_none() && v.hold.is_none() && v.fast_forward.is_none());
+        };
+        for stop_fast in [true, false] {
+            start_movie(player);
+            player.set_fast_forward(true);
+            wait_for(player, &|v| v.fast_forward.is_some());
+            let stopped = if stop_fast {
+                command(player, Action::StopMovie)
+            } else {
+                let held = advance(player, 0);
+                assert!(held.fast_forward.is_none());
+                let (started, wait) = mpsc::channel();
+                let (resume, gate) = mpsc::channel();
+                player
+                    .exchange
+                    .observation()
+                    .playback
+                    .as_mut()
+                    .unwrap()
+                    .step_gate = Some((started, gate));
+                assert!(player.request(Action::Advance));
+                wait.recv_timeout(ADVANCE_TIMEOUT).unwrap();
+                assert!(player.request(Action::Advance));
+                assert!(player.request(Action::StopMovie));
+                resume.send(()).unwrap();
+                wait_for(player, &|v| v.pending == Pending::None)
+            };
+            assert_eq!(stopped.movie, MovieStatus::Stopped);
+            restored(&stopped);
+        }
+        for expected in [MovieStatus::Complete, MovieStatus::Differs(request)] {
+            if expected != MovieStatus::Complete {
+                fs::copy(&changed, &movie).unwrap();
+            }
+            for fast in [true, false] {
+                start_movie(player);
+                player.set_keys(1 << 8, true, true);
+                player.set_fast_forward(true);
+                wait_for(player, &|v| v.fast_forward.is_some());
+                if !fast {
+                    let paused = command(player, Action::Pause);
+                    assert!(paused.fast_forward.is_none());
+                    assert!(!player.change_speed(
+                        profile,
+                        SpeedSettings {
+                            fast_limit: 150,
+                            ..speed
+                        }
+                    ));
+                    command(player, Action::Resume);
+                    let held = advance(player, 0);
+                    let (mut count, length) = held.movie_position.unwrap();
+                    assert_eq!(length, total);
+                    assert!(count < request);
+                    assert_eq!(player.observe(false).movie_position, held.movie_position);
+                    let end = if expected == MovieStatus::Complete {
+                        total
+                    } else {
+                        request
+                    };
+                    for step in 1..=end - count {
+                        let view = advance(player, u64::from(step));
+                        count += 1;
+                        assert_eq!(view.movie_position, Some((count, total)));
+                        assert_eq!(player.audio_queue().queued_frames, 0);
+                    }
+                    if expected != MovieStatus::Complete {
+                        assert!(player.request(Action::Advance));
+                    }
+                }
+                let result = wait_for(player, &|v| v.movie != MovieStatus::Watching);
+                assert_eq!(result.movie, expected);
+                restored(&result);
+                eprintln!("fast={fast}, stepped={}, {:?}", !fast, result.movie);
+            }
+        }
+        player.set_keys(0, false, true);
+        assert_eq!(player.speed(), speed);
+        assert_eq!(fs::read(profile.join("speed.bin")).ok(), settings);
+    }
     fs::copy(&changed, &movie).unwrap();
     start_movie(player);
     let diff = wait_for(player, &|v| v.movie != MovieStatus::Watching);
@@ -338,6 +435,45 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
         assert_eq!(refused.guest_ticks, at.guest_ticks);
     }
     fs::write(&movie, text).unwrap();
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn solo_movies_count_requests_even_when_the_vi_stays_blank() {
+    let _lock = desktop_io_test();
+    let scratch = Scratch::new("blank-movie");
+    let rom = scratch.0.join("blank.z64");
+    // Wait forever without starting video. Every request reaches its budget.
+    fs::write(&rom, guest::rom(vec![0x1000_ffff, 0])).unwrap();
+    let mut player = Player::new(|| {}).unwrap();
+    assert!(player.open(rom, scratch.0.clone(), true, false));
+    wait_for(&mut player, &|v| v.pending == Pending::None);
+    assert_eq!(
+        command(&mut player, Action::RecordMovie).movie,
+        MovieStatus::Recording
+    );
+    command(&mut player, Action::Resume);
+    for step in 0..=5 {
+        advance(&mut player, step);
+    }
+    command(&mut player, Action::Pause);
+    assert_eq!(
+        command(&mut player, Action::StopMovie).movie,
+        MovieStatus::Saved(1)
+    );
+    command(&mut player, Action::WatchMovie(1));
+    let held = advance(&mut player, 0);
+    let (matched, total) = held.movie_position.unwrap();
+    let stepped = advance(&mut player, 1);
+    assert_eq!(stepped.movie_position, Some((matched + 1, total)));
+    assert_eq!(stepped.revision.field, 0);
+    assert!(stepped.hold.unwrap().blank);
+    assert!(stepped.guest_ticks > held.guest_ticks);
+    command(&mut player, Action::Pause);
+    command(&mut player, Action::Resume);
+    let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
+    assert_eq!(done.movie, MovieStatus::Complete);
+    player.finish().unwrap();
 }
 
 #[test]
