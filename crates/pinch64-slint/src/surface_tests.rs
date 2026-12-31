@@ -5178,6 +5178,7 @@ fn a_recent_games_own_picture_follows_the_player() {
         let path = directory.path().join(name);
         std::fs::write(&path, b"").unwrap();
         pinch64_player::Played {
+            transfers: Default::default(),
             path,
             digest: Some([digest; 32]),
             patched: None,
@@ -5518,6 +5519,7 @@ fn recent_games_on_home() {
     std::fs::write(&kept, b"").unwrap();
     let gone = directory.path().join("Gone.z64");
     let played = |path: &std::path::Path| pinch64_player::Played {
+        transfers: Default::default(),
         path: path.to_owned(),
         digest: None,
         patched: None,

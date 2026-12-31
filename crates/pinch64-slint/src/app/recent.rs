@@ -9,7 +9,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use pinch64_player::{
-    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent, can_go_on,
+    AddOn, GameStart as Chosen, Observation, Pending, Phase, Picture, Played, Recent,
+    can_resume_recent,
 };
 use slint::{Model, ModelRc, VecModel};
 
@@ -226,14 +227,19 @@ impl Recents {
         for file in self.recent.games().iter().flat_map(files) {
             self.checks.look(file);
         }
-        let games: Vec<_> = self.games().iter().map(look).collect();
+        let games: Vec<_> = self
+            .games()
+            .iter()
+            .map(|g| (look(g), g.transfers.clone()))
+            .collect();
         let profile = self.profile.clone();
         let find = move || {
-            let games = games.into_iter().filter_map(|game| {
+            let games = games.into_iter().filter_map(|(game, transfers)| {
                 let played = game.played?;
                 // One that can't be used counts as none.
                 let start = || Chosen::load(&profile, played).unwrap_or_default();
-                can_go_on(&profile, &played, game.cheats).then(|| (game, start()))
+                can_resume_recent(&profile, &played, game.cheats, Some(&transfers))
+                    .then(|| (game, start()))
             });
             games.collect()
         };
@@ -491,6 +497,7 @@ impl Recents {
             }
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
+                game.transfers = view.transfers.clone();
                 game.digest = (!several).then_some(view.source_digest);
                 let patch = game.add_on.as_ref().and_then(AddOn::patch);
                 game.patched = patch.map(|_| view.save_digest);
@@ -718,6 +725,7 @@ mod tests {
 
     fn at(path: &Path) -> Played {
         Played {
+            transfers: Default::default(),
             path: path.to_owned(),
             digest: None,
             patched: None,
@@ -1122,6 +1130,7 @@ mod tests {
         let profile = directory.path();
         let (old, new) = (profile.join("old.z64"), profile.join("new.z64"));
         let known = Played {
+            transfers: Default::default(),
             path: old.clone(),
             digest: Some(ID),
             patched: None,
@@ -1171,6 +1180,7 @@ mod tests {
         let profile = directory.path();
         let file = |name: &str| profile.join(name);
         let game = |name: &str, digest| Played {
+            transfers: Default::default(),
             path: file(name),
             digest: Some([digest; 32]),
             patched: None,
@@ -1317,5 +1327,31 @@ mod tests {
         );
         recents.finish();
         assert_eq!(load(profile).games(), recents.games());
+    }
+
+    #[test]
+    fn only_a_started_game_updates_its_remembered_transfer_paks() {
+        use pinch64_player::recent::Transfer;
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path();
+        let game = at(&profile.join("game.z64"));
+        let mut recents = load(profile);
+        let mut view = seen(Phase::Playing, Pending::None);
+        view.transfers = Arc::new([
+            Some(Transfer::Cartridge {
+                path: profile.join("cart.zip"),
+                digest: [9; 32],
+                clock: false,
+            }),
+            None,
+            Some(Transfer::Empty),
+            None,
+        ]);
+        recents.opening(Some(game.clone()));
+        recents.observe(profile, &view);
+        recents.opening(Some(game));
+        recents.observe(profile, &seen(Phase::Home, Pending::None));
+        recents.finish();
+        assert_eq!(load(profile).games()[0].transfers, view.transfers);
     }
 }

@@ -258,6 +258,9 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::GameCardDriveFull => text.get_game_card_drive_full(),
         Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
+        Problem::MissingGameBoy => text.get_missing_game_boy(),
+        Problem::ChangedGameBoy => text.get_changed_game_boy(),
+        Problem::TransferPortEmpty => text.get_transfer_port_empty(),
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
         Problem::Room(problem) => room::message(ui, problem),
@@ -1900,8 +1903,12 @@ impl Desktop {
             }
             self.progress.row_saved(next.edit_result);
         }
+        let starting = self.recents.playing().is_none();
         let recents =
             next.movie != MovieStatus::Watching && self.recents.observe(&self.profile, &next);
+        if starting && self.recents.playing().is_some() {
+            self.player.release_transfer_overrides();
+        }
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
             self.recents.look();

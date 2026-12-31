@@ -474,12 +474,7 @@ impl Desktop {
 
     /// A game to open, as the recent games name it.
     fn asked(&self, path: PathBuf, add_on: Option<AddOn>, source: &GameOpen) -> Played {
-        let mut game = Played {
-            path,
-            digest: None,
-            patched: None,
-            add_on,
-        };
+        let mut game = Played::new(path, add_on);
         if !matches!(
             source,
             GameOpen::Listed | GameOpen::LeftOff(_) | GameOpen::Beginning | GameOpen::Switch { .. }
@@ -488,6 +483,13 @@ impl Desktop {
         }
         if matches!(source, GameOpen::CommandLine) {
             self.last_cheats(&game.path, &mut game.add_on);
+        }
+        if let Some(recent) = self.recents.games().iter().find(|known| known.is(&game)) {
+            game.transfers = recent.transfers.clone();
+            if game.transfers.iter().any(Option::is_some) {
+                game.digest = recent.digest;
+                game.patched = recent.patched;
+            }
         }
         game
     }
@@ -527,24 +529,25 @@ impl Desktop {
         };
         let chosen = source.as_chosen();
         let (launch, wait) = source.plan(self.awaiting_window);
-        let accepted = if let Some(identity) = checked {
+        let accepted = if launch.ordinary() {
+            use pinch64_player::RecentStart;
+            let start = if let Some(identity) = checked {
+                RecentStart::Switch {
+                    identity,
+                    left_off: played,
+                }
+            } else if chosen {
+                RecentStart::Chosen { startup: wait }
+            } else if let Some(played) = played {
+                RecentStart::Continue(played)
+            } else {
+                RecentStart::Beginning
+            };
             self.player
-                .open_switch(path, add_on, self.profile.clone(), identity, played)
-        } else if chosen {
-            self.player
-                .open_as_chosen(path, add_on, self.profile.clone(), wait)
-        } else if let Some(played) = played {
-            self.player
-                .open_left_off(path, add_on, self.profile.clone(), played)
-        } else if let Some(add_on) = add_on {
-            self.player.open_with(path, add_on, self.profile.clone())
+                .open_recent(game.clone(), self.profile.clone(), start)
         } else {
-            self.player.open(
-                path,
-                self.profile.clone(),
-                !launch.ordinary(),
-                launch == Launch::Buffered,
-            )
+            self.player
+                .open(path, self.profile.clone(), true, launch == Launch::Buffered)
         };
         if accepted {
             // Only an ordinary start is a game to come back to.
@@ -1288,6 +1291,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     std::fs::write(&file, text).unwrap();
     let game = root.path().join("game.z64");
     let played = Played {
+        transfers: Default::default(),
         path: game.clone(),
         digest: None,
         patched: None,
@@ -1420,6 +1424,7 @@ fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
     };
     let on = Some(vec!["Health".to_owned()]);
     let played = |app: &Path| Played {
+        transfers: Default::default(),
         path: app.join("a.z64"),
         digest: None,
         patched: None,
@@ -1434,5 +1439,52 @@ fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
     assert_eq!(ask(GameOpen::CommandLine, None), played(&real));
     // An adopted list can have the link. Its entry stays the same one.
     assert_eq!(ask(GameOpen::Listed, on.clone()), played(&link));
+    Desktop::finish(app).unwrap();
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn recent_and_continue_reject_a_missing_cartridge_before_rendering() {
+    use super::setup::folder::tests::connect;
+    use pinch64_player::{Recent, recent::Transfer};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let game = directory.path().join("game.z64");
+    std::fs::write(&game, crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+    let mut row = Played::new(game.clone(), None);
+    let cart = directory.path().join("missing.gb");
+    row.transfers = std::sync::Arc::new([
+        Some(Transfer::Cartridge {
+            path: cart.clone(),
+            digest: [9; 32],
+            clock: false,
+        }),
+        None,
+        None,
+        None,
+    ]);
+    Recent::add(&profile, &row).unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    for (source, expected) in [
+        (GameOpen::Listed, Problem::MissingGameBoy),
+        (GameOpen::LeftOff([1; 32]), Problem::ChangedGameBoy),
+    ] {
+        assert!(app.borrow_mut().open(&ui, game.clone(), None, source));
+        let start = std::time::Instant::now();
+        loop {
+            app.borrow_mut().observe(&ui, false);
+            if app.borrow().view.pending == Pending::None {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let state = app.borrow();
+        assert_eq!(state.view.phase, Phase::Home);
+        assert_eq!(state.view.problem, expected);
+        assert_eq!(state.recents.games(), [row.clone()]);
+        std::fs::write(&cart, vec![0; 0x8000]).unwrap();
+    }
     Desktop::finish(app).unwrap();
 }

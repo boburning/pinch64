@@ -12,6 +12,7 @@
 //! A core whose snapshots have the same layout can restore it, which other
 //! versions often have but none promises. It is never ordinary progress, so a failed write blocks nothing.
 
+use pinch64_sdl::recent::{Transfer, Transfers};
 use std::{
     collections::VecDeque,
     fs,
@@ -81,8 +82,7 @@ impl Mounted {
 
     /// Expected mounted identity from the same resolved launch choices used
     /// by Progress::boot. A dedicated game card is still a Controller Pak
-    /// on the guest bus. A mounted Game Boy cartridge cannot be a retained
-    /// end's destination (the same rule as go_on_reader).
+    /// on the guest bus. Only for_recent can supply a cartridge identity.
     pub(crate) fn for_launch(
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
@@ -103,6 +103,30 @@ impl Mounted {
             mounted[PORTS + port] = card as u8;
         }
         Some(Self(mounted))
+    }
+
+    /// A recent launch knows the contents of its Transfer Paks in advance.
+    /// A newly selected cartridge with no remembered identity still cannot
+    /// pass the switch check.
+    pub(crate) fn for_recent(
+        paks: [PakChoice; PORTS],
+        assigned: [Option<usize>; PORTS],
+        mut inserted: [bool; PORTS],
+        transfers: &Transfers,
+    ) -> Option<Self> {
+        let mut hashes = [[0; 32]; PORTS];
+        for (port, pak) in transfers.iter().enumerate() {
+            if let Some(Transfer::Cartridge { digest, clock, .. }) = pak {
+                if *clock || paks[port] != PakChoice::Transfer || !inserted[port] {
+                    return None;
+                }
+                hashes[port] = *digest;
+                inserted[port] = false;
+            }
+        }
+        let mut mounted = Self::for_launch(paks, assigned, inserted)?;
+        mounted.0[2 * PORTS..].copy_from_slice(hashes.as_flattened());
+        Some(mounted)
     }
 
     /// Whether a state that needs these can load with `now` in the
@@ -904,13 +928,23 @@ pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option
 
 /// Whether to offer going on from where this game ended last without opening
 /// it: the state is there, [`crate::Player::open_left_off`] can read it, and
-/// nothing was saved since in the game or on the cards that it used. Not with
-/// a Game Boy cartridge, which the next start of the player leaves out, and
-/// whose clock never matches when the game opens.
+/// nothing was saved since in the game or on the cards that it used.
+/// Without a recent entry no Game Boy identity is available.
 /// Opening the game checks everything.
 pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
+    can_resume_recent(profile, game, cheats, None)
+}
+
+/// A remembered cartridge can come back with the game. The actual open checks
+/// its bytes and the complete state against current progress under the save locks.
+pub fn can_resume_recent(
+    profile: &Path,
+    game: &[u8; 32],
+    cheats: bool,
+    transfers: Option<&Transfers>,
+) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
-    let offered = go_on_from(&folder, &end, *game, None);
+    let offered = go_on_from(&folder, &end, *game, None, transfers);
     offered.unwrap_or_else(|error| {
         if !matches!(
             error.kind(),
@@ -931,6 +965,7 @@ pub(crate) fn preflight_left_off(
     cheats: bool,
     hardware: LaunchHardware,
     mounted: Mounted,
+    cartridges: [Option<pinch64_host::GameBoyCartridge>; PORTS],
 ) -> bool {
     let game = image.sha256();
     let (folder, end) = kept_end(profile, &game, cheats);
@@ -958,14 +993,23 @@ pub(crate) fn preflight_left_off(
             &folder,
             game,
             Some((hardware, mounted)),
+            None,
         )? {
             return Ok(false);
         }
         // A matching layout can still contain obsolete Fast timing. Use
         // the ordinary decoder with no save files, guest steps or writes.
-        let Ok(session) = CartridgeSession::boot_image_to_play(image, None, hardware, None) else {
+        let [first, others @ ..] =
+            cartridges.map(|cart| cart.map(|c| pinch64_host::Accessory::TransferPak(Some(c))));
+        let Ok(mut session) = CartridgeSession::boot_image_to_play(image, None, hardware, first)
+        else {
             return Ok(false);
         };
+        for (port, cart) in (1..).zip(others) {
+            if cart.is_some() && !session.set_extra_accessory(port, cart) {
+                return Ok(false);
+            }
+        }
         Ok(State::decode(&bytes, &session, mounted, false).is_ok())
     };
     check().unwrap_or(false)
@@ -984,7 +1028,7 @@ pub(crate) fn launch_left_off(
     mounted: Mounted,
 ) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
-    go_on_from(&folder, &end, *game, Some((hardware, mounted))).unwrap_or(false)
+    go_on_from(&folder, &end, *game, Some((hardware, mounted)), None).unwrap_or(false)
 }
 
 fn go_on_from(
@@ -992,6 +1036,7 @@ fn go_on_from(
     end: &Path,
     game: [u8; 32],
     expected: Option<(LaunchHardware, Mounted)>,
+    transfers: Option<&Transfers>,
 ) -> io::Result<bool> {
     // Opening a pipe or a device could wait forever.
     let kept = fs::metadata(end)?;
@@ -1004,6 +1049,7 @@ fn go_on_from(
         folder,
         game,
         expected,
+        transfers,
     )
 }
 
@@ -1013,6 +1059,7 @@ fn go_on_reader(
     folder: &Path,
     game: [u8; 32],
     expected: Option<(LaunchHardware, Mounted)>,
+    transfers: Option<&Transfers>,
 ) -> io::Result<bool> {
     let mut tag = [0; TAG.len()];
     file.read_exact(&mut tag)?;
@@ -1041,11 +1088,21 @@ fn go_on_reader(
         return Ok(false);
     }
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
-    if game_boys.iter().any(|&byte| byte != 0) {
-        return Ok(false);
+    if expected.is_none() {
+        for (port, saved) in game_boys.chunks_exact(32).enumerate() {
+            let digest = match transfers.and_then(|ports| ports[port].as_ref()) {
+                // Timer progress includes the exact guest tick.
+                Some(Transfer::Cartridge { clock: true, .. }) => return Ok(false),
+                Some(Transfer::Cartridge { digest, .. }) => *digest,
+                _ => [0; 32],
+            };
+            if saved != digest {
+                return Ok(false);
+            }
+        }
     }
     // An end is kept after everything else is written.
-    progress::written_since(time, folder, game, cards).map(|since| !since)
+    progress::written_since(time, folder, game, cards, game_boys).map(|since| !since)
 }
 
 fn end_picture(end: &Path) -> Option<StatePicture> {

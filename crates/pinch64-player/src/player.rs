@@ -36,7 +36,7 @@ use pinch64_sdl::display::{GameSettings as GameDisplaySettings, Settings as Disp
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::launch::{GameStart, Settings as LaunchSettings};
 use pinch64_sdl::pad_order::{Guid, Order};
-use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT, Played};
+use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT, Played, Transfer, Transfers};
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
@@ -287,6 +287,9 @@ pub enum Problem {
     /// A Transfer Pak's Game Boy ROM or save could not be read, or the
     /// cartridge is not one Pinch64 supports.
     ReadGameBoy,
+    MissingGameBoy,
+    ChangedGameBoy,
+    TransferPortEmpty,
     /// The same Game Boy cartridge was chosen for two Transfer Paks, or
     /// another window is using its save.
     GameBoyInUse,
@@ -654,6 +657,8 @@ pub struct Observation {
     /// controller's Transfer Pak at the next launch from Home. Exclude
     /// from reports.
     pub requested_game_boys: [Option<PathBuf>; gamepad::PORTS],
+    /// The mounted cartridges, including those without battery RAM.
+    pub transfers: Transfers,
     /// The active session's Transfer Pak saves, by the ROM's SHA-256.
     pub game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     /// One-based card number and two one-based ports.
@@ -739,8 +744,8 @@ pub enum PakChoice {
     /// Dedicated game binding. The installed guest device is a Controller Pak.
     GameCard,
     /// A Transfer Pak, holding the Game Boy cartridge chosen for the port
-    /// with [`Player::set_transfer_pak`], or empty. The choice lasts for
-    /// the window and is never saved in the profile's settings.
+    /// with [`Player::set_transfer_pak`], or empty. Recent games remember this
+    /// independently of the profile settings.
     Transfer,
     /// Window-only port replacement. The N64 Mouse has no Pak slot.
     Mouse,
@@ -1004,7 +1009,22 @@ pub struct EngineUse {
     pub last_restore: Option<Engine>,
 }
 
+/// The same ordinary starts are available with remembered accessories.
+pub enum RecentStart {
+    Chosen {
+        startup: bool,
+    },
+    Continue([u8; 32]),
+    Beginning,
+    Switch {
+        identity: SwitchIdentity,
+        left_off: Option<[u8; 32]>,
+    },
+}
+
 pub struct OpenGame {
+    remembered: Transfers,
+    transfer_game: Option<Box<[u8; 32]>>,
     card_serial: u64,
     start: Start,
     eeprom_mode: EepromMode,
@@ -1026,9 +1046,26 @@ pub struct OpenGame {
 }
 
 impl OpenGame {
+    fn restore_transfers(&mut self) {
+        for (port, pak) in self.remembered.iter().enumerate() {
+            let Some(pak) = pak else { continue };
+            if self.session_paks & (1 << port) != 0 {
+                continue;
+            }
+            self.session_paks |= 1 << port;
+            self.requested_paks[port] = PakPreference::Manual(PakChoice::Transfer);
+            self.game_boys[port] = match pak {
+                Transfer::Empty => None,
+                Transfer::Cartridge { path, .. } => Some(path.clone()),
+            };
+        }
+    }
+
     /// Nothing of this player's or its profile's comes into a room.
     fn for_room(game: PathBuf) -> Self {
         Self {
+            remembered: Default::default(),
+            transfer_game: None,
             card_serial: 0,
             start: Start::Play,
             eeprom_mode: EepromMode::Timed,
@@ -1339,6 +1376,7 @@ struct Output {
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
     installed_paks: [PakChoice; gamepad::PORTS],
+    transfers: Transfers,
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
     state_slot: usize,
@@ -2012,7 +2050,7 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            // Port replacements and Transfer Paks last for the window. Keep the saved choice.
+            // Port replacements and Transfer Paks never replace the saved choice.
             paks: std::array::from_fn(|port| match self.requested_paks[port] {
                 PakPreference::Manual(
                     PakChoice::Transfer | PakChoice::Mouse | PakChoice::Voice,
@@ -2112,7 +2150,7 @@ impl Player {
         } else {
             Start::Play
         };
-        self.launch(game, None, profile, None, start, buffered)
+        self.launch(Played::new(game, None), profile, None, start, buffered)
     }
 
     /// Put a copy of a cartridge save in the profile, without playing. With
@@ -2125,13 +2163,25 @@ impl Player {
         profile: PathBuf,
     ) -> bool {
         let add_on = patch.map(AddOn::Patch);
-        self.launch(game, add_on, profile, Some(source), Start::Play, false)
+        self.launch(
+            Played::new(game, add_on),
+            profile,
+            Some(source),
+            Start::Play,
+            false,
+        )
     }
 
     /// Play what a BPS patch makes of the game, with cheats, or both. Each
     /// has its own progress, and none of the files change.
     pub fn open_with(&mut self, game: PathBuf, add_on: AddOn, profile: PathBuf) -> bool {
-        self.launch(game, Some(add_on), profile, None, Start::Play, false)
+        self.launch(
+            Played::new(game, Some(add_on)),
+            profile,
+            None,
+            Start::Play,
+            false,
+        )
     }
 
     /// A read-only check for a switch, run off the event thread. It neither
@@ -2165,13 +2215,10 @@ impl Player {
         identity: SwitchIdentity,
         left_off: Option<[u8; 32]>,
     ) -> bool {
-        self.launch(
-            game,
-            add_on,
+        self.open_recent(
+            Played::new(game, add_on),
             profile,
-            None,
-            Start::Switch(Box::new(SwitchStart { identity, left_off })),
-            false,
+            RecentStart::Switch { identity, left_off },
         )
     }
 
@@ -2188,8 +2235,11 @@ impl Player {
         profile: PathBuf,
         played: [u8; 32],
     ) -> bool {
-        let start = Start::LeftOff(played);
-        self.launch(game, add_on, profile, None, start, false)
+        self.open_recent(
+            Played::new(game, add_on),
+            profile,
+            RecentStart::Continue(played),
+        )
     }
 
     /// Open a game as the player chose for it, or for every game: from its
@@ -2209,13 +2259,11 @@ impl Player {
         profile: PathBuf,
         startup: bool,
     ) -> bool {
-        let (ready, wait) = startup.then(mpsc::channel).unzip();
-        let start = Start::Chosen(self.launch_settings, wait);
-        let accepted = self.launch(game, add_on, profile, None, start, false);
-        if accepted {
-            self.startup = ready;
-        }
-        accepted
+        self.open_recent(
+            Played::new(game, add_on),
+            profile,
+            RecentStart::Chosen { startup },
+        )
     }
 
     /// Let the startup game run when the window requests its first redraw.
@@ -2225,10 +2273,28 @@ impl Player {
         self.startup = None;
     }
 
+    /// Restore the selected recent row for this request only.
+    pub fn open_recent(&mut self, game: Played, profile: PathBuf, mode: RecentStart) -> bool {
+        let startup = matches!(mode, RecentStart::Chosen { startup: true });
+        let (ready, wait) = startup.then(mpsc::channel).unzip();
+        let start = match mode {
+            RecentStart::Chosen { .. } => Start::Chosen(self.launch_settings, wait),
+            RecentStart::Continue(digest) => Start::LeftOff(digest),
+            RecentStart::Beginning => Start::Play,
+            RecentStart::Switch { identity, left_off } => {
+                Start::Switch(Box::new(SwitchStart { identity, left_off }))
+            }
+        };
+        let accepted = self.launch(game, profile, None, start, false);
+        if accepted {
+            self.startup = ready;
+        }
+        accepted
+    }
+
     fn launch(
         &mut self,
-        game: PathBuf,
-        add_on: Option<AddOn>,
+        game: Played,
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start: Start,
@@ -2240,7 +2306,13 @@ impl Player {
         let Ok(card_serial) = crate::new_serial() else {
             return false;
         };
-        self.request(Action::Open(OpenGame {
+        let mut request = OpenGame {
+            transfer_game: game
+                .patched
+                .or(game.digest)
+                .filter(|_| game.transfers.iter().any(Option::is_some))
+                .map(Box::new),
+            remembered: game.transfers,
             card_serial,
             start,
             eeprom_mode: if buffered {
@@ -2249,8 +2321,8 @@ impl Player {
                 EepromMode::Timed
             },
             recovery,
-            game,
-            add_on,
+            game: game.path,
+            add_on: game.add_on,
             profile,
             display: self.display,
             expansion: self.expansion,
@@ -2260,7 +2332,9 @@ impl Player {
             requested_paks: self.requested_paks,
             game_boys: self.game_boys.clone(),
             room: None,
-        }))
+        };
+        request.restore_transfers();
+        self.request(Action::Open(request))
     }
 
     /// Host or join a room and play the game with another player. The room
@@ -2507,6 +2581,21 @@ impl Player {
         self.game_boys[port] = rom;
         self.session_paks |= 1 << port;
         true
+    }
+
+    /// Once the desktop has remembered this launch, a cartridge should no
+    /// longer override the next game's own choice in this window.
+    pub fn release_transfer_overrides(&mut self) {
+        for port in 0..gamepad::PORTS {
+            if self.requested_paks[port] == PakPreference::Manual(PakChoice::Transfer) {
+                self.session_paks &= !(1 << port);
+                self.game_boys[port] = None;
+                self.requested_paks[port] = self
+                    .saved_setup
+                    .and_then(|setup| PakPreference::decode(setup.paks[port]))
+                    .unwrap_or(PakPreference::Manual(PakChoice::NoPak));
+            }
+        }
     }
 
     pub fn gamepad_name(&self, port: usize) -> Option<String> {
@@ -3414,6 +3503,7 @@ impl Player {
                     requested_paks: self.requested_paks,
                     requested_game_boys: self.game_boys.clone(),
                     game_boy_saves: output.game_boy_saves.clone(),
+                    transfers: output.transfers.clone(),
                     cards: output.cards,
                     space: output.space,
                     notes: output.notes,
@@ -4843,6 +4933,14 @@ impl Active {
             game_ports,
             pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
         );
+        if request
+            .remembered
+            .iter()
+            .enumerate()
+            .any(|(port, pak)| pak.is_some() && ports.presence[port] == Presence::Empty)
+        {
+            return Err(Problem::TransferPortEmpty);
+        }
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
         if ports.unreadable_binding(game_ports, request.session_paks) {
@@ -4852,10 +4950,11 @@ impl Active {
             && let Some(expected) = checked.left_off
         {
             let cheats = request.add_on.as_ref().and_then(AddOn::cheats).is_some();
-            if !Mounted::for_launch(
+            if !Mounted::for_recent(
                 ports.paks,
                 ports.assigned,
                 request.game_boys.each_ref().map(Option::is_some),
+                &request.remembered,
             )
             .is_some_and(|mounted| {
                 crate::states::launch_left_off(
@@ -4988,7 +5087,10 @@ impl Active {
             paks,
             assigned,
             request.card_serial,
-            &request.game_boys,
+            crate::progress::GameBoyInputs {
+                paths: &request.game_boys,
+                remembered: Some(&request.remembered),
+            },
         )
         .map_err(|problem| match problem {
             // The remedies for these work on the ordinary files, which an
@@ -6049,6 +6151,14 @@ fn run(
                         image = patched;
                         patch_digest = Some(digest);
                     }
+                    // A replacement N64 game must not inherit a writable cartridge.
+                    if request
+                        .transfer_game
+                        .as_deref()
+                        .is_some_and(|expected| *expected != image.sha256())
+                    {
+                        return Err(Problem::SwitchChanged);
+                    }
                     if let Start::Switch(checked) = &request.start {
                         let unchanged = match checked.identity {
                             SwitchIdentity::Image {
@@ -6196,6 +6306,7 @@ fn run(
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         output.game_boy_saves = session.progress.game_boy_saves();
+                        output.transfers = session.progress.transfers(&session.session);
                         exchange.audio.begin_session();
                         session.begin(&start, went_on, &mut output);
                         active = Some(session);
@@ -6675,6 +6786,7 @@ fn read_cheats(
 
 /// The window's next-launch settings, not the departing session's live
 /// accessories. Title settings are read for the destination's played image.
+#[derive(Clone)]
 struct SwitchSettings {
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
@@ -6691,6 +6803,25 @@ fn check_switch(
     settings: &SwitchSettings,
     cancel: &AtomicBool,
 ) -> Result<SwitchIdentity, SwitchRefusal> {
+    let mut settings = settings.clone();
+    let mut cartridges = std::array::from_fn(|_| None);
+    for (port, pak) in game.transfers.iter().enumerate() {
+        let Some(pak) = pak else { continue };
+        if settings.session_paks & (1 << port) != 0 {
+            continue;
+        }
+        settings.session_paks |= 1 << port;
+        settings.requested_paks[port] = PakPreference::Manual(PakChoice::Transfer);
+        if let Transfer::Cartridge { path, digest, .. } = pak {
+            let rom = crate::progress::read_game_boy(path, Some(digest), cancel)
+                .map_err(SwitchRefusal::Content)?;
+            cartridges[port] = Some(
+                pinch64_host::game_boy_save::mount(rom, None)
+                    .map_err(|_| SwitchRefusal::Content(Problem::ReadGameBoy))?,
+            );
+            settings.game_boys[port] = true;
+        }
+    }
     let refused = |error| SwitchRefusal::Content(content_problem(error));
     let mut image = match content::open_to_play(&game.path, cancel).map_err(refused)? {
         Content::Ready(image) => image,
@@ -6768,11 +6899,16 @@ fn check_switch(
         {
             return Err(SwitchRefusal::LeftOff);
         }
-        let Some(mounted) = Mounted::for_launch(ports.paks, ports.assigned, settings.game_boys)
-        else {
+        let Some(mounted) = Mounted::for_recent(
+            ports.paks,
+            ports.assigned,
+            settings.game_boys,
+            &game.transfers,
+        ) else {
             return Err(SwitchRefusal::LeftOff);
         };
-        if !crate::states::preflight_left_off(profile, image, cheats, hardware, mounted) {
+        if !crate::states::preflight_left_off(profile, image, cheats, hardware, mounted, cartridges)
+        {
             return Err(SwitchRefusal::LeftOff);
         }
     }
@@ -7250,7 +7386,60 @@ mod tests {
     }
 
     #[test]
-    fn a_transfer_pak_lasts_for_the_window_and_keeps_the_saved_accessory() {
+    fn recent_starts_restore_only_their_own_paks() {
+        let _devices = desktop_io_test();
+        let mut player = Player::new(|| {}).unwrap();
+        let (send, requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        let path = PathBuf::from("cart.zip");
+        let mut game = Played::new("one.z64".into(), None);
+        game.transfers = Arc::new([
+            Some(Transfer::Cartridge {
+                path: path.clone(),
+                digest: [7; 32],
+                clock: false,
+            }),
+            Some(Transfer::Empty),
+            None,
+            None,
+        ]);
+        for mode in [
+            RecentStart::Chosen { startup: false },
+            RecentStart::Beginning,
+            RecentStart::Continue([1; 32]),
+        ] {
+            assert!(player.open_recent(game.clone(), "profile".into(), mode));
+            let Action::Open(request) = requests.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(request.session_paks, 3);
+            assert_eq!(request.game_boys, [Some(path.clone()), None, None, None]);
+            assert_eq!(request.remembered, game.transfers);
+            assert_eq!(
+                request.requested_paks[1],
+                PakPreference::Manual(PakChoice::Transfer)
+            );
+            player.exchange.output.lock().unwrap().pending = Pending::None;
+        }
+        assert!(player.set_transfer_pak(0, Some("new.gb".into())));
+        assert!(player.open_recent(game, "profile".into(), RecentStart::Beginning));
+        let Action::Open(request) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.game_boys[0], Some("new.gb".into()));
+        player.release_transfer_overrides();
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert!(player.open("other.z64".into(), "profile".into(), false, false));
+        let Action::Open(request) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.session_paks, 0);
+        assert_eq!(request.game_boys, [None, None, None, None]);
+        player.requests = worker;
+    }
+
+    #[test]
+    fn a_transfer_pak_overrides_the_next_launch_and_keeps_the_saved_accessory() {
         // `open` prepares desktop input, which initializes SDL on this thread.
         let _devices = desktop_io_test();
         let mut player = Player::new(|| {}).unwrap();

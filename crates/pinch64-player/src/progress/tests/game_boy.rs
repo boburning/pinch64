@@ -543,3 +543,81 @@ fn cheats_play_with_a_copy_of_the_game_boy_save() {
     fs::write(backups.join("1.sav"), &ram).unwrap();
     refused();
 }
+
+#[test]
+fn remembered_cartridges_check_the_actual_rom_before_touching_either_save() {
+    use std::io::Write;
+    let scratch = scratch("remembered-transfer");
+    let profile = scratch.0.join("profile");
+    let game = counter_game(&scratch, 0);
+    let other = counter_game(&scratch, 1);
+    let raw = game_boy_rom(&scratch, "first.gb", 3, 2);
+    let second = game_boy_rom(&scratch, "second.gb", 0x10, 2);
+    let zip = scratch.0.join("first.zip");
+    let pack = |rom: &Path| {
+        let mut writer = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        writer
+            .start_file("inside.gb", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&fs::read(rom).unwrap()).unwrap();
+        writer.finish().unwrap();
+    };
+    pack(&raw);
+    let save = save_of(&profile, &raw);
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, vec![7; RAM]).unwrap();
+    let (session, owner) = boot_transfer(
+        &game,
+        &profile,
+        [Some(&zip), Some(&second), Some(Path::new("")), None],
+    )
+    .unwrap();
+    let remembered = owner.transfers(&session);
+    assert!(matches!(
+        remembered[1],
+        Some(Transfer::Cartridge { clock: true, .. })
+    ));
+    assert_eq!(remembered[2], Some(Transfer::Empty));
+    assert!(matches!(
+        boot_transfer(&other, &profile, [None, Some(&raw), None, None]),
+        Err(Problem::GameBoyInUse)
+    ));
+    drop(owner);
+    let paths = [Some(zip.clone()), Some(second.clone()), None, None];
+    let open = || {
+        Progress::boot(
+            open_image(&game),
+            &game,
+            &profile,
+            LaunchHardware::default(),
+            [
+                PakChoice::Transfer,
+                PakChoice::Transfer,
+                PakChoice::Transfer,
+                PakChoice::NoPak,
+            ],
+            [None; PORTS],
+            42,
+            GameBoyInputs {
+                paths: &paths,
+                remembered: Some(&remembered),
+            },
+        )
+    };
+    let (mut session, mut owner) = open().unwrap();
+    assert_eq!(first_byte(&session, 0), 7);
+    assert_eq!(first_byte(&session, 1), 0);
+    run_until(&mut session, |s| first_byte(s, 0) == 8);
+    owner.sync_closing(&session).unwrap();
+    drop(owner);
+    assert_eq!(first_byte(&open().unwrap().0, 0), 8);
+    fs::remove_file(&zip).unwrap();
+    assert!(matches!(open(), Err(Problem::MissingGameBoy)));
+    let mut bytes = fs::read(&raw).unwrap();
+    bytes[0x7fff] ^= 1;
+    fs::write(&raw, bytes).unwrap();
+    pack(&raw);
+    assert!(matches!(open(), Err(Problem::ChangedGameBoy)));
+    assert_eq!(fs::read(save).unwrap()[0], 8);
+    assert!(!save_of(&profile, &raw).exists());
+}

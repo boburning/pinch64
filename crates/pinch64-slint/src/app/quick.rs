@@ -894,6 +894,7 @@ mod tests {
             let play = |desktop: &mut super::super::Desktop, picture| {
                 let path = root.path().join("game.z64");
                 desktop.recents.opening(Some(pinch64_player::Played {
+                    transfers: Default::default(),
                     path,
                     digest: None,
                     patched: None,

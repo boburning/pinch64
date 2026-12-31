@@ -86,12 +86,17 @@ impl Desktop {
     }
 
     /// Whether the player can go on from here later if the game ends now, as
-    /// [`pinch64_player::can_go_on`] decides. The lists don't offer it for one
+    /// [`pinch64_player::can_resume_recent`] decides. The lists don't offer it for one
     /// of several games in an archive, but its pause menu does.
     pub(super) fn keeps_place(&self) -> bool {
         self.view.guest_ticks >= KEEPS_END_TICKS
             && !self.view.save_programming
-            && self.view.game_boy_saves.iter().all(Option::is_none)
+            && !self.view.transfers.iter().any(|pak| {
+                matches!(
+                    pak,
+                    Some(pinch64_player::recent::Transfer::Cartridge { clock: true, .. })
+                )
+            })
     }
 
     pub(super) fn show_switch(&mut self) -> bool {
@@ -725,9 +730,16 @@ fn another_recent_game_takes_the_place_of_the_open_one() {
     app.borrow_mut().view.save_programming = true;
     assert!(!app.borrow().keeps_place());
     app.borrow_mut().view.save_programming = false;
-    app.borrow_mut().view.game_boy_saves[1] = Some("".into());
-    assert!(!app.borrow().keeps_place());
-    app.borrow_mut().view.game_boy_saves[1] = None;
+    for clock in [true, false] {
+        Arc::make_mut(&mut app.borrow_mut().view.transfers)[1] =
+            Some(pinch64_player::recent::Transfer::Cartridge {
+                path: "cart.gb".into(),
+                digest: [1; 32],
+                clock,
+            });
+        assert_eq!(app.borrow().keeps_place(), !clock);
+    }
+    app.borrow_mut().view.transfers = Default::default();
     // Or if every other game goes missing just then.
     std::fs::rename(&b, b.with_extension("away")).unwrap();
     app.borrow_mut().show_switch();

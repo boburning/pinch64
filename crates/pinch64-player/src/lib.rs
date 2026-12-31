@@ -66,10 +66,10 @@ pub use player::{
     Action, CardRisk, EngineChoice, EngineUse, FastForward, Frame, FrameUpdate, GameCheats,
     GameChoice, GameSettings, InputSampling, KEEPS_END_TICKS, MenuCommand, MovieStatus,
     Observation, PacingHealth, PakChoice, PakPreference, PakResult, Pending, Phase, Picture,
-    Player, PortPlan, Presence, Problem, Recovery, Revision, RewindStop, Rewinding, RoomCopy,
-    RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
-    SetupStep, Slow, SlowCause, StateResult, SwitchIdentity, SwitchRefusal, UndoLoad, VoiceAction,
-    VoiceFeedback, VoiceResult, VulkanDevice, WorkerRun, cheat_file,
+    Player, PortPlan, Presence, Problem, RecentStart, Recovery, Revision, RewindStop, Rewinding,
+    RoomCopy, RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart,
+    RoomView, SetupStep, Slow, SlowCause, StateResult, SwitchIdentity, SwitchRefusal, UndoLoad,
+    VoiceAction, VoiceFeedback, VoiceResult, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,
@@ -79,7 +79,7 @@ pub use protection::Protection;
 pub use reopen::ReopenMark;
 pub use settings::{EditResult, SettingsStatus};
 pub use state_picture::StatePicture;
-pub use states::{STATE_SLOTS, UndoSave, can_go_on, left_off_picture};
+pub use states::{STATE_SLOTS, UndoSave, can_go_on, can_resume_recent, left_off_picture};
 
 // Card identifiers identify newly formatted media, independently of the guest.
 fn new_serial() -> Result<u64, ImportError> {
