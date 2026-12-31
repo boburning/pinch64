@@ -72,7 +72,9 @@ fn mouse_replies_and_state_round_trip_on_both_engines() {
         assert_eq!(active.resume(), StateResult::Loaded);
         exchange.observation().phase = Phase::Playing;
         play_on(&mut active, &exchange, 25);
+        exchange.mouse.lock().unwrap().buttons = 0x8000;
         assert_eq!(hold_rewind(&mut active, &exchange).stopped, None);
+        assert_eq!(exchange.mouse.lock().unwrap().buttons, 0);
         assert_eq!(active.session.machine().mouse_port(), Some(1));
         check(active.session.save().unwrap());
     }
@@ -158,6 +160,10 @@ fn mouse_from_player_to_guest_sram() {
         wait_for(player, &|v| v.pending == Pending::None)
     };
     command(&mut player, Action::Pause);
+    assert_eq!(
+        command(&mut player, Action::CaptureState).state_result,
+        StateResult::Captured
+    );
     // Motion already queued and motion still in the capture thread belong
     // to the next request. A second release cannot duplicate either.
     player.mouse_motion(-100, -100, true, true);
@@ -173,10 +179,18 @@ fn mouse_from_player_to_guest_sram() {
         advance(&mut player, i);
     }
     command(&mut player, Action::Pause);
-    assert_eq!(
-        command(&mut player, Action::StopMovie).movie,
-        MovieStatus::Saved(1)
-    );
+    // Loading ends the recording. Unlike a resume, it must discard
+    // motion collected on the timeline we just left.
+    player.release_mouse_with_motion(20, 0);
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 20);
+    let loaded = command(&mut player, Action::LoadState);
+    assert_eq!(loaded.state_result, StateResult::Loaded);
+    assert_eq!(loaded.movie, MovieStatus::Saved(1));
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 0);
+    command(&mut player, Action::Resume);
+    advance(&mut player, 0);
+    advance(&mut player, 1);
+    command(&mut player, Action::Pause);
     let path = scratch.0.join("movies/1/input.movie");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("0x0000 -101 102"), "{text}");
@@ -205,7 +219,20 @@ fn mouse_from_player_to_guest_sram() {
     wait_for(&mut player, &|v| v.practicing && v.revision.field >= 10);
     assert_eq!(player.exchange.mouse.lock().unwrap().x, 0);
     assert_eq!(command(&mut player, Action::Pause).movie_position, moment);
+    player.release_mouse_with_motion(8, 6);
+    player.release_mouse();
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 8);
+    let resumed = command(&mut player, Action::Resume);
+    player.mouse_motion(99, 0, true, false);
+    wait_for(&mut player, &|v| v.guest_ticks > resumed.guest_ticks);
+    assert_eq!(player.exchange.mouse.lock().unwrap().buttons, 0);
+    player.mouse_motion(0, 0, false, false);
+    command(&mut player, Action::Pause);
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 0);
+    player.release_mouse_with_motion(42, 0);
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 42);
     command(&mut player, Action::ReturnToMovie);
+    assert_eq!(player.exchange.mouse.lock().unwrap().x, 0);
     let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
     assert_eq!(done.movie, MovieStatus::Complete);
     assert_eq!(player.exchange.mouse.lock().unwrap().buttons, 0);

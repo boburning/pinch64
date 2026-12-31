@@ -693,8 +693,13 @@ pub(in crate::player) fn watch(
                     m.failed = false;
                 }
                 if let Some(input) = &mut m.practice {
-                    *exchange.mouse.lock().unwrap() = Default::default();
-                    *input = PracticeInput::default();
+                    // Pause may arrive before capture publishes its last
+                    // delta. Resume always needs a fresh button release.
+                    exchange.mouse.lock().unwrap().buttons = 0;
+                    *input = PracticeInput {
+                        mouse_ready: paused && input.mouse_ready,
+                        ..Default::default()
+                    };
                 }
                 output.phase = if paused {
                     Phase::Paused
@@ -719,6 +724,7 @@ pub(in crate::player) fn watch(
                     let m = output.playback.as_mut().unwrap();
                     movie.show_moment(m);
                     m.practice = None;
+                    *exchange.mouse.lock().unwrap() = Default::default();
                     m.failed = true;
                     m.keyboard_fast = false;
                     m.pad_fast = false;

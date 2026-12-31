@@ -2497,6 +2497,9 @@ impl Player {
     /// Publish relative host pixels (down positive) and held buttons.
     pub fn mouse_motion(&self, dx: i32, dy: i32, left: bool, right: bool) {
         let mut output = self.exchange.observation();
+        if output.rewind.is_some() {
+            return;
+        }
         let playing = output.phase == Phase::Playing && output.pending == Pending::None;
         if let Some(movie) = &mut output.playback {
             let Some(input) = &mut movie.practice else {
@@ -2521,21 +2524,22 @@ impl Player {
         self.release_mouse_with_motion(0, 0);
     }
 
-    /// Keep motion collected before release for the next recording request,
-    /// even if the pause has reached the worker before the UI.
+    /// Keep motion collected before release for the same recording or
+    /// practice attempt, even if the worker already processed the pause.
     pub fn release_mouse_with_motion(&self, dx: i32, dy: i32) {
         let mut output = self.exchange.observation();
-        if let Some(input) = output.playback.as_mut().and_then(|m| m.practice.as_mut()) {
-            input.mouse_ready = false;
-        }
         let mut pending = self.exchange.mouse.lock().unwrap();
-        if output.movie == MovieStatus::Recording {
-            pending.x = pending.x.saturating_add(dx);
-            pending.y = pending.y.saturating_sub(dy);
-            pending.buttons = 0;
-        } else {
+        pending.buttons = 0;
+        if let Some(input) = output.playback.as_mut().and_then(|m| m.practice.as_mut()) {
+            if !std::mem::take(&mut input.mouse_ready) {
+                return;
+            }
+        } else if output.movie != MovieStatus::Recording {
             *pending = Default::default();
+            return;
         }
+        pending.x = pending.x.saturating_add(dx);
+        pending.y = pending.y.saturating_sub(dy);
     }
 
     pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
@@ -6591,6 +6595,9 @@ fn run(
                         output.states[slot] = active.state_files.saved(slot);
                     }
                     if result.moved() {
+                        // Unread guest motion came from the snapshot. Host
+                        // motion queued before the load belongs to the old run.
+                        *exchange.mouse.lock().unwrap() = Default::default();
                         // Publish the state's engine before recording the load.
                         output.retire_frame(&active.session);
                         output.inspect_progress(&active.session, None);

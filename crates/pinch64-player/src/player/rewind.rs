@@ -163,6 +163,8 @@ impl Active {
         output.voice.cancel();
         output.rewind = Some(view);
         if view.stopped.is_none() {
+            // The preview step must not consume motion from the future.
+            *exchange.mouse.lock().unwrap() = Default::default();
             output.voice = Default::default();
             output.pictures.rewind();
         }
