@@ -282,6 +282,7 @@ impl Recording {
         }
         let [pak, ports @ ..] = paks;
         let start = Boot::Boot {
+            console: session.hardware().console,
             expansion_pak: session.hardware().expansion_pak,
             eeprom_mode: session.hardware().eeprom_mode,
             save: session

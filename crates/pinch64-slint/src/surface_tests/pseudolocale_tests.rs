@@ -552,6 +552,84 @@ fn setup_tap(ui: &AppWindow, key: slint::platform::Key) {
 }
 
 #[test]
+fn console_choices_keep_selection_and_gamepad_reading_separate() {
+    use pinch64_player::{MenuCommand, Pending, Phase};
+    use std::{cell::Cell, rc::Rc};
+    let ui = compact_setup();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Save chip · Auto")
+            .next()
+            .is_none()
+    );
+    ui.set_screen(Screen {
+        paused: true,
+        ..Default::default()
+    });
+    let action = Rc::new(Cell::new(None));
+    let observed = action.clone();
+    ui.on_setup_action(move |kind, port, value, _| observed.set(Some((kind, port, value))));
+    let route = |command| {
+        app::menu::navigate(&ui, Phase::Paused, Pending::None, vec![command]);
+        draw(&ui, false);
+    };
+    let game = SetupView {
+        game: true,
+        active_chip: SetupChoice::Eeprom4k,
+        manual: true,
+        storage: Storage::Eeprom,
+        bytes: 512,
+        region: SetupChoice::Pal,
+        save_chip: SetupChoice::FlashMx,
+        ..ui.get_setup()
+    };
+    for (page, selected, last) in [
+        (
+            SetupPage::SaveChip,
+            "FlashRAM (MX29L1100) · Selected",
+            SetupChoice::FlashMx,
+        ),
+        (SetupPage::Region, "PAL · Selected", SetupChoice::Mpal),
+    ] {
+        ui.set_setup(game.clone());
+        draw(&ui, false);
+        assert!(
+            ElementHandle::find_by_accessible_label(
+                &ui,
+                "Cartridge save · EEPROM (4 Kbit) · 512 bytes · Manual"
+            )
+            .next()
+            .is_some()
+        );
+        ui.set_setup(SetupView {
+            page,
+            ..game.clone()
+        });
+        draw(&ui, false);
+        assert!(
+            button(&ui, "Back")
+                .accessible_description()
+                .unwrap()
+                .contains("Selected for this game")
+        );
+        route(MenuCommand::Previous);
+        route(MenuCommand::Activate);
+        assert_eq!(action.take(), Some((SetupAction::Choose, 0, last)));
+        route(MenuCommand::ScrollUp);
+        route(MenuCommand::Activate);
+        assert_eq!(action.take().unwrap().0, SetupAction::Back);
+        route(MenuCommand::Next);
+        within_scroll(&ui, "SetupPanel", "Auto");
+        assert_eq!(button(&ui, selected).accessible_enabled(), Some(true));
+        route(MenuCommand::Activate);
+        assert_eq!(
+            action.take(),
+            Some((SetupAction::Choose, 0, SetupChoice::Auto))
+        );
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn setup_marks_the_configured_choice_even_when_focus_moves() {
     use SetupChoice as Choice;
     use SetupPage as Page;
@@ -974,6 +1052,8 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     let mut game = ui.get_setup();
     game.key = "3".into();
     game.game = true;
+    game.save_chip = SetupChoice::Auto;
+    game.region = SetupChoice::Auto;
     game.status = SetupStatus::Ready;
     game.focus = SetupAction::Back;
     game.ports = ModelRc::new(VecModel::from(vec![
@@ -995,6 +1075,10 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     assert!(message().absolute_position().y < first);
     route(MenuCommand::ScrollUp);
     assert_eq!(message().absolute_position().y, first);
+    route(MenuCommand::Next);
+    within_scroll(&ui, "SetupPanel", "Save chip · Auto");
+    route(MenuCommand::Next);
+    within_scroll(&ui, "SetupPanel", "Console region · Auto");
     route(MenuCommand::Next);
     within_scroll(&ui, "SetupPanel", "Controller 1 · Auto");
     ui.set_setup(SetupView::default());

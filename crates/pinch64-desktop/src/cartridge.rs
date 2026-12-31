@@ -808,6 +808,7 @@ impl<'a> Launch<'a> {
         // does not add a save-file identity to a recording.
         let start = script::Start::Boot {
             expansion_pak: session.hardware().expansion_pak,
+            console: session.hardware().console,
             eeprom_mode: session.hardware().eeprom_mode,
             save: existing.as_deref().map(host::sha256_hex),
             clock: session.cartridge_clock().map(Box::new),

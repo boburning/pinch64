@@ -69,14 +69,14 @@ fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -
     let digest = image.sha256().map(|byte| format!("{byte:02x}")).concat();
     let cheats = if cheats { "-cheats" } else { "" };
     // The names differ without the extension, which the lock replaces.
-    let end = match medium {
-        Medium::Cartridge => ".sav",
-        Medium::Pak => "-pak.mpk",
+    let (chip, end) = match medium {
+        Medium::Cartridge => (super::chip_suffix(image.console().save), ".sav"),
+        Medium::Pak => (String::new(), "-pak.mpk"),
     };
     SavePaths::new(
         profile
             .join("together")
-            .join(format!("{digest}{cheats}{end}")),
+            .join(format!("{digest}{cheats}{chip}{end}")),
     )
 }
 
@@ -123,7 +123,7 @@ pub(crate) fn copy(
     parent: &Path,
 ) -> io::Result<u32> {
     let names = [
-        SavePaths::by_digest(Path::new(""), image.sha256()),
+        SavePaths::cartridge(Path::new(""), image),
         SavePaths::pak(Path::new(""), 0),
     ];
     let mut media = Vec::new();
@@ -512,6 +512,29 @@ mod tests {
             }
             assert!(can(&empty, &activity));
         }
+    }
+
+    #[test]
+    fn console_room_chips_have_separate_locks_and_leave_pak_names_alone() {
+        let mut game = image();
+        let path = |image: &CartridgeImage, medium| paths(Path::new(""), image, true, medium);
+        let auto = path(&game, Medium::Cartridge);
+        let pak = path(&game, Medium::Pak);
+        game.set_console(crate::ConsoleChoices {
+            save: crate::SaveChip::Eeprom4k,
+            ..Default::default()
+        });
+        let manual = path(&game, Medium::Cartridge);
+        assert_ne!(auto.data, manual.data);
+        assert_ne!(auto.lock, manual.lock);
+        assert_eq!(pak.data, path(&game, Medium::Pak).data);
+        assert!(
+            manual
+                .data
+                .to_str()
+                .unwrap()
+                .ends_with("-cheats-eeprom4k.sav")
+        );
     }
 
     #[test]

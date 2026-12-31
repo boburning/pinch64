@@ -604,6 +604,7 @@ fn a_host_that_names_no_save_leaves_the_guest_a_difference() {
     let digest = [0xab; 32];
     let start = pinch64_host::script::Start::Boot {
         expansion_pak: false,
+        console: Default::default(),
         eeprom_mode: pinch64_core::EepromMode::Timed,
         save: named,
         clock: None,

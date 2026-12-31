@@ -27,6 +27,8 @@ const INVITE_READ_LIMIT: u64 = 1024;
 pub struct RoomArgs {
     /// A raw z64, v64 or n64 image.
     image: PathBuf,
+    #[command(flatten)]
+    console: crate::ConsoleArgs,
     /// Host a room at this address of this computer, such as
     /// 192.0.2.7:0. Port 0 picks a free port.
     #[arg(
@@ -115,22 +117,21 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     let save = args
         .save
         .as_deref()
-        .map(|path| {
-            crate::case::read_bounded(path, super::SAVE_READ_LIMIT, "save file")
-                .map(Vec::into_boxed_slice)
-        })
+        .map(|path| super::read_save(path, args.console.save_chip))
         .transpose()
         .inspect_err(|_| fail(StartupStage::ReadSave))
         .map_err(|error| error.to_string())?;
     let save_id = save.as_deref().map(pinch64_host::sha256_hex);
     let hardware = LaunchHardware {
+        console: args.console.into(),
         expansion_pak: args.expansion_pak,
         ..LaunchHardware::default()
     };
-    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+    let mut image = pinch64_core::CartridgeImage::from_bytes(bytes)
         .map_err(pinch64_host::CartridgeLoadError::Image)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", args.image.display()))?;
+    image.set_console(hardware.console);
     let cartridge = Cartridge::of(&image);
     let (script, _) =
         super::load_script(&args.input, false).inspect_err(|_| fail(StartupStage::Input))?;
@@ -343,9 +344,8 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
         eprintln!("incomplete: {problem}");
     }
     match args.format {
-        Format::Json => println!(
-            "{}",
-            serde_json::json!({
+        Format::Json => {
+            let mut report = serde_json::json!({
                 "format": "pinch64-cartridge-room",
                 "version": 1,
                 "cartridge_sha256": lower_hex(&session.cartridge_sha256()),
@@ -371,9 +371,12 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
                 "elapsed_ns": elapsed.as_nanos() as u64,
                 "longest_wait_ns": longest_wait.as_nanos() as u64,
                 "fields": fields,
-            })
-        ),
+            });
+            crate::report_console(&mut report, args.console.into());
+            println!("{report}");
+        }
         Format::Text => {
+            crate::print_console(args.console.into());
             for field in &fields {
                 println!("{}", field["replay_trace"].as_str().expect("a trace line"));
             }

@@ -383,6 +383,7 @@ mod tests {
     fn start(expansion_pak: bool, pak: Option<Pak>) -> Start {
         Start::Boot {
             expansion_pak,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -488,6 +489,23 @@ mod tests {
             let contract = changed("timeline delay 3", &format!("timeline {other}"));
             assert_eq!(contract.timeline(), None, "{other}");
         }
+    }
+
+    #[test]
+    fn room_requires_the_same_console_even_when_the_header_already_matches() {
+        let ordinary = start(false, None);
+        let ours = contract(&ordinary, &[], [true; 4]);
+        let mut explicit = ordinary.clone();
+        let Start::Boot { console, .. } = &mut explicit else {
+            unreachable!()
+        };
+        console.tv = pinch64_core::TvChoice::Ntsc;
+        let selected = contract(&explicit, &[], [true; 4]);
+        let peer = Contract::parse(&selected.to_text()).unwrap();
+        assert_eq!(peer, selected);
+        let differences = ours.differences(&peer);
+        assert_eq!(differences.len(), 1);
+        assert!(differences[0].contains("console auto ntsc"));
     }
 
     #[test]

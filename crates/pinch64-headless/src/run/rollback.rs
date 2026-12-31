@@ -74,6 +74,7 @@ pub struct RollbackOptions<'a> {
     pub pak_out: &'a [(usize, std::path::PathBuf)],
     /// Delay every port by the greatest lateness instead of predicting.
     pub delay: bool,
+    pub console: pinch64_core::ConsoleChoices,
     pub expansion_pak: bool,
     /// Ask for the fast engine and its timing profile.
     pub fast: bool,
@@ -674,10 +675,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     };
     let save = options
         .save
-        .map(|path| {
-            crate::case::read_bounded(path, super::SAVE_READ_LIMIT, "save file")
-                .map(Vec::into_boxed_slice)
-        })
+        .map(|path| super::read_save(path, options.console.save))
         .transpose()
         .inspect_err(|_| fail(StartupStage::ReadSave))
         .map_err(|error| error.to_string())?;
@@ -723,6 +721,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| fail(StartupStage::OutputPaths))?;
     let hardware = LaunchHardware {
+        console: options.console,
         expansion_pak: options.expansion_pak,
         ..LaunchHardware::default()
     };
@@ -741,18 +740,19 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         ));
     }
     let cards = controller_paks(options).inspect_err(|_| fail(StartupStage::Input))?;
-    // What the core resolves from the image, for the contract. Boot refuses
-    // an image that is no cartridge.
-    let cartridge = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
-        .ok()
-        .map(|image| Cartridge::of(&image));
+    let mut image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        .map_err(pinch64_host::CartridgeLoadError::Image)
+        .inspect_err(|_| fail(StartupStage::Boot))
+        .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    image.set_console(hardware.console);
+    let cartridge = Cartridge::of(&image);
     let mut accessories: [Option<Accessory>; 4] =
         cards.map(|card| card.map(Accessory::ControllerPak));
     for &port in options.rumble_paks {
         accessories[port] = Some(Accessory::RumblePak);
     }
     let [primary, others @ ..] = accessories;
-    let mut session = CartridgeSession::boot_with_accessory(bytes, save, hardware, primary)
+    let mut session = CartridgeSession::boot_image(image, save, hardware, primary)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
     for (port, accessory) in (1..).zip(others) {
@@ -836,7 +836,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         renderer: renderer.as_ref(),
         timing: &session.requested_engine().timing_profile(),
         native_rsp: session.native_rsp(),
-        cartridge: cartridge.expect("the image booted"),
+        cartridge,
         program: &lower_hex(&session.cartridge_sha256()),
         patches: &patches,
         cheats: &[],
@@ -993,7 +993,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     let mut save_written = false;
     if let Some(path) = options.save_out {
         match &published.save {
-            Some(bytes) => match super::write_save(path, bytes) {
+            Some(bytes) => match super::write_save(path, bytes, options.console.save) {
                 Ok(()) => save_written = true,
                 Err(error) => add_problem(&mut problem, error),
             },
@@ -1025,7 +1025,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         .checkpoints
         .back()
         .map(|(_, snapshot)| snapshot.to_bytes().len());
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "format": "pinch64-cartridge-rollback",
         "version": 1,
         "cartridge_sha256": lower_hex(&rollback.session.cartridge_sha256()),
@@ -1107,9 +1107,11 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     if let Some(problem) = &problem {
         eprintln!("incomplete: {problem}");
     }
+    crate::report_console(&mut report, hardware.console);
     match options.format {
         Format::Json => println!("{report}"),
         Format::Text => {
+            crate::print_console(hardware.console);
             for record in &rollback.records {
                 println!("{}", record.trace);
             }
@@ -1185,6 +1187,7 @@ pub(super) fn booted(
 ) -> Start {
     let [pak, second, third, fourth] = paks::identities(session, &Default::default());
     Start::Boot {
+        console: hardware.console,
         expansion_pak: hardware.expansion_pak,
         eeprom_mode: hardware.eeprom_mode,
         save,

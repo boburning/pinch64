@@ -304,9 +304,29 @@ its own, also after `Player::change_cheats` turns them all off. See
 [content loading](../pinch64-host/src/content.rs), [profile
 handling](src/settings.rs) and [save ownership](src/progress.rs).
 
+While a solo game is paused, call `Player::set_console` and wait for
+`Observation::edit_result`. `Observation::console` shows the requested
+settings. End and reopen the game to use them. Restart keeps
+`Observation::active_console`, the mounted cartridge save and the current
+TV standard. Both choices default to Auto. The player applies them before
+choosing accessories or opening progress, without changing the game bytes.
+A damaged console file blocks opening to protect progress. Keep that file
+aside before reopening with Auto.
+
+Each manual save chip has its own save, even if two chips have the same
+capacity. Selecting a chip for the first time starts with blank progress
+unless you import a save for it. The player adds `-<chip>` immediately
+before `.sav`, including for rooms, cheats and recovery copies.
+For example, `<digest>-eeprom4k.sav` holds the 512-byte EEPROM. Switching back to Auto selects the original
+file. Changing TV alone keeps the same save. Controller Paks and clocks
+keep their existing names. Continue, state loads, room peers and movie
+playback require the recorded console choices, even when Auto would
+select the same hardware.
+
 | Relative path | Meaning |
 | --- | --- |
-| `saves/<digest>.sav` | Cartridge progress for a recognized save board. The expected length depends on the board. |
+| `console-<digest>.bin` | Save chip and TV settings for this game. The record contains `P64CON`, version byte 1, the 32-byte digest and one byte each for the save chip and TV choice. |
+| `saves/<digest>.sav` or `saves/<digest>-<chip>.sav` | Cartridge progress for the automatic or selected save board. The expected length depends on the board. |
 | `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
 | `paks/<digest>.mpk` and its owner record | A game's own card, which Auto puts in controller 1 when the game has no save on its cartridge or is known to need a card. The owner binds the game and card ID. Preserve both files together: the game doesn't open on Auto with only one of them. |
@@ -615,9 +635,9 @@ An existing empty or damaged card still requires recovery.
   between the two cartridges, the profile holds only the Game Boy half
   until the copy's cartridge save is restored.
 - **Copy progress of a room.** A new `Pinch64-together-N` directory holds the
-  progress that a room keeps, under the raw filenames of play alone:
-  `<digest>.sav`, `controller-1.mpk`, or both. It has the same receipt, so
-  the import below takes it.
+  progress that a room keeps under the raw filenames of play alone. It can
+  contain a cartridge save with its chip suffix if selected, `controller-1.mpk`,
+  or both. It has the same receipt, so the import below takes it.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.

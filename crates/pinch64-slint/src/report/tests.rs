@@ -432,6 +432,23 @@ fn a_game_without_measured_shortages_reports_no_first_short_pull() {
 }
 
 #[test]
+fn console_choices_report_the_running_board_after_a_settings_edit() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    view.save_board = Some(SaveBoard {
+        device: SaveDevice::Eeprom,
+        bytes: 512,
+        source: SaveSource::Manual,
+    });
+    view.active_console.save = pinch64_player::SaveChip::Eeprom4k;
+    view.console.save = pinch64_player::SaveChip::Sram;
+    assert_eq!(
+        capture(&view)["session"]["save_board"],
+        json!({"device":"eeprom", "bytes":512, "source":"manual"})
+    );
+}
+
+#[test]
 fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
     let mut view = home();
     view.problem = Problem::MissingSaveWithHistory;

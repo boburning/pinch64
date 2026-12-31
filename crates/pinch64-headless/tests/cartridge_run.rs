@@ -1939,6 +1939,9 @@ mod homebrew_gdb;
 #[path = "cartridge_run/homebrew_usb.rs"]
 mod homebrew_usb;
 
+#[path = "cartridge_run/console.rs"]
+mod console;
+
 #[path = "cartridge_run/rollback.rs"]
 mod rollback;
 

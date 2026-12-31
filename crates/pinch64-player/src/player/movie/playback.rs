@@ -216,6 +216,7 @@ impl Playback {
             return Err(WrongGame);
         }
         let Some(super::Boot::Boot {
+            console,
             expansion_pak,
             eeprom_mode,
             save,
@@ -228,6 +229,7 @@ impl Playback {
         };
         let hardware = game.hardware();
         if board != Cartridge::of(image)
+            || *console != hardware.console
             || *expansion_pak != hardware.expansion_pak
             || *eeprom_mode != hardware.eeprom_mode
             || clock.is_some() != board.clock
@@ -332,7 +334,9 @@ impl Playback {
         let hardware = game.hardware();
 
         // Reuse only the mounted, normalized image. Never reopen a game path.
-        let image = CartridgeImage::from_bytes(image.bytes().to_vec()).map_err(|_| WrongGame)?;
+        let mut image =
+            CartridgeImage::from_bytes(image.bytes().to_vec()).map_err(|_| WrongGame)?;
+        image.set_console(hardware.console);
         let mut session =
             CartridgeSession::boot_image(image, save, hardware, accessories[0].take())
                 .map_err(|_| WrongHardware)?;
@@ -861,6 +865,39 @@ pub(in crate::player) fn check_upgrade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_choices_bind_movie_playback_and_its_disposable_image() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = |tv| {
+            let mut image =
+                CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+            image.set_console(crate::ConsoleChoices {
+                save: crate::SaveChip::Eeprom4k,
+                tv,
+            });
+            let hardware = pinch64_host::LaunchHardware::for_play(&image, None, false).hardware;
+            CartridgeSession::boot_image(image, None, hardware, None).unwrap()
+        };
+        let game = boot(crate::TvChoice::Ntsc);
+        let mut movie = super::super::Recording::capture(&game, root.path(), Render::Off).unwrap();
+        movie.record(&game, [None; 4], None, &[], None);
+        assert_eq!(movie.finish(), Ok(Saved(1)));
+        assert!(matches!(
+            Playback::open(&boot(crate::TvChoice::Auto), root.path(), 1, None),
+            Err(WrongHardware)
+        ));
+        let playback = Playback::open(&game, root.path(), 1, None).unwrap();
+        assert_eq!(
+            playback
+                .session
+                .machine()
+                .cartridge_image()
+                .unwrap()
+                .console(),
+            game.hardware().console
+        );
+    }
 
     #[test]
     fn a_movie_from_an_older_fast_build_explains_the_timing_mismatch() {

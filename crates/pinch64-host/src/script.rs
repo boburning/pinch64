@@ -17,7 +17,7 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [expansion-pak] [buffered-eeprom] [save SHA256] [clock HEX [ticks N]] [PAK] [port P PAK]...` the starting
+//! `start boot [expansion-pak] [buffered-eeprom] [console CHIP TV] [save SHA256] [clock HEX [ticks N]] [PAK] [port P PAK]...` the starting
 //! point (a fresh direct load at field 0, a state file restored before field
 //! `FIELD`, or a cartridge cold-booted at field 0). A boot with `expansion-pak`
 //! uses 8 MiB of RDRAM. Omitting the marker means 4 MiB of RDRAM.
@@ -46,7 +46,7 @@
 //! state into fields that were never recorded. Recording writes the identity
 //! lines, one line per change, and the end.
 
-use pinch64_core::{CartridgeClock, ControllerState, EepromMode};
+use pinch64_core::{CartridgeClock, ConsoleChoices, ControllerState, EepromMode};
 use std::fmt::Write as _;
 
 /// Where a sequence starts.
@@ -62,6 +62,7 @@ pub enum Start {
     Boot {
         expansion_pak: bool,
         eeprom_mode: EepromMode,
+        console: ConsoleChoices,
         save: Option<String>,
         /// The complete cartridge clock at boot, including any partial second.
         clock: Option<Box<CartridgeClock>>,
@@ -123,6 +124,7 @@ impl std::fmt::Display for Start {
             Self::Boot {
                 expansion_pak,
                 eeprom_mode,
+                console,
                 save,
                 clock,
                 pak,
@@ -134,6 +136,14 @@ impl std::fmt::Display for Start {
                 }
                 if *eeprom_mode == EepromMode::Buffered {
                     write!(f, " buffered-eeprom")?;
+                }
+                if *console != ConsoleChoices::default() {
+                    write!(
+                        f,
+                        " console {} {}",
+                        console.save.as_str(),
+                        console.tv.as_str()
+                    )?;
                 }
                 if let Some(sha256) = save {
                     write!(f, " save {sha256}")?;
@@ -336,6 +346,16 @@ impl Script {
                             ["buffered-eeprom", rest @ ..] => (EepromMode::Buffered, rest),
                             _ => (EepromMode::Timed, rest),
                         };
+                        let (console, rest) = match rest {
+                            ["console", save, tv, rest @ ..] => (
+                                ConsoleChoices {
+                                    save: save.parse().map_err(|_| bad())?,
+                                    tv: tv.parse().map_err(|_| bad())?,
+                                },
+                                rest,
+                            ),
+                            _ => (ConsoleChoices::default(), rest),
+                        };
                         let (save, rest) = match rest {
                             ["save", id, rest @ ..] => (Some(sha256(id).ok_or_else(bad)?), rest),
                             _ => (None, rest),
@@ -426,6 +446,7 @@ impl Script {
                         start = Some(Start::Boot {
                             expansion_pak,
                             eeprom_mode,
+                            console,
                             save,
                             clock,
                             pak,
@@ -728,6 +749,7 @@ mod tests {
         let program = "ab".repeat(32);
         let start = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -802,6 +824,7 @@ mod tests {
         let saved = Script::parse(&format!("start boot save {state}\n0 0x0 0 0\n")).unwrap();
         let save = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: Some(state.clone()),
             clock: None,
@@ -810,6 +833,7 @@ mod tests {
         };
         let blank = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -823,6 +847,7 @@ mod tests {
             blank.clone(),
             Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: Some("00".repeat(32)),
                 clock: None,
@@ -831,6 +856,7 @@ mod tests {
             },
             Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: Some(state.clone()),
                 clock: None,
@@ -839,6 +865,7 @@ mod tests {
             },
             Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: Some(state.clone()),
                 clock: None,
@@ -874,6 +901,7 @@ mod tests {
         ] {
             let start = Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: save.cloned(),
                 clock: None,
@@ -886,6 +914,7 @@ mod tests {
         assert_eq!(
             Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: Some(state.clone()),
                 clock: None,
@@ -900,6 +929,7 @@ mod tests {
         assert!(rumble.check(&program, &blank).is_err());
         let with_pak = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -958,6 +988,7 @@ mod tests {
         let part = concat!("0300010203040506", "a0b1c2d3e4f50617", "0504951300122601");
         let start = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: Some("ab".repeat(32)),
             clock: Some(Box::new(clock)),
@@ -977,6 +1008,7 @@ mod tests {
         // its start, which then fails the check.
         let with_clock = |clock| Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: Some("ab".repeat(32)),
             clock,
@@ -1031,6 +1063,7 @@ mod tests {
         );
         let boot = |expansion_pak| Start::Boot {
             expansion_pak,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: Some(save.clone()),
             clock: None,
@@ -1069,6 +1102,7 @@ mod tests {
             Script::parse("start boot expansion-pak").unwrap().start(),
             Some(&Start::Boot {
                 expansion_pak: true,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: None,
                 clock: None,
@@ -1079,12 +1113,37 @@ mod tests {
     }
 
     #[test]
+    fn script_binds_both_console_choices_and_preserves_old_boot_lines() {
+        let text = "start boot expansion-pak console eeprom16k mpal rumble";
+        let script = Script::parse(text).unwrap();
+        let boot = script.start().unwrap();
+        assert_eq!(boot.to_string(), text);
+        for other in [
+            "start boot expansion-pak rumble",
+            "start boot expansion-pak console eeprom16k pal rumble",
+            "start boot expansion-pak console eeprom4k mpal rumble",
+        ] {
+            let different = Script::parse(other).unwrap();
+            assert!(different.check(&"00".repeat(32), boot).is_err());
+        }
+        for invalid in [
+            "start boot console unknown pal",
+            "start boot console auto",
+            "start boot console auto xyz",
+            "start boot console sram pal console sram ntsc",
+        ] {
+            assert!(Script::parse(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn a_buffered_recording_requires_the_same_eeprom_mode_and_seed() {
         let program = "a3".repeat(32);
         let seed = "41".repeat(32);
         let start = |eeprom_mode| Start::Boot {
             expansion_pak: true,
             eeprom_mode,
+            console: Default::default(),
             save: Some(seed.clone()),
             clock: None,
             pak: None,
@@ -1155,6 +1214,7 @@ mod tests {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -1197,6 +1257,7 @@ mod tests {
             };
             let other = Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save,
                 clock: None,
@@ -1223,6 +1284,7 @@ mod tests {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: None,
             clock: None,
@@ -1243,6 +1305,7 @@ mod tests {
         ] {
             let other = Start::Boot {
                 expansion_pak: false,
+                console: Default::default(),
                 eeprom_mode: EepromMode::Timed,
                 save: None,
                 clock: None,
@@ -1254,6 +1317,7 @@ mod tests {
         // Controller 1's part is optional before the ports.
         let only = Start::Boot {
             expansion_pak: false,
+            console: Default::default(),
             eeprom_mode: EepromMode::Timed,
             save: Some(b.clone()),
             clock: None,

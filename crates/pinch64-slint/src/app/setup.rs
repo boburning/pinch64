@@ -7,8 +7,8 @@ pub(super) mod folder;
 mod paks;
 
 use pinch64_player::{
-    EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending, Phase, Presence,
-    Problem, SaveDevice, SaveSource, Unusable,
+    ConsoleChoices, EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending,
+    Phase, Presence, Problem, SaveChip, SaveDevice, SaveSource, TvChoice, Unusable,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -103,6 +103,51 @@ fn row(view: &Observation, port: usize) -> SetupPort {
                 })
         },
     }
+}
+
+fn chip(value: SaveChip) -> Choice {
+    match value {
+        SaveChip::Auto => Choice::Auto,
+        SaveChip::Eeprom4k => Choice::Eeprom4k,
+        SaveChip::Eeprom16k => Choice::Eeprom16k,
+        SaveChip::Sram => Choice::Sram,
+        SaveChip::BankedSram => Choice::BankedSram,
+        SaveChip::LinearSram => Choice::LinearSram,
+        SaveChip::FlashRam => Choice::FlashRam,
+        SaveChip::FlashMx => Choice::FlashMx,
+    }
+}
+
+fn region(value: TvChoice) -> Choice {
+    match value {
+        TvChoice::Auto => Choice::Auto,
+        TvChoice::Ntsc => Choice::Ntsc,
+        TvChoice::Pal => Choice::Pal,
+        TvChoice::Mpal => Choice::Mpal,
+    }
+}
+
+fn console_choice(
+    mut console: ConsoleChoices,
+    page: Page,
+    value: Choice,
+) -> Option<ConsoleChoices> {
+    match page {
+        Page::SaveChip => {
+            console.save = SaveChip::ALL
+                .iter()
+                .copied()
+                .find(|&item| chip(item) == value)?
+        }
+        Page::Region => {
+            console.tv = TvChoice::ALL
+                .iter()
+                .copied()
+                .find(|&item| region(item) == value)?
+        }
+        _ => return None,
+    }
+    Some(console)
 }
 
 fn choice(page: Page, value: Choice) -> Option<GameChoice> {
@@ -395,6 +440,10 @@ impl Editor {
                 Some(false) => Choice::Standard,
                 Some(true) => Choice::Expansion,
             };
+            panel.save_chip = chip(next.console.save);
+            panel.region = region(next.console.tv);
+            panel.active_chip = chip(next.active_console.save);
+            panel.manual_region = next.active_console.tv != TvChoice::Auto;
             panel.expanded = next.expansion_active;
             panel.television = next.television.map_or("", |tv| tv.label()).into();
             panel.memory_conflict = next.expansion_conflict;
@@ -410,6 +459,9 @@ impl Editor {
                     SaveDevice::FlashRam(_) => Storage::Flash,
                 });
             panel.bytes = next.save_board.map_or(0, |board| board.bytes as i32);
+            panel.manual = next
+                .save_board
+                .is_some_and(|board| board.source == SaveSource::Manual);
             panel.hint = next
                 .save_board
                 .is_some_and(|board| board.source == SaveSource::HeaderHint);
@@ -623,6 +675,19 @@ impl super::Desktop {
                 panel.status = Status::Ready;
                 panel.receipt = Default::default();
             }
+            // Console settings have their own file, independent of port repairs.
+            Action::Choose
+                if panel.game
+                    && port == 0
+                    && matches!(panel.page, Page::SaveChip | Page::Region) =>
+            {
+                let Some(console) = console_choice(self.view.console, panel.page, value) else {
+                    return;
+                };
+                let accepted = self.player.set_console(console);
+                panel.page = Page::Overview;
+                self.setup.view.status = self.setup.submitted(accepted, Status::SavedGame);
+            }
             Action::Choose if !overview && panel.available && panel.port == port => {
                 if panel.focus == Action::GameBoy {
                     panel.focus = Action::Accessory;
@@ -640,6 +705,15 @@ impl super::Desktop {
             _ if !overview => return,
             Action::AskRepair if panel.fault != SetupFault::None => {
                 panel.page = Page::Repair;
+                panel.status = Status::Ready;
+            }
+            Action::SaveChip | Action::Region if !home => {
+                panel.page = if action == Action::SaveChip {
+                    Page::SaveChip
+                } else {
+                    Page::Region
+                };
+                panel.port = 0;
                 panel.status = Status::Ready;
             }
             Action::Memory if home => {
@@ -692,6 +766,43 @@ impl super::Desktop {
         self.setup.dirty = true;
         self.observe(ui, false);
     }
+}
+
+#[test]
+fn console_choices_change_only_the_selected_setting() {
+    let old = ConsoleChoices {
+        save: SaveChip::BankedSram,
+        tv: TvChoice::Pal,
+    };
+    for (value, save) in [
+        (Choice::Auto, SaveChip::Auto),
+        (Choice::Eeprom4k, SaveChip::Eeprom4k),
+        (Choice::Eeprom16k, SaveChip::Eeprom16k),
+        (Choice::Sram, SaveChip::Sram),
+        (Choice::BankedSram, SaveChip::BankedSram),
+        (Choice::LinearSram, SaveChip::LinearSram),
+        (Choice::FlashRam, SaveChip::FlashRam),
+        (Choice::FlashMx, SaveChip::FlashMx),
+    ] {
+        assert_eq!(
+            console_choice(old, Page::SaveChip, value),
+            Some(ConsoleChoices { save, ..old })
+        );
+    }
+    for (value, tv) in [
+        (Choice::Auto, TvChoice::Auto),
+        (Choice::Ntsc, TvChoice::Ntsc),
+        (Choice::Pal, TvChoice::Pal),
+        (Choice::Mpal, TvChoice::Mpal),
+    ] {
+        assert_eq!(
+            console_choice(old, Page::Region, value),
+            Some(ConsoleChoices { tv, ..old })
+        );
+    }
+    assert_eq!(console_choice(old, Page::Region, Choice::Sram), None);
+    assert_eq!(console_choice(old, Page::SaveChip, Choice::Pal), None);
+    assert_eq!(console_choice(old, Page::Connection, Choice::Auto), None);
 }
 
 #[test]
@@ -785,7 +896,7 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
         // Without this choice the launch could mount the wrong card.
         let player = &mut app.borrow_mut().player;
         player.set_pak(0, PakPreference::Manual(PakChoice::NoPak));
-        assert!(player.open(game, profile.clone(), true, false));
+        assert!(player.open(game.clone(), profile.clone(), true, false));
     }
     until(&|| {
         let view = &app.borrow().view;
@@ -802,6 +913,30 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
     let page = || (ui.get_setup().page, ui.get_setup().focus);
     press(&ui, "Game setup…");
     assert_eq!(ui.get_setup().television.as_str(), "PAL-M");
+
+    // Even damaged port settings leave the independent console file editable.
+    // These choices must also survive the port repair below.
+    press(&ui, "Save chip · Auto");
+    let stale = ui.get_setup().key;
+    press(&ui, "EEPROM (4 Kbit)");
+    until(&|| ui.get_setup().status != Status::Saving);
+    assert_eq!(ui.get_setup().status, Status::SavedGame);
+    press(&ui, "Console region · Auto");
+    ui.invoke_setup_action(Action::Choose, 0, Choice::Auto, stale);
+    assert_eq!(ui.get_setup().page, Page::Region);
+    press(&ui, "NTSC");
+    until(&|| ui.get_setup().status != Status::Saving);
+    assert_eq!(ui.get_setup().status, Status::SavedGame);
+    let choices = ConsoleChoices {
+        save: SaveChip::Eeprom4k,
+        tv: TvChoice::Ntsc,
+    };
+    assert_eq!(app.borrow().view.console, choices);
+    assert_eq!(app.borrow().view.active_console, ConsoleChoices::default());
+    assert_eq!(ui.get_setup().television.as_str(), "PAL-M");
+    assert_eq!(ui.get_setup().storage, Storage::Sram);
+    assert!(!ui.get_setup().manual);
+
     press(&ui, "Repair this game’s setup…");
     assert_eq!(page(), (Page::Repair, Action::AskRepair));
     press(&ui, "Cancel");
@@ -821,6 +956,24 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
     press(&ui, "Controller Pak (Card 1)");
     until(&|| ui.get_setup().status != Status::Saving);
     assert!(path.is_file());
+    press(&ui, "Done");
+    press(&ui, "End game");
+    until(&|| app.borrow().view.phase == Phase::Home);
+
+    assert!(app.borrow_mut().player.open(game, profile, true, false));
+    until(&|| {
+        app.borrow().view.phase == Phase::Paused || app.borrow().view.problem != Problem::None
+    });
+    assert_eq!(app.borrow().view.problem, Problem::None);
+    assert_eq!(app.borrow().view.active_console, choices);
+    press(&ui, "Game setup…");
+    let active = ui.get_setup();
+    assert_eq!(active.television.as_str(), "NTSC");
+    assert!(active.manual_region && active.manual);
+    assert_eq!(active.storage, Storage::Eeprom);
+    assert_eq!(active.bytes, 512);
+    press(&ui, "Save chip · EEPROM (4 Kbit)");
+    press(&ui, "Back");
     press(&ui, "Done");
     press(&ui, "End game");
     until(&|| app.borrow().view.phase == Phase::Home);

@@ -1063,6 +1063,39 @@ text unless you supply [the recording's timing](#routes) separately with
 `--input-timing FILE`. The script bytes and `input.script_sha256` stay the
 same across engines.
 
+### Cartridge save chip and television
+
+For an authored image with no game ID, try the board its code expects.
+For a build targeting a different console from its header, select that
+console before boot. For example,
+
+```sh
+pinch64 cartridge inspect --save-chip eeprom4k --tv pal --format json IMAGE.z64
+pinch64 cartridge run --save-chip eeprom4k --tv pal --fields 3 IMAGE.z64
+```
+
+Both flags default to `auto`. The choices apply to this invocation of
+`inspect`, `boot`, `run`, `gdb`, `rollback` or `room`. They require a
+cartridge and conflict with a standalone `--disk-drive` boot.
+
+- `--save-chip` accepts `auto`, `eeprom4k`, `eeprom16k`, `sram`, `banked-sram`,
+  `linear-sram`, `flashram` and `flash-mx`. A supplied `--save` must fit the
+  selected board. Without one the board starts blank. Auto retains the raw
+  save format. A manual chip writes a new file with a chip tag and accepts
+  only files written for that same chip, even across television changes.
+  Reported save digests cover the committed board bytes without the tag.
+- `--tv` accepts `auto`, `ntsc`, `pal` and `mpal`. The choice sets the console
+  seen by IPL3, including the value it can publish as `osTvType`.
+  The image bytes, header checksum and cartridge SHA-256 stay unchanged.
+
+With either override, JSON reports include `console.save_chip` and
+`console.tv`. Inspect also reports the resolved hardware and marks each
+overridden source `manual`. A recorded `start boot` includes
+`console CHIP TV` after any `buffered-eeprom` and before any save identity.
+Omitting this pair means both choices are Auto. Repeat the exact choices
+for a declared script start, movie, state or room, even when Auto would
+select the same hardware. A mismatch stops startup before the first request.
+
 ### Controller Pak and Game Boy files
 
 For a recording with controller accessories, supply the same starting media.
@@ -1781,7 +1814,8 @@ pinch64 cartridge run --movie run.movie --save start.sav --render \
 `--movie MOVIE` replaces `--input`, `--verify-trace` and `--fields` (a
 matching `--fields` is accepted). Supply the same image, starting save and
 Paks (the movie supplies its mouse and Bio Sensors, so no option may put a
-Pak in their ports), memory choices (`--expansion-pak`, `--buffered-eeprom`), rendering
+Pak in their ports), console choices (`--save-chip`, `--tv`, `--expansion-pak`,
+`--buffered-eeprom`), rendering
 and `--fast` if the movie was recorded with it,
 and one `--pak-change REQUEST:PORT=…` per `pak` line at the request it names,
 with a card file of the named SHA-256 for `controller`. Other Pak changes are
@@ -1943,7 +1977,7 @@ write them again after a rebuild.
 A state is refused unless the second run has:
 
 - the same cartridge image, PIF ROM and build of the core sources;
-- the same `--expansion-pak`, `--is-viewer` and `--buffered-eeprom`
+- the same `--save-chip`, `--tv`, `--expansion-pak`, `--is-viewer` and `--buffered-eeprom`
   choices, SC64 board, `--sd-card` image and 64DD drive, IPL and disk;
 - the same accessory in each controller port: Pak type, Game Boy ROM,
   mouse or other device;

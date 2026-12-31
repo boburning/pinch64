@@ -214,7 +214,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.different-paks ? @tr("Use the same voice unit, mouse, cards, Paks and Game Boy cartridges on the same ports as at the point you’re going back to.")
         : progress.status == PointStatus.take-pak-out ? @tr("Controller 1 had no Pak at that point. In Paks, remove its Pak. Then try again.")
         : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
-        : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
+        : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory, save chip, region and EEPROM timing it was saved with. End the game and check Game setup.")
         : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")
         : progress.status == PointStatus.went-wrong ? @tr("The game stopped soon after it last continued where you left off. Resume to play from your save, or choose Continue where you left off to try again.")
         : progress.status == PointStatus.unnoted ? @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.")

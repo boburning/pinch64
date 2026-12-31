@@ -5,15 +5,16 @@ import { SearchField } from "search-field.slint";
 import { PanelSurface, Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
-export enum SetupPage { closed, overview, memory, connection, accessory, cards, cheats, paks, slot, repair }
+export enum SetupPage { closed, overview, memory, save-chip, region, connection, accessory, cards, cheats, paks, slot, repair }
 export enum SetupAction {
-    back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
+    back, memory, save-chip, region, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
     import-save, restore-card, open-patched, open-cheats, open-paused, open-buffered, game-boy, cheat, cheat-game, cheat-list,
     inspect, next-note, change-pak, remember, wait-idle, open-profile,
     ask-repair, confirm-repair,
 }
 export enum SetupChoice {
-    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, mouse, voice, numbered
+    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, mouse, voice, numbered,
+    eeprom4k, eeprom16k, sram, banked-sram, linear-sram, flash-ram, flash-mx, ntsc, pal, mpal,
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
@@ -82,6 +83,11 @@ export struct SetupView {
     storage: Storage,
     bytes: int,
     hint: bool,
+    manual: bool,
+    active-chip: SetupChoice,
+    manual-region: bool,
+    save-chip: SetupChoice,
+    region: SetupChoice,
     missing: int,
     page: SetupPage,
     game: bool,
@@ -232,6 +238,8 @@ export component SetupPanel inherits FocusScope {
     private property <bool> overview: setup.page == SetupPage.overview;
     private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
     private property <bool> memory: setup.page == SetupPage.memory;
+    private property <bool> save-chip: setup.page == SetupPage.save-chip;
+    private property <bool> region: setup.page == SetupPage.region;
     private property <bool> repair: setup.page == SetupPage.repair;
     private property <bool> connection: setup.page == SetupPage.connection;
     // Only the Game Boy chooser started on this page reports here.
@@ -243,6 +251,16 @@ export component SetupPanel inherits FocusScope {
     pure function label(value: SetupChoice, card: int) -> string {
         return value == SetupChoice.inherit ? @tr("Use profile")
             : value == SetupChoice.auto ? @tr("Auto")
+            : value == SetupChoice.eeprom4k ? @tr("EEPROM (4 Kbit)")
+            : value == SetupChoice.eeprom16k ? @tr("EEPROM (16 Kbit)")
+            : value == SetupChoice.sram ? @tr("SRAM (32 KiB)")
+            : value == SetupChoice.banked-sram ? @tr("Banked SRAM (96 KiB)")
+            : value == SetupChoice.linear-sram ? @tr("Linear SRAM (128 KiB)")
+            : value == SetupChoice.flash-ram ? @tr("FlashRAM (Matsushita)")
+            : value == SetupChoice.flash-mx ? @tr("FlashRAM (MX29L1100)")
+            : value == SetupChoice.ntsc ? @tr("NTSC")
+            : value == SetupChoice.pal ? @tr("PAL")
+            : value == SetupChoice.mpal ? @tr("PAL-M")
             : value == SetupChoice.standard ? @tr("Standard (4 MB)")
             : value == SetupChoice.expansion ? @tr("Expansion Pak (8 MB)")
             : value == SetupChoice.connected ? @tr("Connected")
@@ -298,10 +316,14 @@ export component SetupPanel inherits FocusScope {
             : status == SetupStatus.saved-defaults ? @tr("Defaults saved. Window overrides still take priority.")
             : (status == SetupStatus.saved-game || status == SetupStatus.overridden) && root.setup.conflict > 0
                 ? @tr("Saved. Card {} is assigned twice. Change a Pak before reopening.", root.setup.conflict)
+            : status == SetupStatus.saved-game && (root.setup.focus == SetupAction.save-chip || root.setup.focus == SetupAction.region)
+                ? @tr("Saved. End the game and reopen it to use these choices. Restart keeps the current hardware.")
             : status == SetupStatus.saved-game ? @tr("Saved for the next launch of this game.")
             : status == SetupStatus.overridden && root.setup.focus == SetupAction.accessory && root.setup.ports[root.seat].remembered-transfer
                 ? @tr("Saved. The remembered Transfer Pak still takes priority. Choose another Pak on Home to replace it.")
             : status == SetupStatus.overridden ? @tr("Saved. To use this choice, clear port overrides in Game setup on Home.")
+            : status == SetupStatus.failed && (root.setup.focus == SetupAction.save-chip || root.setup.focus == SetupAction.region)
+                ? @tr("Couldn’t save the console settings. Check the profile folder, then end the game and open it again.")
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
             : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
@@ -314,7 +336,7 @@ export component SetupPanel inherits FocusScope {
             : status == SetupStatus.cleared ? @tr("Port overrides cleared. The game’s choices now take priority over the profile.")
             : status == SetupStatus.reset ? @tr("Using the built-in setup for this window.")
             : root.defaults-unreadable ? @tr("Check the profile folder. Changes apply only to this window.")
-            : root.setup.game ? @tr("Change connections and Paks for this game’s next launch. The current game stays as it is.")
+            : root.setup.game ? @tr("Choose the console, connections and Paks for this game’s next launch. The current game stays as it is.")
             : @tr("Home choices take priority in this window. Clear port overrides to use saved game and profile choices.");
     }
 
@@ -353,10 +375,15 @@ export component SetupPanel inherits FocusScope {
 
     private property <string> pak-hint: @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Empty ports use no Pak.");
 
+    private property <string> chip-help: @tr("Auto checks the cartridge header. Choose a chip if Auto misses it. Each choice has its own cartridge save and can change which Pak Auto connects.");
+    private property <string> region-help: @tr("Auto uses the cartridge header. If a game needs a different TV standard to start, choose it here. The game file stays unchanged.");
+
     pure function hint() -> string {
         return root.repair ? (root.setup.fault == SetupFault.newer
                 ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. To keep using them, cancel and update Pinch64. Otherwise the game will follow the profile here and in the newer version. {}", root.repair-effect)
                 : @tr("This game’s saved connections and Paks are damaged. The game will follow the profile, and you can choose its own again. {}", root.repair-effect))
+            : root.save-chip ? root.chip-help
+            : root.region ? root.region-help
             : root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
             : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.voice
@@ -378,10 +405,12 @@ export component SetupPanel inherits FocusScope {
     }
 
     private property <bool> accessory: setup.page == SetupPage.accessory;
-    private property <bool> choice-page: root.memory || root.connection || root.accessory;
+    private property <bool> choice-page: root.memory || root.save-chip || root.region || root.connection || root.accessory;
 
     // The configured value can differ from the hardware now and at next launch.
     private property <SetupChoice> configured: root.memory ? root.setup.memory
+        : root.save-chip ? root.setup.save-chip
+        : root.region ? root.setup.region
         : root.connection ? root.setup.ports[root.seat].mode
         : root.accessory ? root.setup.ports[root.seat].pak : SetupChoice.inherit;
     private property <bool> inserted: root.accessory && root.configured == SetupChoice.transfer
@@ -416,7 +445,7 @@ export component SetupPanel inherits FocusScope {
             : @tr("{}\n{}\n{} To use the game’s choices, clear port overrides in Game setup on Home.", root.current(port), next, note);
     }
 
-    private property <string> context: root.choice-page && root.setup.game
+    private property <string> context: (root.connection || root.accessory) && root.setup.game
         ? root.game-context(root.setup.ports[root.seat]) : "";
     private property <string> choice-help: root.game-boy-pick ? root.selection : root.hint();
 
@@ -427,6 +456,9 @@ export component SetupPanel inherits FocusScope {
 
     private property <[SetupChoice]> options: root.memory
         ? [SetupChoice.auto, SetupChoice.standard, SetupChoice.expansion]
+        : root.save-chip ? [SetupChoice.auto, SetupChoice.eeprom4k, SetupChoice.eeprom16k, SetupChoice.sram,
+            SetupChoice.banked-sram, SetupChoice.linear-sram, SetupChoice.flash-ram, SetupChoice.flash-mx]
+        : root.region ? [SetupChoice.auto, SetupChoice.ntsc, SetupChoice.pal, SetupChoice.mpal]
         : root.connection && root.setup.game
         ? [SetupChoice.inherit, SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
         : root.connection ? [SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
@@ -477,6 +509,8 @@ export component SetupPanel inherits FocusScope {
                 : root.cheats ? (root.setup.live ? @tr("Cheats") : @tr("Choose cheats"))
                 : root.repair ? @tr("Repair this game’s setup?")
                 : root.memory ? @tr("Console memory")
+                : root.save-chip ? @tr("Save chip")
+                : root.region ? @tr("Console region")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
         }
@@ -530,6 +564,9 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
                 }
+                if root.save-chip || root.region : Detail {
+                    text: root.choice-help;
+                }
                 // Slint 1.19 can reuse a removed component's accessibility ID.
                 // Keep the choices at a different item index from the overview
                 // rows so the reader doesn't announce one in place of the other.
@@ -538,7 +575,8 @@ export component SetupPanel inherits FocusScope {
                         enabled: !root.busy;
                         text: root.option(value);
                         note: value == SetupChoice.voice ? @tr("One per window") : value == SetupChoice.mouse ? @tr("No controller or Pak") : "";
-                        accessible-description: value == SetupChoice.voice ? @tr("Replaces the controller and Pak. Pick with [ or Back + Down. Say with ] or Back + Right.") : value == SetupChoice.mouse
+                        accessible-description: root.save-chip || root.region ? @tr("Applies the next time you open this game.")
+                            : value == SetupChoice.voice ? @tr("Replaces the controller and Pak. Pick with [ or Back + Down. Say with ] or Back + Right.") : value == SetupChoice.mouse
                             ? @tr("Replaces the controller and Pak. One port per window. Esc releases the pointer.") : "";
                         chosen: root.configured == value && !root.inserted;
                         viewport: root.viewport;
@@ -629,21 +667,45 @@ export component SetupPanel inherits FocusScope {
                     text: root.context;
                     color: root.setup.uncertain || root.setup.conflict > 0 ? Theme.error : Theme.text;
                 }
-                if root.choice-page : Detail {
+                if root.choice-page && !root.save-chip && !root.region : Detail {
                     text: root.choice-help;
                 }
 
                 if root.overview && root.setup.game : Detail {
                     text: @tr("Active memory · {}", root.label(root.setup.expanded ? SetupChoice.expansion : SetupChoice.standard, 0))
-                        + (root.setup.television == "" ? "" : " · " + root.setup.television);
+                        + (root.setup.television == "" ? "" : root.setup.manual-region
+                            ? @tr(" · {} (Manual)", root.setup.television) : " · " + root.setup.television);
                     color: Theme.text;
                 }
                 if root.overview && root.setup.game : Detail {
                     private property <string> kind: root.setup.storage == Storage.eeprom ? @tr("EEPROM")
                         : root.setup.storage == Storage.sram ? @tr("SRAM") : @tr("FlashRAM");
                     text: root.setup.storage == Storage.unknown ? @tr("No cartridge save identified.")
+                        : root.setup.manual ? @tr("Cartridge save · {} · {} bytes · Manual", root.label(root.setup.active-chip, 0), root.setup.bytes)
                         : root.setup.hint ? @tr("Cartridge save · {} · {} bytes · Header hint", self.kind, root.setup.bytes)
                         : @tr("Cartridge save · {} · {} bytes · Homebrew", self.kind, root.setup.bytes);
+                }
+                if root.overview && root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Save chip");
+                    value: root.label(root.setup.save-chip, 0);
+                    preferred: root.focus-target == SetupAction.save-chip;
+                    viewport: root.viewport;
+                    accessible-description: root.chip-help;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.save-chip, 0, SetupChoice.auto, token); }
+                }
+                if root.overview && root.setup.game : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Console region");
+                    value: root.label(root.setup.region, 0);
+                    preferred: root.focus-target == SetupAction.region;
+                    viewport: root.viewport;
+                    accessible-description: root.region-help;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.region, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && root.setup.missing > 0 : Detail {
                     text: @tr("Saving needs a usable Controller Pak on controller {}. Check the connection and card before playing.", root.setup.missing);

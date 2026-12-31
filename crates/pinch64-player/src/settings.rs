@@ -47,6 +47,11 @@ pub struct SettingsWrite {
 }
 
 pub(crate) enum Change {
+    Console {
+        old: crate::ConsoleChoices,
+        next: crate::ConsoleChoices,
+        digest: [u8; 32],
+    },
     Defaults {
         old: Setup,
         next: Setup,
@@ -169,6 +174,9 @@ impl SettingsWrite {
 
     pub(crate) fn save(self) -> (EditResult, Change) {
         let result = match &self.change {
+            Change::Console { old, next, digest } => {
+                crate::progress::console::save(&self.profile, *digest, *old, *next)
+            }
             Change::Defaults { old, next } => next.save(&self.profile, old),
             Change::Game {
                 old,

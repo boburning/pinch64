@@ -344,7 +344,7 @@ impl Resume {
                         ": the state was written with --render, so add it"
                     }
                     RestoreError::OtherHardware => {
-                        ": use the --expansion-pak, --buffered-eeprom, --is-viewer, --sd-card and 64DD choices it was written with"
+                        ": use the --expansion-pak, --buffered-eeprom, --save-chip, --tv, --is-viewer, --sd-card and 64DD choices it was written with"
                     }
                     RestoreError::OtherAccessories => {
                         ": that includes a mouse and any other accessory in a controller port"

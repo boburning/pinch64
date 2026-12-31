@@ -55,7 +55,8 @@ mod wider_view;
 pub use boot::{CartridgeCic, DiskDriveCic, Ipl3BootError};
 pub use cartridge::{
     BootTelevision, CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader,
-    CartridgeImage, CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource, Television,
+    CartridgeImage, CartridgeImageError, ConsoleChoices, EepromMode, SaveBoard, SaveChip,
+    SaveDevice, SaveSource, Television, TvChoice,
 };
 pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]

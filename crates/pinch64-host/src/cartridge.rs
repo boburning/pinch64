@@ -18,10 +18,10 @@ use crate::cheats::Cheats;
 
 use pinch64_core::{
     AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
-    CartridgeImageError, ControllerState, DiskDriveIpl, DiskImage, EepromMode, ExceptionRegisters,
-    ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError,
-    IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource,
-    Sc64AttachError, SdCardImage, Snapshot, SnapshotBuild, SnapshotError,
+    CartridgeImageError, ConsoleChoices, ControllerState, DiskDriveIpl, DiskImage, EepromMode,
+    ExceptionRegisters, ExecutionExit, ExpansionPakError, FlashModel, GameBoyCartridge,
+    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, SaveBoard, SaveChip, SaveDevice,
+    SaveSource, Sc64AttachError, SdCardImage, Snapshot, SnapshotBuild, SnapshotError, TvChoice,
 };
 
 /// The memory of one Controller Pak.
@@ -111,6 +111,7 @@ impl std::fmt::Display for CartridgeLoadError {
 /// A reset keeps the same choices.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LaunchHardware {
+    pub console: ConsoleChoices,
     /// Four 2 MiB RDRAM devices (8 MiB) instead of two.
     pub expansion_pak: bool,
     /// An IS-Viewer 64 development board whose text the host drains.
@@ -130,6 +131,7 @@ impl LaunchHardware {
     ) -> LaunchPlan {
         let usage = ExpansionPakUse::for_image(image);
         let hardware = Self {
+            console: image.console(),
             expansion_pak: usage.resolve(expansion_pak),
             eeprom_mode: if buffer_homebrew_eeprom && image.supports_buffered_eeprom() {
                 EepromMode::Buffered
@@ -184,6 +186,7 @@ impl LaunchPlan {
 
     pub fn television_description(self) -> &'static str {
         match self.television {
+            BootTelevision::Manual(tv) => tv.label(),
             BootTelevision::MpalDestination => "PAL-M (header destination)",
             BootTelevision::PalDestination => "PAL (header destination)",
             BootTelevision::NtscRegionFree => "NTSC (region-free ED declaration)",
@@ -196,6 +199,7 @@ impl LaunchPlan {
             return "unresolved".to_owned();
         };
         let source = match board.source {
+            SaveSource::Manual => "manual selection",
             SaveSource::Homebrew => "homebrew declaration",
             SaveSource::HeaderHint => "header hint",
         };
@@ -313,12 +317,19 @@ pub struct AutoPakGame {
 
 impl From<&CartridgeImage> for AutoPakGame {
     fn from(image: &CartridgeImage) -> Self {
+        Self::for_chip(image, image.console().save)
+    }
+}
+
+impl AutoPakGame {
+    /// Include the save chip planned for the next launch in Pak previews.
+    pub fn for_chip(image: &CartridgeImage, chip: SaveChip) -> Self {
         let header = image.header();
         let region = header.game_code[3];
         let id = image.board_id();
         Self {
             sha256: image.sha256(),
-            has_save: image.save_capacity().is_some() && !PROGRESS_ON_PAK.contains(&id),
+            has_save: image.save_board_for(chip).is_some() && !PROGRESS_ON_PAK.contains(&id),
             uses_rumble: crate::rumble_games::uses_rumble(id, region, header.version),
         }
     }
@@ -646,7 +657,7 @@ struct SnapshotHeader {
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
-/// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM), a renderer byte (0 none, 1 three
+/// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM, bits 3–5 save chip, bits 6–7 TV), a renderer byte (0 none, 1 three
 /// little-endian continuation words follow), a cheats byte (bit 0: the
 /// SHA-256 of the active cheats follows; bit 1: this boot's codes have
 /// started, so boot-time codes were due), the length of the core's
@@ -670,7 +681,11 @@ fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
 
 impl SnapshotHeader {
     fn hardware(byte: u8) -> Option<LaunchHardware> {
-        (byte <= 0b111).then_some(LaunchHardware {
+        Some(LaunchHardware {
+            console: ConsoleChoices {
+                save: *SaveChip::ALL.get(usize::from((byte >> 3) & 7))?,
+                tv: *TvChoice::ALL.get(usize::from(byte >> 6))?,
+            },
             expansion_pak: byte & 1 != 0,
             is_viewer: byte & 2 != 0,
             eeprom_mode: if byte & 4 != 0 {
@@ -686,7 +701,9 @@ impl SnapshotHeader {
         bytes.push(
             u8::from(self.hardware.expansion_pak)
                 | u8::from(self.hardware.is_viewer) << 1
-                | u8::from(self.hardware.eeprom_mode == EepromMode::Buffered) << 2,
+                | u8::from(self.hardware.eeprom_mode == EepromMode::Buffered) << 2
+                | (self.hardware.console.save as u8) << 3
+                | (self.hardware.console.tv as u8) << 6,
         );
         #[cfg(feature = "rdp")]
         let renderer = self.renderer.map(Continuation::to_words);
@@ -1201,11 +1218,12 @@ impl CartridgeSession {
     /// Boot an already normalized image, for callers that resolve progress by
     /// canonical image identity before starting the session.
     pub fn boot_image(
-        cartridge: CartridgeImage,
+        mut cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
+        cartridge.set_console(hardware.console);
         let machine = Self::start(
             BootMedia::Cartridge(Arc::new(cartridge), None),
             save,
@@ -1220,11 +1238,12 @@ impl CartridgeSession {
     /// whose boot code was changed. See
     /// [`Machine::start_shared_cartridge_with_any_ipl3`].
     pub fn boot_image_to_play(
-        cartridge: CartridgeImage,
+        mut cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
+        cartridge.set_console(hardware.console);
         let machine = Self::start(
             BootMedia::Cartridge(Arc::new(cartridge), None),
             save,
@@ -1275,13 +1294,14 @@ impl CartridgeSession {
     /// drive. The IPL is not authenticated, since nothing boots it. Resets
     /// keep the drive, its disk and what the guest wrote to it.
     pub fn boot_image_with_disk_drive(
-        cartridge: CartridgeImage,
+        mut cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
         ipl: DiskDriveIpl,
         disk: Option<DiskImage>,
     ) -> Result<Self, CartridgeLoadError> {
+        cartridge.set_console(hardware.console);
         let machine = Self::start(
             BootMedia::Cartridge(Arc::new(cartridge), Some(DriveMedia { ipl, disk })),
             save,

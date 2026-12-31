@@ -5303,6 +5303,104 @@ fn only_a_point_that_was_tried_can_go_wrong() {
 }
 
 #[test]
+fn console_edits_apply_only_on_reopen_and_keep_the_mounted_save_path() {
+    let scratch = Scratch::new("console-edit");
+    let profile = &scratch.0;
+    let mut bytes = guest::rom(vec![0x1000_ffff, 0]);
+    bytes[0x3b..0x40].fill(0);
+    let mut image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+    let digest = image.sha256();
+    assert_eq!(image.save_board(), None);
+    let choices = ConsoleChoices {
+        save: crate::SaveChip::Eeprom4k,
+        tv: crate::TvChoice::Pal,
+    };
+    let home = profile.clone();
+    let rom = bytes.clone();
+    let mut player = Player::spawn(move |exchange, requests| {
+        let active = boot(&home, "prototype.z64", rom);
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap();
+    assert!(!player.set_console(choices));
+    {
+        let mut output = player.exchange.observation();
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        output.console_profile = Some(profile.clone());
+        output.auto_pak_game = AutoPakGame::from(&image);
+    }
+    assert_eq!(player.observe(false).auto_paks[0], PakChoice::GameCard);
+    assert!(player.set_console(choices));
+    assert!(!player.set_console(Default::default()));
+    let view = wait_for(&mut player, &|v| v.edit_result.is_some());
+    assert_eq!(view.edit_result, Some(EditResult::Saved));
+    assert_eq!(view.console, choices);
+    assert_eq!(view.auto_paks[0], PakChoice::NoPak);
+    assert_eq!(view.active_console, ConsoleChoices::default());
+    let hex = digest.map(|byte| format!("{byte:02x}")).concat();
+    assert_eq!(
+        view.save_path(profile, crate::SaveMedium::Cartridge),
+        profile.join(format!("saves/{hex}.sav"))
+    );
+    player.finish().unwrap();
+
+    console::apply(profile, &mut image).unwrap();
+    let plan = LaunchHardware::for_play(&image, None, false);
+    assert_eq!(plan.hardware.console, choices);
+    assert_eq!(plan.save_board.unwrap().source, crate::SaveSource::Manual);
+    assert_eq!(image.bytes(), bytes);
+    assert_eq!(image.sha256(), digest);
+    assert!(AutoPakGame::from(&image).has_save);
+    let session = CartridgeSession::boot_image_to_play(image, None, plan.hardware, None).unwrap();
+    assert_eq!(session.save().unwrap().len(), 512);
+    assert_eq!(
+        session.machine().television(),
+        pinch64_core::Television::Pal
+    );
+}
+
+#[test]
+fn console_mismatch_withdraws_continue_and_refuses_a_switch() {
+    let scratch = Scratch::new("console-continue");
+    let profile = &scratch.0;
+    let mut active = waiting_game(profile);
+    let digest = active.session.cartridge_sha256();
+    step(&mut active);
+    assert!(active.prepare_return(false));
+    assert!(active.keep_end());
+    drop(active);
+    let game = Played::new(profile.join("wait.z64"), None);
+    let auto = ConsoleChoices::default();
+    assert!(crate::can_go_on(profile, &digest, false));
+    for next in [
+        ConsoleChoices {
+            tv: crate::TvChoice::Pal,
+            ..auto
+        },
+        ConsoleChoices {
+            save: crate::SaveChip::FlashRam,
+            ..auto
+        },
+    ] {
+        console::save(profile, digest, auto, next).unwrap();
+        assert!(!crate::can_go_on(profile, &digest, false));
+        assert_eq!(
+            check_switch(
+                &game,
+                profile,
+                Some(digest),
+                &switch_settings(None),
+                &AtomicBool::new(false)
+            ),
+            Err(SwitchRefusal::LeftOff)
+        );
+        console::save(profile, digest, next, auto).unwrap();
+        assert!(crate::can_go_on(profile, &digest, false));
+    }
+}
+
+#[test]
 fn a_game_starts_where_the_player_chose_for_it() {
     let scratch = Scratch::new("game-start");
     let profile = &scratch.0;
