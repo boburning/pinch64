@@ -364,20 +364,21 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
                     assert_eq!(length, total);
                     assert!(count < request);
                     assert_eq!(player.observe(false).movie_position, held.movie_position);
-                    let end = if expected == MovieStatus::Complete {
-                        total
+                    // The terminal step publishes a result automatically.
+                    // Only poll holds that last until the next command.
+                    let last = if expected == MovieStatus::Complete {
+                        total - 1
                     } else {
                         request
                     };
-                    for step in 1..=end - count {
+                    for step in 1..=last - count {
                         let view = advance(player, u64::from(step));
                         count += 1;
                         assert_eq!(view.movie_position, Some((count, total)));
                         assert_eq!(player.audio_queue().queued_frames, 0);
                     }
-                    if expected != MovieStatus::Complete {
-                        assert!(player.request(Action::Advance));
-                    }
+                    assert_eq!(count, last);
+                    assert!(player.request(Action::Advance));
                 }
                 let result = wait_for(player, &|v| v.movie != MovieStatus::Watching);
                 assert_eq!(result.movie, expected);
