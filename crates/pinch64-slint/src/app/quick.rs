@@ -124,7 +124,11 @@ struct View {
 }
 
 pub(super) fn primary_missing(view: &Observation) -> bool {
-    view.pause_on_disconnect && view.missing_gamepads & 1 != 0
+    view.pause_on_disconnect
+        && !view
+            .installed_paks
+            .contains(&pinch64_player::PakChoice::Mouse)
+        && view.missing_gamepads & 1 != 0
 }
 
 impl From<&Observation> for View {

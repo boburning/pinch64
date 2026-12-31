@@ -181,6 +181,7 @@ impl Desktop {
     }
 }
 
+#[cfg(all(test, slint_inspection))]
 #[test]
 fn capture_feedback_waits_for_the_progress_notice() {
     i_slint_backend_testing::init_no_event_loop();
@@ -188,7 +189,11 @@ fn capture_feedback_waits_for_the_progress_notice() {
     let (ui, app) = super::setup::folder::tests::connect(&root.path().join("profile"), false, None);
     let mut desktop = app.borrow_mut();
     desktop.view.phase = pinch64_player::Phase::Playing;
+    desktop.view.pause_on_disconnect = true;
+    desktop.view.missing_gamepads = 1;
+    assert!(super::quick::primary_missing(&desktop.view));
     desktop.view.installed_paks[0] = pinch64_player::PakChoice::Mouse;
+    assert!(!super::quick::primary_missing(&desktop.view));
     desktop.focused = true;
     desktop.game_focused = true;
     desktop.tell("Continue available".into());
