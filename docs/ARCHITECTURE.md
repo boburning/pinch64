@@ -452,7 +452,7 @@ from a register being reserved or write-only.
 | DPC submission or thaw with unavailable command data, unresolved overlap, unrepresentable service time or intake, TMEM, command and sync queues, or memory effects without a renderer | Documented command fetch, drawing, texture loads and sync interrupts. Missing backing, renderer or scheduling capacity prevents preserving those effects. |
 | [VI](#cartridge-video-interface) 38/3c or unsupported non-word transfers | Unknown unused offsets and lane behavior. |
 | [AI](#cartridge-audio-dma) 18/1c, LEN outside RAM including carry, LEN/DACRATE/BITRATE underclocking a buffer, unsupported phase changes | Documented DMA and serial clocks. Unknown invalid-span samples, unused registers, underclocked output and paused or empty-entry phase. |
-| [PI](#pi-and-cartridge-saves) 3c, writes to 34/38, busy CART_ADDR and length reads or DRAM_ADDR outside ROM upload, refused PIO and DMA | Unknown transient readback and arbitration. [PI DMA](../crates/pinch64-core/src/pi.rs) rejects odd save or outbound lengths, outbound non-save DRAM misalignment to eight bytes, uncovered RAM, rejected page or device spans and unserved directions. Documented DMA does not establish bytes beyond the selected device. |
+| [PI](#pi-and-cartridge-saves) 3c, writes to 34/38, busy CART_ADDR and length reads or DRAM_ADDR outside ROM upload, refused PIO and DMA | Unknown transient readback and arbitration. [PI DMA](../crates/pinch64-core/src/pi.rs) rejects odd save or outbound lengths, outbound non-save DRAM misalignment to eight bytes, RAM outside a linear layout, unselected RAM on an inactive chip bus or at the end of the 24-bit address, rejected page or device spans and unserved directions. Documented DMA does not establish bytes beyond the selected device. |
 | ROM, SRAM, IS-Viewer and disk accesses outside [board-specific operations](#direct-cartridge-execution-test), including DMA contention, viewer DMA and boundary crossings | Unknown board response or bus ownership. Only explicitly decoded empty regions use PI open bus. |
 | [Flash](../crates/pinch64-core/src/flash.rs) outside array, page, ID or status bounds, stores outside page/status and command port, commands outside 3c/4b/78/a5/b4/d2/e1/f0 or refused erase/program | Unknown model-dependent command and busy behavior. See [save protocols](#pi-and-cartridge-saves). |
 | [SummerCart64](../crates/pinch64-core/src/sc64.rs) store across 64 KiB, inaccessible buffer, AUX, rejected command or argument, writable ROM and readback of guest-written SDRAM | Documented writable storage requires retaining and routing board data. Unknown replies outside the [implemented board protocol](#direct-cartridge-execution-test). |
@@ -2224,8 +2224,17 @@ accesses during MI Upper, and cached fills, writebacks and uncached
 accesses during MI Repeat stay uncovered
 and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
-nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
-transfer. Raw chip bytes and RI registers survive
+nonzero reads in some regions is not modeled. The reference requires a selected range for a new AI or SI
+transfer. A new PI transfer may also cover addresses that no chip answers while
+the bus is active: each buffer there discards its write or reads zero, and the
+transfer keeps its length, timing and completion, as in the
+[pinned ares RDRAM](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.hpp).
+Homebrew relies on this when it loads a fixed length past the end of memory.
+No hardware capture covers it. Such a transfer does not set the
+missing-acknowledgement bit; ares sets it unless all its chips are enabled, in
+order and at stable current.
+A span with unanswered bytes that reaches the end of the 24-bit PI_DRAM_ADDR
+stays refused. Raw chip bytes and RI registers survive
 restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
 The cold chip Mode register retains the programmed current bits and
 the automatic selector. The reference uses the inverted six-bit CCI

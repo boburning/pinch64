@@ -223,6 +223,23 @@ impl RdramMap {
             }
         }
     }
+
+    /// Whether a PI transfer may access every byte of the span. On the active
+    /// chip bus, bytes that no chip answers read as zero and drop writes, as
+    /// in [`Self::unanswered`]. PI_DRAM_ADDR holds 24 bits, so a span with
+    /// such bytes must end before its last doubleword.
+    pub(crate) fn serves_pi_dma(self, start: u32, end: u32) -> bool {
+        const LAST_DOUBLEWORD: u32 = 0x00ff_fff8;
+        self.covers(start, end)
+            || matches!(
+                self,
+                Self::Chips {
+                    bus_active: true,
+                    ..
+                }
+            ) && start < end
+                && end <= LAST_DOUBLEWORD
+    }
 }
 
 #[derive(Clone, Copy)]

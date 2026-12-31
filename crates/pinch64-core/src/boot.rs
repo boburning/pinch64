@@ -1051,6 +1051,110 @@ mod tests {
     }
 
     #[test]
+    fn pi_dma_past_installed_rdram_drops_its_tail_and_completes() {
+        // 256 bytes across the end of the fixture's 4 MiB: 128 land, 128 meet
+        // no chip.
+        const END: usize = 0x0040_0000;
+        const START: usize = END - 0x80;
+        const SOURCE: usize = 0x40;
+        const PI_STATUS: PhysicalAddress = PhysicalAddress(0x0460_0010);
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let transfer = |dram: usize, cart: u32, length_register: u32| {
+            let mut machine = stall_probe(
+                UNCACHED_CODE,
+                &[
+                    0xad2c_0000,                   // sw t4, PI_DRAM_ADDR
+                    0xad2a_0004,                   // sw t2, PI_CART_ADDR
+                    0xad2b_0000 | length_register, // sw t3, PI_RD_LEN or PI_WR_LEN
+                    0x1000_ffff,                   // b .
+                    0,
+                ],
+            );
+            machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+            machine.cpu.gpr[10] = u64::from(cart);
+            machine.cpu.gpr[11] = 0xff;
+            machine.cpu.gpr[12] = dram as u64;
+            machine.ram[START..END].fill(0xa5);
+            assert_eq!(run_probe(&mut machine, 3).retired, 3);
+            machine
+        };
+        let finish = |machine: &mut Machine| {
+            let start = machine.cpu.time.ticks();
+            while !machine.pi.as_ref().unwrap().dma_idle() {
+                assert_eq!(run_probe(machine, 1).retired, 1);
+            }
+            let status = machine.pi.as_ref().unwrap().read_word(PI_STATUS);
+            assert_eq!(status, Some(8)); // interrupt, idle, no error
+            machine.cpu.time.ticks() - start
+        };
+
+        let mut machine = transfer(START, 0x1000_0000 + SOURCE as u32, 0xc);
+        let mut replay = Machine::new(VirtualAddress(0));
+        // Stop between the two buffers, so the replay starts at the absent chip.
+        while machine.ram[START] == 0xa5 && machine.ram[END - 1] == 0xa5 {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        }
+        assert!(!machine.pi.as_ref().unwrap().dma_idle());
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            finish(candidate);
+            assert_eq!(
+                candidate.ram[START..END],
+                image[SOURCE..SOURCE + 0x80],
+                "the answered half lands"
+            );
+            let pi = candidate.pi.as_ref().unwrap();
+            let cursor = pi.read_word(PhysicalAddress(0x0460_0000));
+            assert_eq!(cursor, Some(END as u32 + 0x80));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+        // A transfer that starts past installed memory changes no byte and
+        // takes as long as one of the same shape inside it.
+        let mut outside = transfer(END, 0x1000_0000 + SOURCE as u32, 0xc);
+        let before = outside.ram.clone();
+        let absent = finish(&mut outside);
+        assert!(outside.ram == before);
+        let present = finish(&mut transfer(END - 0x100, 0x1000_0000 + SOURCE as u32, 0xc));
+        assert_eq!(absent, present);
+
+        // An outbound transfer latches its last halfword on the PI bus: zero.
+        let mut outbound = transfer(START, 0x1800_0000, 8);
+        finish(&mut outbound);
+        let latch = outbound
+            .pi
+            .as_ref()
+            .unwrap()
+            .read_word(PhysicalAddress(0x0460_0034));
+        assert_eq!(latch, Some(0));
+
+        // The 24-bit address must not run out, and a refusal starts nothing.
+        for (dram, served) in [(0x00ff_fef8, true), (0x00ff_ff00, false)] {
+            let mut machine = stall_probe(UNCACHED_CODE, &[0xad2c_0000, 0xad2a_0004, 0xad2b_000c]);
+            machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+            machine.cpu.gpr[10] = 0x1000_0040;
+            machine.cpu.gpr[11] = 0xff;
+            machine.cpu.gpr[12] = dram;
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            let report = run_probe(&mut machine, 1);
+            assert_eq!(machine.pi.as_ref().unwrap().dma_idle(), !served);
+            if served {
+                assert_eq!(report.retired, 1);
+            } else {
+                assert_eq!(
+                    report,
+                    RunReport {
+                        exit: ExecutionExit::UnsupportedAddress {
+                            address: VirtualAddress(0xffff_ffff_a460_000c),
+                            access: Access::Store,
+                        },
+                        retired: 0,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cold_unanswered_access_boundaries_stay_explicit() {
         const ABSENT: u32 = 0x3c08_a040; // t0 = uncached physical 0x0040_0000
         const LOAD: u32 = 0x8d03_0004; // lw v1, 4(t0)
