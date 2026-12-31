@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Only the solo worker owns a recording. Never hold the UI lock for I/O.
+use super::*;
+use pinch64_host::{
+    Scanout,
+    movie::{Cartridge, Movie, Render, Timing},
+    script::{Pak, Recorder, Start as Boot},
+    sha256_hex,
+};
+use std::{
+    fs,
+    io::{self, Write},
+};
+
+/// One field request emits at most four short controller changes and one
+/// fixed-width trace row. Even at 512 bytes per request this fits 9 MiB.
+const REQUESTS: usize = 18_000;
+const MAX_BYTES: usize = 9 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MovieStatus {
+    #[default]
+    Off,
+    Recording,
+    Saved(u32),
+    Limit(u32),
+    Empty,
+    TransferPak,
+    Cheats,
+    Wider,
+    Boot,
+    Storage,
+    Full,
+    Failed,
+}
+
+impl From<io::Error> for MovieStatus {
+    fn from(error: io::Error) -> Self {
+        report_error!("movie: {error}");
+        if error.kind() == io::ErrorKind::StorageFull {
+            Self::Full
+        } else {
+            Self::Storage
+        }
+    }
+}
+
+pub(super) struct Recording {
+    directory: PathBuf,
+    number: u32,
+    script: Recorder,
+    cartridge: Cartridge,
+    render: Render,
+    timing: Timing,
+    trace: Vec<String>,
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    if result.is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(root) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && root.symlink_metadata()?.is_dir() => {
+        }
+        result => result?,
+    }
+    for number in 1..=9999 {
+        let path = root.join(number.to_string());
+        match builder.create(&path) {
+            Ok(()) => return Ok((path, number)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("all movie folders are in use"))
+}
+
+impl Recording {
+    // A restart retains these exact committed bytes and the live clock.
+    // Refuse unsupported hardware and failed copies before losing play.
+    pub(super) fn prepare(
+        session: &CartridgeSession,
+        root: &Path,
+        wider: bool,
+    ) -> Result<Self, MovieStatus> {
+        if session.cheats().is_some() {
+            return Err(MovieStatus::Cheats);
+        }
+        if (0..4).any(|port| transfer_pak(session, port).is_some()) {
+            // A reset carries even the partial second of an MBC3 timer.
+            // A ROM and save-file identity cannot reproduce that state.
+            return Err(MovieStatus::TransferPak);
+        }
+        if wider {
+            return Err(MovieStatus::Wider);
+        }
+        if session.has_changed_boot_code() {
+            return Err(MovieStatus::Boot);
+        }
+        let scale = session.render_scale().ok_or(MovieStatus::Boot)?;
+        Self::capture(session, root, Render::Scale(scale.factor()))
+    }
+
+    pub(super) fn capture(
+        session: &CartridgeSession,
+        root: &Path,
+        render: Render,
+    ) -> Result<Self, MovieStatus> {
+        let image = session
+            .machine()
+            .cartridge_image()
+            .ok_or(MovieStatus::Boot)?;
+        let (directory, number) = destination(root)?;
+        let copy = |name: &str, bytes: &[u8]| -> io::Result<String> {
+            write_new(&directory.join(name), bytes)?;
+            Ok(sha256_hex(bytes))
+        };
+        let mut paks: [Option<Pak>; 4] = Default::default();
+        for (port, slot) in paks.iter_mut().enumerate() {
+            *slot = if let Some(bytes) = card_bytes(session, port) {
+                Some(Pak::Controller(copy(
+                    &format!("port{}.mpk", port + 1),
+                    bytes,
+                )?))
+            } else {
+                motor(session, port).map(|_| Pak::Rumble)
+            };
+        }
+        let [pak, ports @ ..] = paks;
+        let start = Boot::Boot {
+            expansion_pak: session.hardware().expansion_pak,
+            eeprom_mode: session.hardware().eeprom_mode,
+            save: session
+                .save()
+                .map(|bytes| copy("start.sav", bytes))
+                .transpose()?,
+            clock: session.cartridge_clock().map(Box::new),
+            pak,
+            ports,
+        };
+        let program: String = image.sha256().iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self {
+            directory,
+            number,
+            script: Recorder::new(&program, &start),
+            cartridge: Cartridge::of(image),
+            render,
+            timing: Timing::of(&session.requested_engine().timing_profile()),
+            trace: Vec::new(),
+        })
+    }
+
+    pub(super) fn record(
+        &mut self,
+        session: &CartridgeSession,
+        ports: [Option<ControllerState>; 4],
+        image: Option<&Scanout>,
+        audio: &[pinch64_core::AudioBatch],
+    ) -> bool {
+        let index = self.trace.len() as u64;
+        self.script.record(index, ports);
+        let pixels;
+        let video = if let Some(frame) = image.filter(|i| i.width != 0) {
+            pixels = frame
+                .rgba
+                .iter()
+                .map(|&[r, g, b, _]| u32::from_be_bytes([0, r, g, b]))
+                .collect::<Vec<_>>();
+            let side = |n| u16::try_from(n).expect("a VI scanout side fits u16");
+            Some((side(frame.width), side(frame.height), pixels.as_slice()))
+        } else {
+            None
+        };
+        let pcm: Vec<_> = audio
+            .iter()
+            .flat_map(|b| b.samples.iter().copied())
+            .collect();
+        self.trace.push(pinch64_host::trace_line(
+            index,
+            &session.machine().state_digest(),
+            video,
+            &pcm,
+        ));
+        self.trace.len() == REQUESTS
+    }
+
+    fn finish(self) -> Result<MovieStatus, MovieStatus> {
+        self.publish(write_new)
+    }
+
+    fn publish(
+        self,
+        write: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> Result<MovieStatus, MovieStatus> {
+        if self.trace.is_empty() {
+            return Ok(MovieStatus::Empty);
+        }
+        let script = self.script.finish(self.trace.len() as u64);
+        let movie = Movie::new(
+            &pinch64_core::snapshot_schema(),
+            self.render,
+            self.cartridge,
+            &self.timing,
+            &script,
+            Default::default(),
+            &Default::default(),
+            None,
+            &[],
+            Default::default(),
+            None,
+            &self.trace,
+        )
+        .map_err(|error| {
+            report_error!("movie: {error}");
+            MovieStatus::Failed
+        })?;
+        let text = movie.to_text();
+        if text.len() > MAX_BYTES {
+            return Err(MovieStatus::Failed);
+        }
+        write(&self.directory.join("input.movie"), text.as_bytes())?;
+        Ok(if self.trace.len() == REQUESTS {
+            MovieStatus::Limit(self.number)
+        } else {
+            MovieStatus::Saved(self.number)
+        })
+    }
+}
+
+impl Active {
+    pub(super) fn stop_movie(&mut self, exchange: &Exchange) {
+        if let Some(movie) = self.movie.take() {
+            let status = movie.finish().unwrap_or_else(|status| status);
+            exchange.observation().movie = status;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinch64_host::{Accessory, GameBoyCartridge};
+
+    #[test]
+    fn unsupported_starts_leave_the_session_and_profile_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("movies");
+        let mut game =
+            CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
+        let reason = |session: &CartridgeSession, wider| {
+            Recording::prepare(session, &root, wider).err().unwrap()
+        };
+        assert_eq!(reason(&game, true), MovieStatus::Wider);
+        game.set_cheats(Some(Cheats::parse("80003004 0001", 4 << 20).unwrap()));
+        assert_eq!(reason(&game, false), MovieStatus::Cheats);
+        game.set_cheats(None);
+        let mut rom = vec![0; 0x8000];
+        rom[0x147] = 0x0f; // MBC3 timer
+        let timer = GameBoyCartridge::new(rom.into(), None).unwrap();
+        assert!(game.set_extra_accessory(3, Some(Accessory::TransferPak(Some(timer)))));
+        game.run_field(ControllerState::default());
+        let before = game.machine().state_digest();
+        assert_eq!(reason(&game, false), MovieStatus::TransferPak);
+        assert_eq!(game.machine().state_digest(), before);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn a_full_disk_is_distinct_from_a_completed_or_empty_movie() {
+        let root = tempfile::tempdir().unwrap();
+        let game = CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
+        let make = || Recording::capture(&game, root.path(), Render::Off).unwrap();
+        assert_eq!(make().finish(), Ok(MovieStatus::Empty));
+        let mut movie = make();
+        movie.record(&game, [None; 4], None, &[]);
+        assert_eq!(
+            movie.publish(|_, _| Err(io::ErrorKind::StorageFull.into())),
+            Err(MovieStatus::Full)
+        );
+        let mut movie = make();
+        movie.record(&game, [None; 4], None, &[]);
+        let path = movie.directory.join("input.movie");
+        fs::write(&path, b"other").unwrap();
+        assert_eq!(movie.finish(), Err(MovieStatus::Storage));
+        assert_eq!(fs::read(path).unwrap(), b"other");
+    }
+}

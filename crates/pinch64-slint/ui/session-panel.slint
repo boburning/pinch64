@@ -6,7 +6,7 @@ import { MenuButton, PictureRows } from "picture-rows.slint";
 import { PlayRows, SpeedRows } from "setting-rows.slint";
 import { PanelSurface, Theme } from "theme.slint";
 import { SearchField } from "search-field.slint";
-import { CopyStatus, GameResolution, GameStart, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText, WiderView } from "screen.slint";
+import { CopyStatus, GameResolution, GameStart, Intent, MovieState, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentPicture, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines, TextSizeText, VolumeText, WiderView } from "screen.slint";
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -65,6 +65,7 @@ export component SessionPanel inherits FocusScope {
             : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
                 ? @tr("Use the settings for every game")
             : root.progress.question == Question.picture-delete ? @tr("Delete this game’s own picture settings")
+            : root.progress.question == Question.record ? @tr("Restart and record")
             : @tr("Restart game");
         accessible-role: none;
     }
@@ -247,6 +248,7 @@ export component SessionPanel inherits FocusScope {
         : progress.question == Question.picture-newer ? @tr("A newer version of Pinch64 saved this game’s own picture settings. To keep using them, cancel and update Pinch64. Otherwise the game will have the settings for every game here and in the newer version. The file stays in the profile folder under another name. Wider 3D view, saves and other games don’t change.")
         : progress.question == Question.picture-delete ? @tr("The game will have the picture settings for every game. You can’t undo this. Wider 3D view, saves and other games don’t change.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
+        : progress.question == Question.record ? @tr("Unsaved play will be lost. Saves continue as usual. The movies folder in your profile will also keep separate copies of starting saves and cards. Keep those copies private.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
     focus-on-tab-navigation: false;
@@ -348,6 +350,7 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.question == Question.end-unkept ? @tr("End without keeping your place?")
                     : root.progress.question == Question.close-unkept ? @tr("Close without keeping your place?")
                     : root.progress.question == Question.replace ? @tr("Replace state?")
+                    : root.progress.question == Question.record ? @tr("Restart and record input?")
                     : root.progress.question == Question.restart ? @tr("Restart game?")
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
                         ? (root.brief ? @tr("Use shared picture settings here?") : @tr("Repair this game’s picture settings?"))
@@ -906,6 +909,17 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.restart); }
                 }
+                if !root.asking && root.progress.showing && root.paused : MenuButton {
+                    property <bool> recording: root.screen.movie == MovieState.recording;
+                    caption: self.recording ? @tr("Stop recording") : @tr("Restart and record…");
+                    description: self.recording ? @tr("Save the movie to this profile.")
+                        : @tr("Record input from restart. Game saves continue as usual.");
+                    enabled: root.idle && (self.recording || !root.screen.save-blocked);
+                    preferred: root.progress.focus == Intent.movie;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.movie); }
+                }
                 if !root.asking && root.progress.copies : Explanation {
                     text: root.progress.copy-end
                         ? @tr("Game Boy saves go to the profile first and are excluded from the copy. After a transfer, restore the copied N64 save to keep both halves.")
@@ -984,6 +998,7 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
                         ? @tr("Use")
                     : root.progress.question == Question.picture-delete ? @tr("Delete")
+                    : root.progress.question == Question.record ? @tr("Record")
                     : @tr("Restart");
                 enabled: root.idle && root.progress.ready;
                 description: root.warning;

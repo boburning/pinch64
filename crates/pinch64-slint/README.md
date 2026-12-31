@@ -1383,6 +1383,31 @@ long warning and Left and Right on the D-pad to change actions. Choose
 remove the affected card before resuming. Only accept the risk if you are
 prepared to lose those saves.
 
+## Record a solo input movie
+
+Pause, open **Game progress…**, choose **Restart and record…** and confirm.
+Unsaved play is lost just as with a restart. **Recording movie** appears
+above the game, including in fullscreen. Choose **Resume** to play.
+Recording starts off and never carries over to another game.
+
+Choose **Stop recording** on the same page to save. The player also stops
+before loading or undoing a state, continuing an earlier game, rewinding,
+changing a Pak, restarting or ending play. It stops after 18,000 requests
+(about five minutes at 60 fields per second). A request can finish without
+a field. A halt leaves the last completed request as the end. If you never
+resume, there is no movie. Recording can slow play.
+
+Game saves still go to your profile. The numbered folder under `movies`
+in that profile holds `input.movie` and separate copies of the starting
+save and cards, if any. **Keep these copies private.** They can remain
+even if recording fails or you stop before playing. Check for the saved
+message before closing. A crash can lose the recording.
+
+Open without cheats or Transfer Paks, turn off Wider 3D view and use an
+image with original boot code. Rooms cannot record. See the
+[verification instructions](../pinch64-player/README.md#verify-a-solo-movie)
+for replay with a separate copy of the starting media.
+
 ## Manage progress
 
 Open **Game progress…** while paused. **Save state** keeps the exact point you
