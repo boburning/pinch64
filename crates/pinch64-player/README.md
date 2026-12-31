@@ -200,7 +200,9 @@ wait for the other player's controllers is repaid like any other lag.
 ports of players who are gone. The game goes on with their controllers at rest.
 `RoomView::away` reports a cut link of this player's.
 The game stands still until the link is back, however long that takes, or
-until `Action::GoOnAlone` gives the player at its other end up. In a room with
+until `Action::GoOnAlone` gives the player at its other end up. At the host,
+`RoomView::silent_ports` names guests whose link is there but who have kept the
+game waiting for 5 seconds, and the same action gives them up. In a room with
 several guests, `RoomView::away_ports` tells everybody whose link it is, and
 only that guest and the host can go on. A guest there never sees
 `RoomView::behind`, because its host can itself wait for another one.

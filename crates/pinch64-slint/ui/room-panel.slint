@@ -65,7 +65,8 @@ export struct RoomPanelView {
     more: bool,
     // This player hosts it.
     hosts: bool,
-    // With more computers, who is gone and whose connection is lost.
+    // With more computers, who is gone, and whose connection is lost or who
+    // doesn't answer.
     gone-players: string,
     cut-off: string,
     // Its menu is open. The game goes on behind it until it is paused.
@@ -78,6 +79,9 @@ export struct RoomPanelView {
     behind: bool,
     // The connection to the other player is lost, and the game stands still.
     away: bool,
+    // This player hosts, and the other computer is connected but has kept the
+    // game waiting for some time.
+    silent: bool,
     // This player hosts, and the progress can't be written.
     unkept: bool,
     // This player's computer keeps the progress, so there is some to copy.
@@ -165,6 +169,7 @@ export global RoomMessages {
     pure public function brief-wait(room: RoomPanelView) -> string {
         room.cut-off != "" ? room.cut-off
             : room.away ? @tr("Connection lost.")
+            : room.silent ? @tr("The other computer doesn’t answer.")
             : room.behind ? @tr("Another computer is behind.") : @tr("Waiting…")
     }
     pure public function waiting(room: RoomPanelView) -> string {
@@ -172,6 +177,7 @@ export global RoomMessages {
                 ? @tr("The game goes on when they are back. In the menu, you can go on without them.")
                 : @tr("The game goes on when they are back, or when the host goes on without them."))
             : room.away ? @tr("Connection lost. Waiting to reconnect…")
+            : room.silent ? @tr("The other player’s computer doesn’t answer. In the menu, you can go on without them.")
             : room.more ? (room.behind ? @tr("Waiting for another player’s computer, which is behind…")
                 : @tr("Waiting for the other players…"))
             : room.behind ? @tr("Waiting for the other player’s computer, which is behind…")
@@ -182,6 +188,11 @@ export global RoomMessages {
         count == 1 ? @tr("The connection to player {} is lost.", first)
             : count == 2 ? @tr("The connection to players {} and {} is lost.", first, second)
             : @tr("The connection to players {}, {} and {} is lost.", first, second, third)
+    }
+    pure public function silent(count: int, first: int, second: int, third: int) -> string {
+        count == 1 ? @tr("The computer of player {} doesn’t answer.", first)
+            : count == 2 ? @tr("The computers of players {} and {} don’t answer.", first, second)
+            : @tr("The computers of players {}, {} and {} don’t answer.", first, second, third)
     }
     pure public function absent(count: int, first: int, second: int, third: int) -> string {
         count == 1 ? @tr("Player {} is gone.", first)
@@ -921,13 +932,13 @@ export component RoomMenu inherits PanelSurface {
 
     // Going on alone can't be undone, and its button can take the place of
     // another one that this player is about to press.
-    private property <bool> away: root.room.away && !root.stopped;
+    private property <bool> away: (root.room.away || root.room.silent) && !root.stopped;
     changed away => {
         root.stayed = true;
         if (root.away) { root.asking = false; }
     }
     changed question => { root.stayed = true; }
-    // It gives up everyone whose connection is lost, so this player must
+    // It gives up everyone who isn't there or doesn't answer, so this player must
     // have had time to see who that is.
     private property <string> lost: !root.away ? "" : root.room.cut-off != "" ? root.room.cut-off : "-";
     private property <string> seen;
@@ -1011,7 +1022,7 @@ export component RoomMenu inherits PanelSurface {
         root.asking = false;
         root.unkept = root.room.unkept;
         // Back from another page, this was said before, except for a
-        // connection that was lost in the meantime.
+        // connection that was lost in the meantime, or nobody answering.
         if (root.returning && !root.away && root.room.cut-off == "") { root.known = root.news; }
     }
     changed stopped => { root.asking = false; }
@@ -1032,7 +1043,8 @@ export component RoomMenu inherits PanelSurface {
                 text: root.losing ? @tr("End game without saving?")
                     : root.asking ? @tr("Restart game?")
                     : root.stopped ? @tr("Game stopped")
-                    : root.away ? @tr("Connection lost")
+                    : root.room.away ? @tr("Connection lost")
+                    : root.away ? @tr("No answer")
                     : root.room.paused ? @tr("Paused")
                     : root.room.more ? @tr("Playing together")
                     : @tr("Playing with another player");
@@ -1052,6 +1064,7 @@ export component RoomMenu inherits PanelSurface {
                     : root.away && root.room.cut-off != "" ? RoomMessages.both(root.room.cut-off, root.room.paused
                         ? @tr("The game is paused. They can still come back.")
                         : @tr("The game stands still until they are back. It then goes on where it stopped."))
+                    : root.away && !root.room.away ? @tr("The other player’s computer is connected but doesn’t answer. The game stands still until it does. It then goes on where it stopped.")
                     : root.away && root.room.more ? (root.room.paused
                         ? @tr("The game is paused. This computer is trying to reach the others again.")
                         : @tr("The game stands still while this computer tries to reach the others again. It then goes on where it stopped."))

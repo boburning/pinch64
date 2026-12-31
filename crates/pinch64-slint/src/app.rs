@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, Protection, RewindStop, RoomProblem, StatePicture, StateResult, Unusable,
+    Problem, Protection, RewindStop, RoomProblem, RoomView, StatePicture, StateResult, Unusable,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -1799,7 +1799,7 @@ impl Desktop {
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),
-            self.view.room.as_ref().is_some_and(|room| room.away),
+            self.view.room.as_ref().is_some_and(RoomView::can_go_on),
             self.quick.is_some_and(QuickRun::hides_menu),
         ));
         self.rest_pointer(ui);
@@ -2645,7 +2645,7 @@ fn a_page_accepts_only_its_rows() {
 fn the_screen_stays_on_only_while_the_game_goes_on_by_itself() {
     use Phase::*;
     assert!(keeps_screen_on(Playing, false, false, false));
-    // Frame advance, and a room whose link is cut, can wait for hours.
+    // Frame advance, and a room that asks whether to go on, can wait for hours.
     assert!(!keeps_screen_on(Playing, true, false, false));
     assert!(!keeps_screen_on(Playing, false, true, false));
     assert!(!keeps_screen_on(Paused, false, false, false));

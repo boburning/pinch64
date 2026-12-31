@@ -225,6 +225,10 @@ pub struct RoomView {
     /// The ports of the players whose link is cut. At a guest these can be
     /// others', while its own link is not.
     pub away_ports: [bool; gamepad::PORTS],
+    /// At the host, the ports of the players whose link is there while the game
+    /// has stood still for them for some seconds. It goes on when they
+    /// answer or this player goes on without them.
+    pub silent_ports: [bool; gamepad::PORTS],
     /// The ports of the players who are gone. Their controllers rest.
     pub gone_ports: [bool; gamepad::PORTS],
     /// The host's cheats act in the game, for both players. Known once a
@@ -509,12 +513,21 @@ impl Machine {
     }
 }
 
+impl RoomView {
+    /// The game stands still, and this player can go on without those it waits
+    /// for.
+    pub fn can_go_on(&self) -> bool {
+        self.away || self.silent_ports.contains(&true)
+    }
+}
+
 /// Who is there in play, as a player's view tells it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Company {
     departed: Option<Reason>,
     away: bool,
     away_ports: [bool; gamepad::PORTS],
+    silent_ports: [bool; gamepad::PORTS],
     gone_ports: [bool; gamepad::PORTS],
 }
 
@@ -524,6 +537,7 @@ impl Company {
         Self {
             away: room.away(),
             away_ports: room.away_ports(),
+            silent_ports: room.silent_ports(),
             gone_ports: room.gone_ports(),
             departed: room.departed(),
         }
@@ -534,19 +548,21 @@ impl Company {
             departed: view.departed,
             away: view.away,
             away_ports: view.away_ports,
+            silent_ports: view.silent_ports,
             gone_ports: view.gone_ports,
         }
     }
 
-    /// Someone's link is cut.
-    fn cut(&self) -> bool {
-        self.away || self.away_ports.contains(&true)
+    /// The game stands still for someone whose link is cut, or who is silent.
+    fn stands(&self) -> bool {
+        self.away || self.away_ports.contains(&true) || self.silent_ports.contains(&true)
     }
 
     fn show(self, view: &mut RoomView) {
         view.departed = self.departed;
         view.away = self.away;
         view.away_ports = self.away_ports;
+        view.silent_ports = self.silent_ports;
         view.gone_ports = self.gone_ports;
     }
 
@@ -556,6 +572,7 @@ impl Company {
         view.behind = false;
         view.away = false;
         view.away_ports = [false; gamepad::PORTS];
+        view.silent_ports = [false; gamepad::PORTS];
     }
 }
 
@@ -1472,7 +1489,8 @@ impl Run {
 
     /// Wait for the other player's controllers, or `None` once this player ends
     /// the game. A player who leaves ends the wait, and so does this one when
-    /// it goes on without one whose link is cut: those controllers then rest.
+    /// it goes on without one whose link is cut or who is silent: those
+    /// controllers then rest.
     fn await_other(
         &mut self,
         exchange: &Exchange,
@@ -1493,10 +1511,10 @@ impl Run {
             let view = output.room.as_ref().expect("a room is played in");
             (Company::shown(view), view.hosts || view.guests == 1)
         };
-        let mut cut = company.cut();
+        let mut stood = company.stands();
         loop {
             if let Some(ports) = room.take(LOOK) {
-                if cut {
+                if stood {
                     // That it stood still does not say how fast it runs.
                     self.tempo = Tempo::new(Instant::now());
                     room.set_load(0);
@@ -1539,7 +1557,7 @@ impl Run {
             }
             let now = Company::of(room);
             if now != company {
-                cut |= now.cut();
+                stood |= now.stands();
                 company = now;
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     company.show(view);

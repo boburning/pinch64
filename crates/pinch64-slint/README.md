@@ -1081,6 +1081,11 @@ and a player can't come back into a game that way. After one computer chose
 **Play on without them** or **End game**, the other one often can't be told, and
 its player has to choose too.
 
+The other computer can also stay connected and still stop answering, for
+example if Pinch64 hangs there. After five seconds, **No answer** comes up for
+the host with the same choices. It goes away when the other computer answers,
+and the game goes on where it stopped. Only the host gets this choice.
+
 Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say
 so; host it again to go on.
@@ -1115,7 +1120,9 @@ Everything above holds, with these differences:
 - When the connection to one player is lost, everybody waits and sees whose it
   is. **Connection lost** comes up for that player and for the host. Only the
   host can choose **Play on without them** for the others. That gives up
-  everyone whose connection is lost at that moment.
+  everyone whose connection is lost or who doesn't answer at that moment.
+- When a player's computer doesn't answer, **No answer** tells the host whose it
+  is. The others see that the game waits.
 - When the host leaves, the others can only play on alone, each without the
   rest. When only its connection is lost, they can also wait for it.
 - If one game no longer matches, it stops for everyone.
