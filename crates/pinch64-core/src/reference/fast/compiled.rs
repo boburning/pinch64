@@ -15,7 +15,7 @@
 
 use super::burst::{NO_READ, PAGES};
 use pinch64_native::cpu::{Code, Function, reach};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use worker::{Job, Worker};
 
@@ -56,7 +56,7 @@ pub enum CpuCompilation {
     Off,
     /// Compile what is busy on another thread.
     On,
-    /// For tests: compile sooner, wait for each function, and compare its
+    /// For tests and training: compile sooner, in place, and compare each function's
     /// words with RDRAM in every burst. Panics if a change went unseen.
     Check,
 }
@@ -135,7 +135,8 @@ pub(crate) struct Compiled {
     /// Where control can enter a function in KSEG0, by the physical word, or
     /// at another address: a place in `chain`, plus one.
     entries: Box<[u32]>,
-    mapped: HashMap<u32, u32>,
+    // Random table probes in this map and asked would change training counts.
+    mapped: BTreeMap<u32, u32>,
     /// A part and the next place for the same address. Longer parts are first.
     chain: Vec<(u32, u32)>,
     ways: Box<[Way]>,
@@ -159,7 +160,7 @@ pub(crate) struct Compiled {
     /// A bit for each word that was called, by its address without the top.
     called: Box<[u64]>,
     /// Hashes of what was asked for, by its start.
-    asked: HashMap<u32, Vec<u64>>,
+    asked: BTreeMap<u32, Vec<u64>>,
     hasher: RandomState,
     worker: Worker,
     pub stats: CpuCompilationStats,
@@ -176,7 +177,7 @@ impl Compiled {
             most_code: MOST_CODE,
             parts: Vec::new(),
             entries: vec![0; ram_bytes / 4].into(),
-            mapped: HashMap::new(),
+            mapped: BTreeMap::new(),
             chain: Vec::new(),
             ways: vec![EMPTY; WAYS].into(),
             generation: 1,
@@ -188,9 +189,9 @@ impl Compiled {
             lines: vec![false; ram_bytes / LINE].into(),
             held: vec![0; ram_bytes].into(),
             called: vec![0; ram_bytes / 256].into(),
-            asked: HashMap::new(),
+            asked: BTreeMap::new(),
             hasher: RandomState::new(),
-            worker: Worker::new(&super::burst::LAYOUT),
+            worker: Worker::new(mode == CpuCompilation::Check),
             stats: CpuCompilationStats::default(),
         };
         Some(Box::new((compiled, Code::new(&super::burst::LAYOUT))))

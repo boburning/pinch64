@@ -2,6 +2,7 @@
 
 //! The thread that compiles CPU functions.
 
+use super::super::burst::LAYOUT;
 use pinch64_native::CompileError;
 use pinch64_native::cpu::{Batch, Function, Layout, compile};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,12 +59,18 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub fn new(layout: &'static Layout) -> Self {
+    pub fn new(in_place: bool) -> Self {
         let shared = Arc::new(Shared::default());
+        if in_place {
+            return Self {
+                shared,
+                thread: None,
+            };
+        }
         let theirs = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("cpu-compiler".into())
-            .spawn(move || work(&theirs, layout));
+            .spawn(move || work(&theirs, false));
         let thread = match thread {
             Ok(thread) => Some(thread),
             Err(error) => {
@@ -74,6 +81,11 @@ impl Worker {
         Self { shared, thread }
     }
 
+    #[cfg(test)]
+    pub fn threaded(&self) -> bool {
+        self.thread.is_some()
+    }
+
     #[inline(always)]
     pub fn ready(&self) -> bool {
         self.shared.ready.load(Ordering::Relaxed)
@@ -81,7 +93,14 @@ impl Worker {
 
     /// What was compiled since the last call. `wait`: until all is.
     pub fn take(&self, wait: bool) -> Vec<Batch> {
+        // Drain a whole burst in one fixed order. Waiting for a worker alone
+        // would still let scheduling decide which jobs form each batch.
         let mut queue = self.shared.queue();
+        if self.thread.is_none() && !queue.jobs.is_empty() {
+            drop(queue);
+            work(&self.shared, true);
+            queue = self.shared.queue();
+        }
         while wait && queue.failure.is_none() && (queue.compiling || !queue.jobs.is_empty()) {
             queue = self.shared.wait(queue);
         }
@@ -130,9 +149,12 @@ impl Drop for Worker {
     }
 }
 
-fn work(shared: &Shared, layout: &'static Layout) {
+fn work(shared: &Shared, in_place: bool) {
     let mut queue = shared.queue();
     loop {
+        if in_place && queue.jobs.is_empty() {
+            return;
+        }
         while queue.jobs.is_empty() && !queue.stop {
             queue = shared.wait(queue);
         }
@@ -142,14 +164,19 @@ fn work(shared: &Shared, layout: &'static Layout) {
         let functions = next(&mut queue.jobs);
         queue.compiling = true;
         drop(queue);
-        let began = Instant::now();
+        let began = (!in_place).then(Instant::now);
         // The guest goes on without compiled code whatever happens here.
-        let result = std::panic::catch_unwind(|| batches(functions, layout))
+        let result = std::panic::catch_unwind(|| batches(functions, &LAYOUT))
             .unwrap_or_else(|_| Err("the CPU compiler panicked".to_owned()));
-        let time = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let elapsed = began.map(|start| start.elapsed());
         queue = shared.queue();
         queue.compiling = false;
-        queue.nanoseconds = queue.nanoseconds.saturating_add(time);
+        // Only report worker time. Formatting elapsed time would itself
+        // introduce variable work into the training profile.
+        if let Some(elapsed) = elapsed {
+            let time = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+            queue.nanoseconds = queue.nanoseconds.saturating_add(time);
+        }
         match result {
             Ok(made) => {
                 queue.made.extend(made);
