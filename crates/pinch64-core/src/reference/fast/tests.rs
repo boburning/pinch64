@@ -10,6 +10,8 @@ use super::*;
 mod ahead;
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
+#[cfg(feature = "compiled-cpu")]
+mod compiled_boundaries;
 mod interrupts;
 mod snapshot;
 
