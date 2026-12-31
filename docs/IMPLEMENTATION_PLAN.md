@@ -1009,6 +1009,10 @@ The per-game factory test (E21, Phase A) and the parallel base runtime gate had 
   Their issues hold current claims, results and next checks. Apply D33's
   [timing, device and cost rules](DECISIONS.md#december-28-speed-direction-for-native-builds)
   and [named exception](DECISIONS.md#december-29-one-replaced-service-experiment).
+  On December 31 the owner made automatic compilation in the Fast engine the
+  [current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route).
+  Routine CPU-only prepared builds are no longer pursued where it delivers
+  equivalent measured value, and research on preparation stays open.
 - **Base runtime.** The parallel [gate passed](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349).
   [D34](DECISIONS.md#d34-delivery-boundaries) owns the defaults and
   [conditions for release](DECISIONS.md#condition-for-switching-it-on).
@@ -1037,7 +1041,9 @@ and [graphics-first disposition](DECISIONS.md#d33-delivery-boundaries).
    landed the opt-in headless runtime and [public trial](../tools/bench/README.md#run-the-public-native-trial).
    This covered public regression checks only. The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md)
    compared the two superseded drafts.
-3. Grow the catalogue, choosing cheap bring-ups first.
+3. Grow the catalogue, choosing cheap bring-ups first. The
+   [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+   ended this as routine work for CPU-only prepared builds. It stays open as research.
    Keep the exact-machine route comparison. Phase A's separation of
    route writer, map builder and scorer applied to the experiment.
 
