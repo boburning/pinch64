@@ -355,6 +355,8 @@ export component SetupPanel inherits FocusScope {
                 : @tr("This game’s saved connections and Paks are damaged. The game will follow the profile, and you can choose its own again. {}", root.repair-effect))
             : root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
+            : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.rumble
+                ? @tr("Auto offers a Rumble Pak because this game is known to use one on controller {}. Empty ports use no Pak.", root.seat + 1)
             : root.setup.game ? root.pak-hint
             : @tr("{}\nA Transfer Pak lasts for this window. Its Game Boy save stays in the profile’s gameboy folder.", root.pak-hint);
     }

@@ -127,11 +127,15 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
         expansion_pak: args.expansion_pak,
         ..LaunchHardware::default()
     };
-    // Boot refuses an image that is no cartridge.
-    let cartridge = pinch64_core::CartridgeImage::from_bytes(bytes.clone())
-        .ok()
-        .map(|image| Cartridge::of(&image));
-    let mut session = CartridgeSession::boot_with_accessory(bytes, save, hardware, None)
+    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        .map_err(pinch64_host::CartridgeLoadError::Image)
+        .inspect_err(|_| fail(StartupStage::Boot))
+        .map_err(|error| format!("{}: {error}", args.image.display()))?;
+    let cartridge = Cartridge::of(&image);
+    let (script, _) =
+        super::load_script(&args.input, false).inspect_err(|_| fail(StartupStage::Input))?;
+    let accessory = super::paks::verified_rumble(image.sha256(), script.start());
+    let mut session = CartridgeSession::boot_image(image, save, hardware, accessory)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", args.image.display()))?;
     if !cfg!(feature = "native-rsp") {
@@ -142,19 +146,16 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     }
     let program = lower_hex(&session.cartridge_sha256());
     let mut start = booted(&session, hardware, save_id);
-    let (script, clock) = super::load_script(&args.input, false)
-        .and_then(|(script, _)| {
-            super::check_script(
-                &args.input.display().to_string(),
-                script,
-                &program,
-                &mut start,
-                Some(args.fields),
-                hardware,
-                &[],
-            )
-        })
-        .inspect_err(|_| fail(StartupStage::Input))?;
+    let (script, clock) = super::check_script(
+        &args.input.display().to_string(),
+        script,
+        &program,
+        &mut start,
+        Some(args.fields),
+        hardware,
+        &[],
+    )
+    .inspect_err(|_| fail(StartupStage::Input))?;
     if let Some(clock) = clock {
         assert!(
             session.set_cartridge_clock(clock),
@@ -174,7 +175,6 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     }
     let native_rsp = session.native_rsp();
     let timing = session.requested_engine().timing_profile();
-    let cartridge = cartridge.expect("the image booted");
     let parts = move |connected, delay| {
         Contract::new(&ContractParts {
             core: &pinch64_core::snapshot_schema(),

@@ -426,6 +426,9 @@ impl Options {
             let path = work.join(format!("{}.pak", route.name()));
             fs::write(&path, card())?;
             command.arg("--controller-pak").arg(path);
+        } else {
+            // The baseline measures an empty slot even on a verified rumble image.
+            command.arg("--no-pak");
         }
         let output = match process::capture(command.arg(rom), Some(self.timeout)) {
             Ok((output, _)) => output,
