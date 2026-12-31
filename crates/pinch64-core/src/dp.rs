@@ -586,12 +586,11 @@ impl Cursor {
 }
 
 /// Only capacity is reused between DPC writes. A refusal drops the buffers
-/// without committing the scheduled intakes. The footprint is a spare.
+/// without committing the scheduled intakes.
 #[derive(Default)]
 struct WriteBuffers {
     added: Vec<intake::Intake>,
     fetched: Vec<intake::Fetched>,
-    footprint: RdpFootprint,
 }
 
 impl Clone for WriteBuffers {
@@ -955,11 +954,7 @@ impl Dpc {
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
         let mut buffers = self.buffers.take().unwrap_or_default();
-        let WriteBuffers {
-            added,
-            fetched,
-            footprint: spare,
-        } = &mut *buffers;
+        let WriteBuffers { added, fetched } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
         // Commands are fetched only here, during a register write: RSP leads
         // rely on that to run while XBUS reads DMEM.
@@ -1066,11 +1061,9 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
-                // Deferred commands keep what they touch. Swap buffers for
-                // others, since a publication gives the footprint's up.
+                // Commands already deferred keep what they touch.
                 if !deferred {
-                    spare.clear_for(deferral.ram_bytes);
-                    std::mem::swap(&mut self.footprint, spare);
+                    self.footprint.clear_for(deferral.ram_bytes);
                 }
                 debug_assert_eq!(self.footprint.ram_bytes(), deferral.ram_bytes);
                 // State changes commit below. Only an effect in this transfer
@@ -2390,8 +2383,8 @@ mod capture_capacity_witness {
     use super::*;
 
     /// The fast engine asks for an access's exact check only on the pages
-    /// marked here, so none that sent or later output holds back may lack it. Commands that
-    /// join others sent or not take nothing from what those hold back.
+    /// marked here, so none that sent or later output holds back may lack it.
+    /// Later commands also keep what earlier ones hold back.
     #[test]
     fn the_marked_pages_hold_every_access_to_earlier_and_later_output() {
         for send in [false, true] {
@@ -2401,6 +2394,7 @@ mod capture_capacity_witness {
 
     fn marked_pages_hold_every_access(send: bool) {
         const IMAGES: [u32; 2] = [0x10_0000, 0x30_0000];
+        const TEXTURE: u32 = 0x8000;
         let mut dp = Dpc {
             output: RdpOutput::Host,
             ..Dpc::default()
@@ -2415,6 +2409,8 @@ mod capture_capacity_witness {
                 0x2d00_0000_0000_0010,
                 0x2f30_0000_0000_0000,
                 0x3605_0028_0000_0000,
+                0x3d10_0000_0000_0000 | u64::from(image + TEXTURE),
+                0x3300_0000_0000_0000,
             ];
             let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
             for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
@@ -2426,14 +2422,20 @@ mod capture_capacity_witness {
                 assert!(dp.send_deferred().is_some());
             }
         }
+        let mut guarded = [(0, 0); 16];
+        dp.guarded_pages(&mut guarded);
         for image in IMAGES {
-            let page = image as usize >> 12;
-            let mut guarded = [(0, 0); 32];
-            dp.guarded_pages(&mut guarded);
-            let (read, write) = guarded[page / 64];
-            for (access, marked) in [(Access::Read, read), (Access::Write, write)] {
-                assert!(dp.output_blocks(&(image as usize..image as usize + 4), access));
-                assert_ne!(marked & 1 << (page % 64), 0, "{image:#x} {access:?}");
+            // Sent commands took the texels along.
+            let loads = !send || image != IMAGES[0];
+            for (at, drawn, held) in [(image, true, true), (image + TEXTURE, false, loads)] {
+                let (at, page) = (at as usize, at as usize >> 12);
+                let (load, store) = guarded[page / 64];
+                for (access, pages, held) in
+                    [(Access::Read, load, drawn), (Access::Write, store, held)]
+                {
+                    assert_eq!(dp.output_blocks(&(at..at + 4), access), held);
+                    assert_eq!(pages >> (page % 64) & 1 != 0, held, "{at:#x} {access:?}");
+                }
             }
         }
     }
