@@ -115,6 +115,9 @@ pub struct Limiter {
     light: f32,
     color: f32,
     last: f64,
+    /// Whether the previous assignment was limited, for light and color.
+    limited: [bool; 2],
+    recover_after: [f64; 2],
 }
 
 impl Default for Limiter {
@@ -149,6 +152,8 @@ impl Default for Limiter {
             light: 1.,
             color: 1.,
             last: 0.,
+            limited: [false; 2],
+            recover_after: [0.; 2],
         }
     }
 }
@@ -162,18 +167,34 @@ impl Limiter {
     ) -> SharedPixelBuffer<Rgba8Pixel> {
         self.observe(&picture, now);
         let back = ((now - self.last).max(0.) as f32 / RETURN).min(1.);
+        // A held picture is not evidence that the flash ended. If a gap
+        // could expire the whole burst, wait for quiet after delivery
+        // resumes before brightening or restoring saturated red.
+        if now - self.last >= QUIET {
+            for (limited, until) in self.limited.into_iter().zip(&mut self.recover_after) {
+                if limited {
+                    *until = now + QUIET;
+                }
+            }
+        }
+        let [light_back, color_back] = self
+            .recover_after
+            .map(|until| if now < until { 0. } else { back });
+        let light = self.flashing(0, now);
+        let color = self.flashing(1, now);
         self.last = now;
+        self.limited = [light.is_some(), color.is_some()];
         // Brighten only between flashes. A small change inside one would
         // otherwise let the next large change through.
-        self.light = match self.flashing(0, now) {
+        self.light = match light {
             // Keep a little room, because one cell can hide larger changes.
             Some(swing) => self.light.min(0.8 * LIGHT / swing),
             // Equal steps of the square root look about equal.
-            None => (self.light.sqrt() + back).min(1.).powi(2),
+            None => (self.light.sqrt() + light_back).min(1.).powi(2),
         };
-        self.color = match self.flashing(1, now) {
+        self.color = match color {
             Some(_) => self.color.min(0.5),
-            None => (self.color + back).min(1.),
+            None => (self.color + color_back).min(1.),
         };
         self.soften(picture)
     }
@@ -249,7 +270,15 @@ impl Limiter {
                 area.side = side;
                 area.changes.rotate_right(1);
                 area.changes[0] = now;
-                area.flashes |= now - area.changes[CHANGES - 1] < 1.;
+                // After a gap, changes in different parts of a moving
+                // image can arrive together while catching up. Start one
+                // change earlier if this burst already had a rapid pair
+                // of opposing changes and a return. Keep slow blinks out.
+                let burst = &area.changes[..CHANGES - 1];
+                let catching_up = now - self.last >= MOMENT
+                    && now - burst[burst.len() - 1] < 1.
+                    && burst.windows(3).any(|w| w[0] - w[2] < QUIET);
+                area.flashes |= catching_up || now - area.changes[CHANGES - 1] < 1.;
             }
             area.flashes &= now - area.changes[0] < QUIET;
             if area.flashes {
@@ -300,4 +329,4 @@ fn span(at: usize, parts: usize, size: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

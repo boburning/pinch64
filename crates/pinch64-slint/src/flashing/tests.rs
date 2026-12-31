@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use std::time::Duration;
 
 /// Test pictures are drawn for this size and keep every second pixel.
 const W: usize = 320;
@@ -10,6 +11,14 @@ type Rgb = [u8; 3];
 /// Judge shown pictures per pixel. It shares no code or grid with the limiter.
 /// Returns the most flashes in any second, for luminance and saturated red.
 fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
+    judge_at(pictures, |i| {
+        Duration::from_nanos(i as u64 * 1_000_000_000 / 60)
+    })
+}
+
+pub(crate) fn judge_at(pictures: &[Vec<Rgb>], time: impl Fn(usize) -> Duration) -> [usize; 2] {
+    const SECOND: Duration = Duration::from_secs(1);
+    const TOGETHER: Duration = Duration::from_millis(50);
     // Every fourth pixel each way: 40 by 30, and windows of a third of that.
     const X: usize = 40;
     const Y: usize = 30;
@@ -39,10 +48,11 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
     let mut worst = [0; 2];
     for (red, worst) in [false, true].into_iter().zip(&mut worst) {
         // For each pixel its extreme, direction and the pictures of its changes.
-        let mut track = vec![(None::<[f64; 4]>, 0i8, Vec::<usize>::new()); X * Y];
+        let mut track = vec![(None::<[f64; 4]>, 0i8, Vec::<Duration>::new()); X * Y];
         // For each window whether it changes now, down and up, and when it did.
-        let mut windows = vec![([false; 2], [Vec::<usize>::new(), Vec::new()]); 5 * 10];
+        let mut windows = vec![([false; 2], [Vec::<Duration>::new(), Vec::new()]); 5 * 10];
         for (n, picture) in pictures.iter().enumerate() {
+            let n = time(n);
             let mut now = vec![None; X * Y];
             for (at, (extreme, side, changes)) in track.iter_mut().enumerate() {
                 let next = state(picture[(at / X * 4 + 1) * W / 2 + at % X * 4 + 1]);
@@ -70,8 +80,8 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
                 {
                     *extreme = Some(next);
                 }
-                changes.retain(|&then| n - then < 60);
-                now[at] = changes.last().copied().filter(|&then| n - then < 3);
+                changes.retain(|&then| n - then < SECOND);
+                now[at] = changes.last().copied().filter(|&then| n - then < TOGETHER);
             }
             // Changes that a quarter of some window makes together, one way.
             let mut window = windows.iter_mut();
@@ -90,13 +100,13 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
                         let last = events.last().copied();
                         let new = changed
                             .clone()
-                            .filter(|&then| last.is_none_or(|n| then > n + 2));
+                            .filter(|&then| last.is_none_or(|n| then >= n + TOGETHER));
                         let count = changed.count();
                         if count >= 33 && (!*together || new.count() >= 33) {
                             events.push(n);
                         }
                         *together = count >= 33;
-                        events.retain(|&then| n - then < 60);
+                        events.retain(|&then| n - then < SECOND);
                     }
                     // A flash goes there and back.
                     *worst = (*worst).max(events[0].len().min(events[1].len()));
@@ -123,7 +133,7 @@ fn run(pictures: &[Vec<Rgb>]) -> Vec<Vec<Rgb>> {
         .collect()
 }
 
-fn paint(count: usize, color: impl Fn(usize, usize, usize) -> Rgb) -> Vec<Vec<Rgb>> {
+pub(crate) fn paint(count: usize, color: impl Fn(usize, usize, usize) -> Rgb) -> Vec<Vec<Rgb>> {
     (0..count)
         .map(|n| {
             let rows = (0..H).step_by(2);
@@ -134,7 +144,7 @@ fn paint(count: usize, color: impl Fn(usize, usize, usize) -> Rgb) -> Vec<Vec<Rg
         .collect()
 }
 
-fn gray(luminance: f64) -> Rgb {
+pub(crate) fn gray(luminance: f64) -> Rgb {
     let v = if luminance <= 0.0031308 {
         luminance * 12.92
     } else {
@@ -144,7 +154,7 @@ fn gray(luminance: f64) -> Rgb {
 }
 
 /// Hills, sky and trees that move past.
-fn scene(n: usize, x: usize, y: usize) -> Rgb {
+pub(crate) fn scene(n: usize, x: usize, y: usize) -> Rgb {
     let x = x + 2 * n;
     let hill = 130. + 30. * (x as f64 / 47.).sin();
     if (x % 61) < 9 && y > 90 {
@@ -157,7 +167,7 @@ fn scene(n: usize, x: usize, y: usize) -> Rgb {
 }
 
 /// On for the first half of each period.
-fn on(n: usize, hertz: f64) -> bool {
+pub(crate) fn on(n: usize, hertz: f64) -> bool {
     (n as f64 * hertz / 60. + 1e-9).fract() < 0.5
 }
 
