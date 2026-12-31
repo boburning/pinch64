@@ -187,12 +187,16 @@ whether the loudspeaker made sound or how it sounded.
    and `dumpsys media.audio_flinger` readings a few seconds apart.
    Bracket each reading with the phone's wall time and uptime. Reject
    clock jumps. Keep diagnostics private and report only aggregate results.
-2. During a steady scene, match the game's PID, UID, session and port to
-   the sole active track. Require unmuted playback, a stable gain and a
-   speaker-only route. Check that writes and frames advance on the same
-   output thread. Reject intervals with other players or interruptions
-   in the playback event history. After Home and return, identify the
-   track again before comparing levels.
+2. Choose a steady scene and let touch sounds drain. Leave the phone
+   untouched throughout each pair of readings. The speaker stream is
+   shared. Snapshots and playback history can miss brief sounds,
+   including [system effects](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r1/services/core/java/com/android/server/audio/AudioService.java#2181).
+   Discard intervals with any known competing sound or interruption.
+   Check the playback history and match the game's PID, UID, session
+   and port to the sole active track. Require unmuted playback, stable
+   gain and a speaker-only route. Check that writes and frames advance
+   on the same output thread. After Home and return, identify the track
+   again before comparing levels.
 3. Under that thread's `Hal stream dump`, use only fresh timestamped rows
    of the 50 ms [signal power history](https://android.googlesource.com/platform/system/media/+/refs/tags/android-17.0.0_r1/audio_utils/PowerLog.cpp#59)
    from the second reading. Keep row timestamps inside the gap between
