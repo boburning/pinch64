@@ -454,6 +454,50 @@ fn untimed_blocks_match_single_steps_on_generated_microcode() {
     assert!(!VECTOR_ARITHMETIC || stats.promotions > 10, "{stats:?}");
 }
 
+/// A slice can resume in the middle of a loop, including on its delay
+/// slot. Reuse the same cache across cuts, IMEM edits and restores.
+#[test]
+fn short_slices_resume_inside_a_hot_loop() {
+    let start = loaded(
+        &[
+            i_type(9, 1, 1, 1), // addiu r1, r1, 1
+            i_type(9, 2, 2, 3),
+            0x4a01_18d0, // vadd v3, v3, v1
+            0x0800_0000, // j 0
+            i_type(9, 3, 3, 5),
+        ],
+        0,
+    );
+    let mut changed = start.clone();
+    assert!(changed.write_local_word(PhysicalAddress(0x0400_1010), i_type(9, 3, 3, 7)));
+    let mut blocks = enabled();
+    for image in [&start, &changed, &start] {
+        for cut in 1..=5 {
+            let mut saved = image.clone();
+            for _ in 0..cut {
+                saved.step_untimed(&mut NoLocalDpc).unwrap();
+            }
+            for words in 0..=10 {
+                let mut expected = saved.clone();
+                for _ in 0..words {
+                    expected.step_untimed(&mut NoLocalDpc).unwrap();
+                }
+                let mut actual = saved.clone();
+                assert_eq!(actual.run_untimed(words, false, &mut blocks), words);
+                assert_eq!(digest(&actual), digest(&expected), "{cut}, {words}");
+                end_cold_starts(&mut blocks);
+            }
+        }
+    }
+    // A resumed four-word suffix can run without ever reaching the
+    // original loop entry during the slice.
+    let mut resumed = start;
+    resumed.step_untimed(&mut NoLocalDpc).unwrap();
+    let before = blocks.stats().block_words;
+    assert_eq!(resumed.run_untimed(4, false, &mut blocks), 4);
+    assert_eq!(blocks.stats().block_words - before, 4);
+}
+
 /// A halted RSP and one in single-step run nothing here.
 #[test]
 fn a_stopped_rsp_runs_no_untimed_word() {
