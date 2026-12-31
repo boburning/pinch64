@@ -780,7 +780,7 @@ fn exact_timing() -> Value {
 /// The fixed costs of the fast engine's current profile, in guest clocks.
 fn fast_profile() -> Value {
     serde_json::json!({
-        "name": "fast", "version": 5,
+        "name": "fast", "version": 6,
         "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
@@ -937,7 +937,7 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     let exact_text = std::fs::read_to_string(&exact).unwrap();
     let text = std::fs::read_to_string(&fast).unwrap();
     assert!(!exact_text.contains("timing"));
-    assert_eq!(text.lines().nth(4), Some("timing fast 5"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 6"));
 
     for extra in [&[][..], &["--roundtrip-after", "2"]] {
         let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
@@ -956,16 +956,16 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let earlier = text.replacen("timing fast 5", "timing fast 4", 1);
+    let earlier = text.replacen("timing fast 6", "timing fast 5", 1);
     let earlier = scratch.file("earlier.movie", earlier.as_bytes());
-    let later = text.replacen("timing fast 5", "timing fast 6", 1);
+    let later = text.replacen("timing fast 6", "timing fast 7", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
-        (fast.as_str(), &[][..], "fast 5", "exact 1"),
-        (&exact, &["--fast"], "exact 1", "fast 5"),
-        (earlier.to_str().unwrap(), &["--fast"], "fast 4", "fast 5"),
-        (later.to_str().unwrap(), &["--fast"], "fast 6", "fast 5"),
-        (later.to_str().unwrap(), &[], "fast 6", "exact 1"),
+        (fast.as_str(), &[][..], "fast 6", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 6"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 5", "fast 6"),
+        (later.to_str().unwrap(), &["--fast"], "fast 7", "fast 6"),
+        (later.to_str().unwrap(), &[], "fast 7", "exact 1"),
     ] {
         let saved = path("refused.state");
         let state_out = format!("4={saved}");
@@ -7622,6 +7622,22 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     assert_eq!(replay["movie"]["result"], "complete");
     assert_eq!(replay["movie"]["matched"], 2);
     assert_eq!(replay["paks"], recorded["paks"]);
+    // Earlier v2 cold mounts use exactly this start. The CLI still
+    // verifies across builds and reports the different core identity.
+    assert!(text.starts_with("pinch64-movie 2\n"));
+    let legacy = text.replacen(
+        text.lines().nth(1).unwrap(),
+        &format!("core {}", "ab".repeat(32)),
+        1,
+    );
+    let legacy = scratch.file("legacy.movie", legacy.as_bytes());
+    let (output, replay) = run_json(
+        &rom,
+        &[["--movie", legacy.to_str().unwrap()].as_slice(), &paks].concat(),
+    );
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["core"]["same"], false);
+    assert_eq!(replay["movie"]["matched"], 2);
     // Without a Pak, or with another save file, the start differs and the
     // replay is refused before boot. The file's bytes are its identity, so
     // the same RAM and registers written at another time differ too.
@@ -7714,7 +7730,7 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
 }
 
 #[test]
-fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
+fn an_empty_transfer_pak_reports_no_cartridge_and_replays() {
     let scratch = Scratch::new("empty-transfer-pak");
     let rom = scratch.file("tpak.z64", &transfer_pak_image());
     let rom_path = rom.to_str().unwrap();
@@ -7795,8 +7811,7 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
     );
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert_eq!(json["verify_trace"]["divergence"]["request"], 0);
-    // A start names a Pak only by its cartridge, so movies and declared
-    // starts refuse an empty one, and it takes no save.
+    // Empty is distinct from absent and takes no save.
     let movie = scratch.0.join("plain.movie");
     let (output, json) = run_json(
         &rom,
@@ -7814,19 +7829,31 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
     let save = scratch.file("save.sav", &[0; 0x2000]);
     let save_path = format!("1={}", save.to_str().unwrap());
     let empty_movie = scratch.0.join("empty.movie");
+    for option in ["--movie-out", "--movie"] {
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--transfer-pak",
+                "1=none",
+                option,
+                empty_movie.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+    }
+    assert!(
+        std::fs::read_to_string(&empty_movie)
+            .unwrap()
+            .contains("transfer none")
+    );
     for (extra, reason) in [
         (
-            ["--movie-out", empty_movie.to_str().unwrap()].as_slice(),
-            "--movie-out cannot name the empty Transfer Pak in port 1",
+            ["--movie", movie.to_str().unwrap()].as_slice(),
+            "transfer none",
         ),
-        (
-            &["--movie", movie.to_str().unwrap()],
-            "--movie cannot name the empty Transfer Pak in port 1",
-        ),
-        (
-            &["--input", plain.to_str().unwrap()],
-            "omit --transfer-pak PORT=none",
-        ),
+        (&["--input", plain.to_str().unwrap()], "transfer none"),
         (
             &["--game-boy-save", &save_path],
             "--game-boy-save 1 needs a Game Boy cartridge",
@@ -7864,7 +7891,6 @@ fn an_empty_transfer_pak_reports_no_cartridge_and_refuses_movies() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(reason), "{extra:?}: {stderr}");
     }
-    assert!(!empty_movie.exists());
 }
 
 /// Port 4 frames for the Snap Station guests, at `RDP_LIST`: the status

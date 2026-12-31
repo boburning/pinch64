@@ -428,6 +428,14 @@ impl Machine {
         self.rsp_blocks.prepare(spans);
     }
 
+    /// Wait for the RSP plans that the Fast engine is having compiled, so that
+    /// a tool can rely on the next blocks to run them. Ordinary hosts never
+    /// need to: the guest goes on without a plan just as well.
+    #[cfg(feature = "native-rsp")]
+    pub fn finish_rsp_compilations(&mut self) {
+        self.rsp_blocks.take_made(true);
+    }
+
     /// What [`Self::prepare_rsp_spans`] compiled and how much blocks used.
     #[cfg(feature = "native-rsp")]
     pub fn rsp_prepared(&self) -> crate::RspPrepared {

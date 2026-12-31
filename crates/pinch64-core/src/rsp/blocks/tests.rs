@@ -3,7 +3,7 @@
 //! Compiled blocks against the interpreter on generated microcode: the full
 //! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES, RspIssueStats, RspPrepared, Stage, interpreted};
+use super::{Blocks, Job, MAX_ENTRIES, RspIssueStats, RspPrepared, Stage, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -341,13 +341,44 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
 
-/// Have the fast engine compile every block it has met at its next start.
+/// Have the fast engine ask for every block it has met at its next start.
 fn end_cold_starts(blocks: &mut Blocks) {
     for code in &mut blocks.code {
         if let Stage::Cold(starts) = &mut code.stage {
             *starts = 0;
         }
     }
+}
+
+/// Compile every block the fast engine has met, and wait for the plans.
+fn compile_all(blocks: &mut Blocks) {
+    for index in 0..blocks.code_at.len() {
+        for position in blocks.code_at[index].clone() {
+            if let Stage::Cold(_) = blocks.code[position].stage {
+                blocks.compile(4 * index as u16, position);
+            }
+        }
+    }
+    blocks.take_made(true);
+}
+
+/// Give every block of the fast engine that can have one its larger plan.
+fn promote_all(blocks: &mut Blocks) {
+    for index in 0..blocks.code_at.len() {
+        for &position in &blocks.code_at[index] {
+            let code = &mut blocks.code[position];
+            if code.until_promotion != 0 {
+                code.until_promotion = 0;
+                blocks.compilation.ask(Job {
+                    position,
+                    pc: 4 * index as u16,
+                    words: code.words.clone(),
+                    promote: true,
+                });
+            }
+        }
+    }
+    blocks.take_made(true);
 }
 
 /// Run one program without a pipeline, through windows of random length, and
@@ -438,11 +469,15 @@ fn untimed_blocks_match_single_steps_on_generated_microcode() {
     let mut blocks = enabled();
     for seed in 0..300 {
         compare_untimed(seed, &mut blocks);
+        // Plans arrive meanwhile, and then all are there.
         end_cold_starts(&mut blocks);
         compare_untimed(seed, &mut blocks);
+        compile_all(&mut blocks);
         for code in &mut blocks.code {
             code.until_promotion = code.until_promotion.min(1);
         }
+        compare_untimed(seed, &mut blocks);
+        promote_all(&mut blocks);
         compare_untimed(seed, &mut blocks);
         if seed % 50 == 49 {
             compare(seed, &mut blocks);
@@ -485,7 +520,7 @@ fn short_slices_resume_inside_a_hot_loop() {
                 let mut actual = saved.clone();
                 assert_eq!(actual.run_untimed(words, false, &mut blocks), words);
                 assert_eq!(digest(&actual), digest(&expected), "{cut}, {words}");
-                end_cold_starts(&mut blocks);
+                compile_all(&mut blocks);
             }
         }
     }
@@ -523,11 +558,9 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
     for seed in 0..seeds {
         compare_cold_and_hot(seed, &mut blocks);
         compare_untimed(seed, &mut untimed);
-        end_cold_starts(&mut untimed);
+        compile_all(&mut untimed);
         compare_untimed(seed, &mut untimed);
-        for code in &mut untimed.code {
-            code.until_promotion = code.until_promotion.min(1);
-        }
+        promote_all(&mut untimed);
         compare_untimed(seed, &mut untimed);
     }
     let (blocks, untimed) = (blocks.stats(), untimed.stats());
@@ -660,12 +693,9 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
             assert_eq!(rsp.run_untimed(20, true, &mut blocks), 20);
         }
         assert_eq!(blocks.stats().runs, 0);
-        end_cold_starts(&mut blocks);
+        compile_all(&mut blocks);
         if hot {
-            assert_eq!(start.clone().run_untimed(10, true, &mut blocks), 10);
-            for code in &mut blocks.code {
-                code.until_promotion = code.until_promotion.min(1);
-            }
+            promote_all(&mut blocks);
         }
         // Not taken, taken at the first branch, and at the second.
         for (first, second) in [(0, 0), (1, 0), (0, 1)] {
@@ -726,7 +756,7 @@ fn returning_programs_keep_their_untimed_blocks() {
         }
         if round == 0 {
             assert_eq!(blocks.stats().compiled, 0);
-            end_cold_starts(&mut blocks);
+            compile_all(&mut blocks);
         }
         // A block goes on past its jump, so both hold the program's number.
         assert_eq!(blocks.stats().builds, 2 * u64::from(programs), "{round}");
@@ -761,7 +791,7 @@ fn a_flush_leaves_no_untimed_start_behind() {
         run(&mut blocks, number);
         // Compiling everything would only take longer.
         if !(40..MAX_ENTRIES - 40).contains(&blocks.code.len()) {
-            end_cold_starts(&mut blocks);
+            compile_all(&mut blocks);
             run(&mut blocks, number - 7);
             run(&mut blocks, number);
         }
@@ -773,7 +803,7 @@ fn a_flush_leaves_no_untimed_start_behind() {
         blocks.set_enabled(true);
         for number in numbers {
             run(&mut blocks, number);
-            end_cold_starts(&mut blocks);
+            compile_all(&mut blocks);
             run(&mut blocks, number);
         }
     }
@@ -784,13 +814,13 @@ fn a_flush_leaves_no_untimed_start_behind() {
     let compiled = blocks.stats().compiled;
     for _ in 0..2 {
         run(&mut blocks, 1);
-        end_cold_starts(&mut blocks);
+        compile_all(&mut blocks);
     }
     assert_eq!(blocks.stats().compiled, compiled);
 }
 
 #[test]
-fn the_fast_engine_compiles_a_block_only_after_its_cold_starts() {
+fn the_fast_engine_goes_on_while_a_block_with_enough_starts_compiles() {
     let mut start = Rsp::default();
     for (index, word) in [i_type(9, 2, 2, 1), i_type(9, 3, 3, 1), 0x0800_0000, 0]
         .into_iter()
@@ -807,16 +837,107 @@ fn the_fast_engine_compiles_a_block_only_after_its_cold_starts() {
     assert_eq!(rsp.run_untimed(4 * laps, true, &mut blocks), 4 * laps);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
+    assert!(blocks.compilation.compiler.is_none());
+    // The next start asks, and this thread takes the plan only at a start.
+    assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
+    assert!(matches!(blocks.code[0].stage, Stage::Asked));
+    blocks.take_made(true);
     assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 1, 1));
-    assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 1);
+    assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 2);
+
+    // Without waiting it comes too, sooner or later.
+    let mut blocks = enabled();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while blocks.stats().runs == 0 {
+        assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+        assert!(std::time::Instant::now() < limit);
+    }
 
     // The pipeline model compiles a block at its first start.
     let mut blocks = enabled();
     let clocks = 8;
     assert!(start.clone().try_block(&mut blocks, clocks).is_some());
     assert_eq!(blocks.stats().compiled, 1);
+}
+
+/// The first plan runs on until the larger one is there. A cache dropped
+/// meanwhile gets neither.
+#[test]
+fn a_block_keeps_its_plan_while_the_larger_one_compiles() {
+    let mut start = Rsp::default();
+    for (index, word) in [0x4a01_18d0, 0x4a01_18d0, 0x0800_0000, 0]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(start.write_local_word(address, word)); // vadd v3, v3, v1
+    }
+    start.enable_cpu_clock();
+    assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(4, true, blocks), 4);
+    run(&mut blocks);
+    compile_all(&mut blocks);
+    if !VECTOR_ARITHMETIC {
+        return;
+    }
+    blocks.code[0].until_promotion = 1;
+    run(&mut blocks);
+    let stats = blocks.stats();
+    assert_eq!((stats.runs, stats.promotions), (1, 0));
+    blocks.take_made(true);
+    run(&mut blocks);
+    let stats = blocks.stats();
+    assert_eq!((stats.runs, stats.promotions, stats.sum_words), (2, 1, 2));
+
+    // The pipeline model starts anew, and so does the fast engine after it.
+    let mut blocks = enabled();
+    run(&mut blocks);
+    end_cold_starts(&mut blocks);
+    run(&mut blocks);
+    assert!(blocks.compilation.owed());
+    start.clone().try_block(&mut blocks, 100).unwrap();
+    assert!(blocks.compilation.compiler.is_none());
+    run(&mut blocks);
+    blocks.take_made(true);
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (3, 1, 1));
+}
+
+/// The thread may be compiled code that a frontend unloads after the machine,
+/// so it ends first, whatever is still queued. One that panics leaves its
+/// blocks to the interpreter, and later ones compile at once.
+#[test]
+fn the_compiling_thread_ends_with_its_owner_and_can_fail() {
+    let job = |words: &[u32]| Job {
+        position: 0,
+        pc: 0,
+        words: words.into(),
+        promote: false,
+    };
+    let mut compiler = super::Compiler::start().unwrap();
+    let running = compiler.running.clone();
+    for _ in 0..200 {
+        assert!(compiler.ask(job(&[ADDIU_4; 40])));
+    }
+    drop(compiler);
+    assert_eq!(running.strong_count(), 0);
+
+    let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
+    let mut blocks = enabled();
+    assert_eq!(start.clone().run_untimed(3, true, &mut blocks), 3);
+    // Words that no block covers.
+    assert!(blocks.compilation.ask(job(&[BREAK])));
+    blocks.take_made(true);
+    assert!(!blocks.compilation.owed());
+    end_cold_starts(&mut blocks);
+    let mut rsp = start.clone();
+    assert_eq!(rsp.run_untimed(3, true, &mut blocks), 3);
+    assert_eq!((rsp.registers[4], blocks.stats().runs), (3, 1));
 }
 
 #[test]
@@ -834,11 +955,8 @@ fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     let mut blocks = enabled();
     let words = super::MAX_UNTIMED_WORDS as u64;
     assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
-    end_cold_starts(&mut blocks);
-    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
-    for code in &mut blocks.code {
-        code.until_promotion = code.until_promotion.min(1);
-    }
+    compile_all(&mut blocks);
+    promote_all(&mut blocks);
     let run = |start: &Rsp, blocks: &mut Blocks| {
         let runs = blocks.stats().runs;
         let mut rsp = start.clone();

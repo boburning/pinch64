@@ -335,7 +335,7 @@ impl Emitter<'_, '_> {
         }
         match op {
             0x10 => return self.call_for_word(helper::STATUS, index, exit),
-            0x11 => return self.call_for_word(helper::FLOAT, index, exit),
+            0x11 => return self.call_for_word(helper::float(word), index, exit),
             _ => {}
         }
         let unsigned = i64::from(word as u16);

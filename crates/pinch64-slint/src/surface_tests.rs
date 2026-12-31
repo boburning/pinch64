@@ -1361,6 +1361,23 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     tap(Key::UpArrow);
     tap(Key::Backtab);
     tap(Key::Backtab);
+    let mouse = "N64 Mouse";
+    inside(ui, mouse);
+    within_scroll(ui, "SetupPanel", mouse);
+    assert!(
+        button(ui, mouse)
+            .accessible_description()
+            .unwrap()
+            .contains("Replaces the controller and Pak")
+    );
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    assert_eq!(ui.get_setup().ports.row_data(2).unwrap().pak, Choice::Mouse);
+    within_scroll(ui, "SetupPanel", "Pak 3 · N64 Mouse");
+    action(Act::Accessory, 2, Choice::Auto);
+    for _ in 0..3 {
+        tap(Key::Backtab);
+    }
     let empty = "Transfer Pak, no cartridge";
     inside(ui, empty);
     within_scroll(ui, "SetupPanel", empty);
@@ -4432,7 +4449,7 @@ fn mounted_card_controls() {
     let reminder = || {
         ElementHandle::find_by_accessible_label(
             &ui,
-            "To load the state, use the same Paks on the same controllers as when you saved it.",
+            "To load the state, use the same mouse and Paks on the same ports as when you saved it.",
         )
         .count()
     };

@@ -765,6 +765,29 @@ fn setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports() 
 }
 
 #[test]
+fn mouse_warning_fits_at_double_text() {
+    let ui = compact_setup();
+    ui.set_setup(SetupView {
+        page: SetupPage::Accessory,
+        key: "mouse".into(),
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    for _ in 0..2 {
+        setup_tap(&ui, slint::platform::Key::Backtab);
+    }
+    within_scroll(&ui, "SetupPanel", "N64 Mouse");
+    let mouse = button(&ui, "N64 Mouse");
+    assert!(
+        mouse
+            .accessible_description()
+            .unwrap()
+            .contains("Replaces the controller and Pak")
+    );
+    ui.hide().unwrap();
+}
+
+#[test]
 fn compact_setup_shows_the_chosen_pak_in_both_directions() {
     use slint::platform::Key;
     let ui = compact_setup();
@@ -793,7 +816,7 @@ fn compact_setup_shows_the_chosen_pak_in_both_directions() {
             "⟦Båçk··⟧"
         };
         inside(&ui, back);
-        for _ in 0..2 {
+        for _ in 0..3 {
             tap_key(&ui, Key::Backtab);
             draw(&ui, true);
         }

@@ -113,8 +113,9 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
         "required RSP segment did not run"
     );
 
-    // Replacing a compiled plan needs both its original helpers and at
-    // least one generated vector word. Scalar calls cover distinct words.
+    // Replacing a compiled plan needs its original helpers, and a generated
+    // vector word needs such a replacement. The Fast engine can finish a plan
+    // that never runs. Scalar calls cover distinct words.
     let promotions = counter("promotions");
     let vectors: i128 = VECTORS.into_iter().map(counter).sum();
     let compiled = counter("compiled");
@@ -125,11 +126,10 @@ fn validate(stats: &Value, mode: Option<Mode>, require_segment: bool) -> Result<
     ensure!(
         (enabled || !host_busy)
             && (runs > 0) == (clocks > 0)
-            && (runs > 0) == (initial > 0)
+            && (runs == 0 || initial > 0)
             && initial <= counter("builds")
-            && compiled <= runs
-            && promotions <= initial.min(vectors).min(helpers)
-            && (vectors > 0) == (promotions > 0)
+            && promotions <= initial.min(helpers)
+            && (vectors == 0 || promotions > 0)
             && (stats.get("promotions").is_none() || calls <= runs)
             && runs <= host_min + helpers
             && (runs * 2).max(host_min + helpers) <= words

@@ -1165,9 +1165,16 @@ slot, so `--pak-change` cannot name its port.
 `--transfer-pak PORT=none` inserts a Transfer Pak with no cartridge (give a
 ROM file named `none` as `./none`). JSON `paks` reports it as
 `{"kind": "transfer_pak", "changed": false}`, with no `rom_sha256`. It takes
-no save. A start can name a Pak only by its cartridge, so an empty Pak
-refuses `--movie`, `--movie-out` and scripts that declare a start;
-`--verify-trace` checks it through the machine state.
+no save. A start names it as `transfer none`.
+
+A desktop restart can retain more than a cold mount. After `gbsave SHA256`,
+`gbclock N` gives the guest ticks into the second (0–93,749,999) and
+selects the latched registers from the 48-byte footer. Alternatively
+`volatile` identifies a copy of unbacked RAM. Supply the numbered
+`portN.sav` copy with `--game-boy-save` in either case. These two markers
+and `transfer none` require the first line `pinch64-movie 2 transfer-restart`
+so older players report a version mismatch. Existing starts keep the
+original header and cold-mount semantics.
 
 ### Voice unit, mouse, Bio Sensor and Snap Station
 
@@ -1719,7 +1726,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 5`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 6`,
 the name and version of the [timing profile](#guest-timing) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2276,9 +2283,11 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 5 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 6 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
 
-Fast 5 synchronizes the RSP and devices before a CPU write to MI_INTR_MASK.
+Fast 6 also checks for interrupts from a running RSP before Status writes
+or ERET change whether the CPU can take them. Fast 5 added synchronization
+before a CPU write to MI_INTR_MASK.
 The fixed costs are unchanged. Older Fast states and movies need their original
 profile. Exact remains at version 1.
 
@@ -3285,7 +3294,11 @@ Check that the guest reports agree after removing the optional top-level
 To see where RSP compilation falls, add `--rsp-requests` with
 `--format json`. Each `fields[]` entry then has `rsp_blocks` with that
 request's `compiled` plans, including replacements, and `compilation_ns`,
-the host time in RSP compiler calls. Text output omits them. Times vary
+the host time in RSP compiler calls. The fast engine compiles on another
+thread and goes on without the plan meanwhile. Its plans and their time
+count in the request that takes them over, which does not wait for them, and
+plans still on their way at the end of the run do not count. Text output
+omits them. Times vary
 between runs. Without the option the report is unchanged.
 
 To prepare RSP plans before they are needed, record a run with
@@ -3300,7 +3313,7 @@ later run with `--rsp-prepare FILE` (repeatable) compiles initial plans for
 those sequences before the first request. A block whose covered words equal
 one uses that plan once instead of compiling, after the same live IMEM,
 entry pipeline and clock checks. The fast engine compiles, records and uses
-plans only after a block's 1,024th start. JSON `rsp_prepare` gives `status`. When it
+plans only after a block's 1,024th start, and a prepared plan runs at once. JSON `rsp_prepare` gives `status`. When it
 is `prepared`, it also gives the `spans` offered (repeats of a waiting plan
 count once), the plans `compiled`, the spans `refused` (linking, too short
 or long for a block, words a block cannot cover, or past 4,096 waiting

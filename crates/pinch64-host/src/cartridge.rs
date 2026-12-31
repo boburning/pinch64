@@ -2234,6 +2234,12 @@ impl CartridgeSession {
         self.machine.prepare_rsp_spans(spans);
     }
 
+    /// See [`Machine::finish_rsp_compilations`].
+    #[cfg(feature = "native-rsp")]
+    pub fn finish_rsp_compilations(&mut self) {
+        self.machine.finish_rsp_compilations();
+    }
+
     /// Track successful RSP issues across subsequent requests and restores.
     #[cfg(feature = "native-rsp")]
     pub fn enable_rsp_issue_stats(&mut self) {

@@ -1167,6 +1167,16 @@ impl Rdp {
         Ok((passes, rotations))
     }
 
+    /// Report the 1 KiB pages copied into mirrored RDRAM since creation.
+    /// Imported RDRAM has no copies.
+    #[doc(hidden)]
+    pub fn mirror_uploads(&self) -> Result<u64, RdpError> {
+        let mut pages = 0;
+        // SAFETY: raw and the output pointer remain live throughout the call.
+        check(unsafe { ffi::p64_rdp_mirror_uploads(self.raw(), &mut pages) })?;
+        Ok(pages)
+    }
+
     /// Enqueues a render-pass flush and GPU submission before the next
     /// commands. The usual host memory access waits for enqueued work.
     pub fn flush_commands(&mut self) -> Result<(), RdpError> {
@@ -1470,6 +1480,13 @@ impl RdramAccess<'_> {
         let tail_start = start + 4 * body.len();
         for (offset, &byte) in tail.iter().enumerate() {
             words[host_index(tail_start + offset)] = byte;
+        }
+        if let Some(raw) = self.raw {
+            // SAFETY: the renderer outlives this guard, which holds host
+            // access. The range was checked above.
+            let status =
+                unsafe { ffi::p64_rdp_mark_host_write(raw.as_ptr(), address, bytes.len()) };
+            debug_assert_eq!(status, ffi::OK);
         }
         Some(())
     }

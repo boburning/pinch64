@@ -1199,7 +1199,7 @@ functions and the relocation fields above. It compiles functions wholly
 inside KSEG0, the KSEG1 alias of possible RDRAM (`a0000000` through
 `a07fffff`), or TLB space (below `80000000` or from `c0000000`).
 Direct entries check installed memory and read permissions through the
-actual segment. Fast 5 charges the same instruction line fills through
+actual segment. Fast 6 charges the same instruction line fills through
 either alias. Exact steps retain their bus costs.
 The JSON `functions` and `words` totals include all three kinds and
 `mapped_functions` counts the TLB kind. When `left_out` is nonzero,
@@ -1214,7 +1214,7 @@ function can span several entries. Two variants count separately in the input to
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
-profile and Clang version output. Its `profile` records `fast 5`, the same
+profile and Clang version output. Its `profile` records `fast 6`, the same
 name and version as the interpreted machine. The `index` lists the SHA-256
 of the complete plan and then the library names without extensions. Each
 `.functions` file records the version, the words for each exported function in order
@@ -1603,14 +1603,14 @@ uneven stops, independently computed answers and the complete recording.
 
 A shallow plan can leave functions out. The
 [omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
-runs in the same Fast v5 machine. Its arithmetic runs in the interpreter
+runs in the same Fast v6 machine. Its arithmetic runs in the interpreter
 and a device read takes a reference step. A timer armed by the caller
 can fire in the callee. The guest handler changes the MI masks before
 the read, then the callee returns to generated code. Check the actual
 retirement paths on both sides, the ordered recording, device-free
 replay and continuation from a checkpoint with the timer armed.
 
-Fast v5 sees a guest store to code immediately. If the callee changes
+Fast v6 sees a guest store to code immediately. If the callee changes
 the next target, the old part must fail its word check even after a
 successful earlier call. An unsupported word still stops at that word.
 This fallback neither changes timing profiles nor transfers state to
@@ -1890,7 +1890,7 @@ Call `CartridgeCpu::start_bus_log` with a private writer. The first
 segment starts at takeover or immediately on an active CPU. It contains
 CPU state and all installed RDRAM. **Treat the entire stream as private
 guest data.** Keep it, the identity and any traces outside Git. Use
-trusted inputs from the same build. Recording covers the Fast v5
+trusted inputs from the same build. Recording covers the Fast v6
 profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
 The stream omits the exact boot interval.
 
@@ -2301,7 +2301,7 @@ byte order or repeat `--derived-image` with the original derived bytes.
 ```
 
 The builder checks the bytes against the separate report, including the
-runtime source identity. It requires Fast v5 with the recorded costs and
+runtime source identity. It requires Fast v6 with the recorded costs and
 100% drawing. It rebuilds the original map, regenerates the plan and
 compares both byte digests. Keep the seed recipe yourself. Different
 recipes can produce identical bytes. These checks cannot authenticate
@@ -2362,7 +2362,7 @@ word after 64 occurrences. Two or three files are the intended use.
 
 For the public check on Linux x86-64, use a one-field exact recording
 to build the seed and a two-field exact recording as a fixed route. On
-the same cartridge the Fast v5 research run reaches a new indirect call.
+the same cartridge the Fast v6 research run reaches a new indirect call.
 The check isolates its new function, executes it live and in replay, and
 changes one word to check stale-code refusal.
 
@@ -2445,7 +2445,7 @@ Keep the JSON, inputs and work directory private. The tool removes
 `PINCH64*` settings from child environments and builds the plan once
 with the same Rust map reader. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
-Each live report must declare Fast v5 with full drawing cost, 3 half
+Each live report must declare Fast v6 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
 quarter ticks) per burst instruction. The receipt must name this same
 contract. Successful replay must report untimed execution and return

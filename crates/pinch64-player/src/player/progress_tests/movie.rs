@@ -301,7 +301,7 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
     let other_engine = if let Some(line) = timing {
         text.replace(&format!("{line}\n"), "")
     } else {
-        text.replace("program ", "timing fast 5\nprogram ")
+        text.replace("program ", "timing fast 6\nprogram ")
     };
     let core = text.lines().nth(1).unwrap();
     let program = text.lines().find(|l| l.starts_with("program ")).unwrap();
@@ -408,5 +408,179 @@ fn solo_movie_ends_before_changing_the_timeline_or_accessory() {
             pinch64_host::trace_line(0, &digest, None, &[])
         );
         player.finish().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan and PINCH64_MOVIE_VERIFIER"]
+fn solo_movies_keep_transfer_pak_progress_separate() {
+    use pinch64_host::sha256_hex;
+    let _lock = desktop_io_test();
+    let verifier = std::env::var_os("PINCH64_MOVIE_VERIFIER").unwrap();
+    let scratch = Scratch::new("transfer-movie");
+    let gb = scratch.0.join("timer.gb");
+    let mut timer = vec![0; 0x8000];
+    timer[0x147] = 0x10;
+    timer[0x149] = 2;
+    fs::write(&gb, &timer).unwrap();
+    let hash = sha256_hex(&timer);
+    for channel in 0..4 {
+        let profile = scratch.0.join(channel.to_string());
+        fs::create_dir(&profile).unwrap();
+        let game = profile.join("counter.z64");
+        let mut code = guest::vi_ntsc(0x2000);
+        code.extend(guest::count_game_boy(channel, 0xe00, 0x1000));
+        code.extend([0x1000_ffff, 0]);
+        assert!(code.len() <= 0xa00 / 4);
+        code.resize(0xa00 / 4, 0);
+        code.extend(guest::game_boy_counter_frames(channel as usize));
+        code.resize(0xc40 / 4, 0);
+        let mut image = guest::rom(code);
+        image[0x3f] = 0;
+        fs::write(&game, image).unwrap();
+        let mut player = Player::new(|| {}).unwrap();
+        for port in 0..4 {
+            player.set_presence(port, Presence::Connected);
+            assert!(player.set_transfer_pak(port, (port == channel as usize).then(|| gb.clone())));
+        }
+        assert!(player.open(game.clone(), profile.clone(), true, false));
+        let opened = wait_for(&mut player, &|v| v.pending == Pending::None);
+        assert_eq!(opened.phase, Phase::Paused, "{:?}", opened.problem);
+        let play = |player: &mut Player| {
+            command(player, Action::Resume);
+            advance(player, 0);
+            advance(player, 1);
+            advance(player, 2);
+            command(player, Action::Pause)
+        };
+        // Let the running clock pass its initial latch on port 1.
+        let first = if channel == 0 {
+            command(&mut player, Action::Resume);
+            wait_for(&mut player, &|v| {
+                v.guest_ticks > pinch64_core::GUEST_TICKS_PER_SECOND
+            });
+            command(&mut player, Action::Pause)
+        } else {
+            play(&mut player)
+        };
+        let live = profile.join("gameboy").join(format!("{hash}.sav"));
+        assert_eq!(fs::read(&live).unwrap()[0], 1);
+        assert_eq!(
+            command(&mut player, Action::RecordMovie).movie,
+            MovieStatus::Recording
+        );
+        let paused = play(&mut player);
+        assert_eq!(
+            command(&mut player, Action::StopMovie).movie,
+            MovieStatus::Saved(1)
+        );
+        let ordinary = fs::read(&live).unwrap();
+        assert_eq!(ordinary[0], 2);
+        let dir = profile.join("movies/1");
+        let port = channel + 1;
+        let copy = dir.join(format!("port{port}.sav"));
+        let initial = fs::read(&copy).unwrap();
+        assert_eq!(initial[0], 1);
+        let movie = dir.join("input.movie");
+        let text = fs::read_to_string(&movie).unwrap();
+        let second = pinch64_core::GUEST_TICKS_PER_SECOND;
+        assert_eq!(u64::from(initial[8192]), first.guest_ticks / second);
+        assert_eq!(initial[8192 + 20], 0);
+        let ticks = first.guest_ticks % second;
+        assert_ne!(ticks, 0);
+        assert!(
+            text.contains(&format!(
+                "transfer {hash} gbsave {} gbclock {ticks}",
+                sha256_hex(&initial)
+            )),
+            "{text}"
+        );
+        assert_eq!(text.matches("transfer none").count(), 3);
+        let mut verify = std::process::Command::new(&verifier);
+        verify
+            .args([
+                "cartridge",
+                "run",
+                "--format",
+                "json",
+                "--render",
+                "--movie",
+            ])
+            .arg(&movie);
+        for p in 1..=4 {
+            verify.arg("--transfer-pak").arg(if p == port {
+                format!("{p}={}", gb.display())
+            } else {
+                format!("{p}=none")
+            });
+        }
+        if text.contains("start boot expansion-pak") {
+            verify.arg("--expansion-pak");
+        }
+        if text.contains("\ntiming fast ") {
+            verify.arg("--fast");
+        }
+        let output = verify
+            .arg("--game-boy-save")
+            .arg(format!("{port}={}", copy.display()))
+            .arg(&game)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{text} {} {}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let compact = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .collect::<String>();
+        let digest = text
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        assert!(compact.contains("\"result\":\"complete\""), "{compact}");
+        assert!(
+            compact.contains(&format!("\"state_digest\":\"{digest}\"")),
+            "{compact}"
+        );
+        command(&mut player, Action::WatchMovie(1));
+        let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
+        assert_eq!(done.movie, MovieStatus::Complete);
+        assert_eq!(done.guest_ticks, paused.guest_ticks);
+        assert_eq!(fs::read(&copy).unwrap(), initial);
+        // A different cartridge identity must fail before running a request.
+        fs::write(&movie, text.replace(&hash, &"0".repeat(64))).unwrap();
+        assert_eq!(
+            command(&mut player, Action::WatchMovie(1)).movie,
+            MovieStatus::TransferPak
+        );
+        fs::write(&movie, text).unwrap();
+        fs::remove_file(&copy).unwrap();
+        for (bytes, reason) in [
+            (None, MovieStatus::TransferPak),
+            (Some(ordinary.clone()), MovieStatus::TransferPak),
+            (
+                Some(vec![0; pinch64_host::game_boy_save::MAX_SAVE_BYTES + 1]),
+                MovieStatus::TooLarge,
+            ),
+        ] {
+            if let Some(bytes) = bytes {
+                fs::write(&copy, bytes).unwrap();
+            }
+            assert_eq!(command(&mut player, Action::WatchMovie(1)).movie, reason);
+        }
+        assert_eq!(fs::read(&live).unwrap(), ordinary);
+        player.finish().unwrap();
+        let closed = fs::read(&live).unwrap();
+        assert_eq!(closed[0], 2);
+        assert_eq!(
+            u64::from(closed[8192]),
+            (first.guest_ticks + paused.guest_ticks) / second
+        );
+        eprintln!("port {port} matched at {ticks} ticks into the second");
     }
 }

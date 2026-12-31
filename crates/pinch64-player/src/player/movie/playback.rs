@@ -72,7 +72,8 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
     if !text.starts_with("pinch64-movie ") || !text.ends_with('\n') {
         return Err(Damaged);
     }
-    if text.lines().next() != Some(pinch64_host::movie::HEADER) {
+    use pinch64_host::movie::{HEADER, TRANSFER_HEADER};
+    if !matches!(text.lines().next(), Some(HEADER | TRANSFER_HEADER)) {
         return Err(WrongVersion);
     }
     // Bound allocations before the general parser collects owned rows. A
@@ -98,6 +99,9 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
         .collect();
     if movie.core() != schema {
         return Err(WrongVersion);
+    }
+    if movie.devices().mouse.is_some() {
+        return Err(Mouse);
     }
     if movie.drive().is_some()
         || movie.devices() != &Default::default()
@@ -149,6 +153,9 @@ impl Playback {
         let dir = root.join(number.to_string());
         if !plain(root, true) || !plain(&dir, true) {
             return Err(Unreadable);
+        }
+        if game.machine().mouse_port().is_some() {
+            return Err(Mouse);
         }
         let bytes = read(dir.join("input.movie"), MAX_BYTES)?;
         let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?)?;
@@ -213,6 +220,33 @@ impl Playback {
                         bytes.try_into().map_err(|_| Media)?,
                     ))
                 }
+                (Some(Pak::EmptyTransfer), PakChoice::Transfer)
+                    if transfer_pak(game, port) == Some(None) =>
+                {
+                    Some(Accessory::TransferPak(None))
+                }
+                (
+                    Some(pak @ (Pak::Transfer { .. } | Pak::TransferRestart { .. })),
+                    PakChoice::Transfer,
+                ) => {
+                    use pinch64_host::game_boy_save::{MAX_SAVE_BYTES, mount_recorded};
+                    let cart = transfer_pak(game, port).flatten().ok_or(TransferPak)?;
+                    let bytes = if matches!(pak, Pak::Transfer { save: None, .. }) {
+                        None
+                    } else {
+                        Some(
+                            read(dir.join(format!("port{}.sav", port + 1)), MAX_SAVE_BYTES)
+                                .map_err(|e| if e == TooLarge { TooLarge } else { TransferPak })?,
+                        )
+                    };
+                    let cart = mount_recorded(cart.rom(), bytes.as_deref(), pak)
+                        .map_err(|_| TransferPak)?;
+                    Some(Accessory::TransferPak(Some(cart)))
+                }
+                (
+                    Some(Pak::EmptyTransfer | Pak::Transfer { .. } | Pak::TransferRestart { .. }),
+                    _,
+                ) => return Err(TransferPak),
                 (Some(Pak::Rumble), PakChoice::Rumble) => Some(Accessory::RumblePak),
                 (None, PakChoice::NoPak) => None,
                 _ => return Err(WrongHardware),

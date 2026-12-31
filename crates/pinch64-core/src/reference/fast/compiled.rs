@@ -28,11 +28,16 @@ const PAGE: usize = 4096;
 /// code.
 const LINE: usize = 32;
 const WAYS: usize = 8192;
-/// Transfers to an address before its function is asked for.
-const BUSY: u16 = 2000;
+/// Transfers to an address before its function is asked for. Compiling a word
+/// takes a Steam Deck about 45 us, and compiled code saves it 1.5 to 3.5 ns an
+/// instruction, so most code never earns back the time to compile it. In the
+/// first half to two minutes of six commercial games this compiles 30 to 53% of
+/// the words that 2,000 transfers would, which run 72 to 97% of the
+/// instructions.
+const BUSY: u16 = 16_000;
 /// An address whose code can't be compiled counts for up to this many times
 /// longer, as a power of two, before each next try.
-const MOST_PATIENCE: u16 = 5;
+const MOST_PATIENCE: u16 = 2;
 /// How far before a busy address its function can begin.
 const LOOK_BACK: u32 = 4 * 1000;
 /// Versions of the code at one start. Data that keeps changing would otherwise
@@ -483,6 +488,13 @@ impl Compiled {
         true
     }
 
+    fn busy(&self) -> u16 {
+        match self.mode {
+            CpuCompilation::Check => BUSY / 64,
+            _ => BUSY,
+        }
+    }
+
     /// Whether code starts at a PC that control went to. If not, that counts.
     /// `called`: by a call.
     #[inline(always)]
@@ -490,13 +502,10 @@ impl Compiled {
         if self.at(pc, ram, map).is_some() {
             return true;
         }
+        let busy = self.busy();
         let way = &mut self.ways[way(pc as u32)];
         way.heat = way.heat.saturating_add(1);
         let heat = way.heat;
-        let busy = match self.mode {
-            CpuCompilation::Check => BUSY / 8,
-            _ => BUSY,
-        };
         let asks = heat >= busy << way.patience;
         // Once in a while is enough for what is busy.
         if called && heat % 8 == 1 {

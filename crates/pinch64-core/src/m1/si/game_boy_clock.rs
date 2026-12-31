@@ -163,6 +163,22 @@ impl Rtc {
         }
     }
 
+    pub(super) fn latched(&self) -> [u8; 5] {
+        self.latched
+    }
+
+    pub(super) fn set_latched(&mut self, registers: [u8; 5]) -> bool {
+        if registers[0] >= 64
+            || registers[1] >= 64
+            || registers[2] >= 32
+            || registers[4] & !(1 | HALT | DAY_CARRY) != 0
+        {
+            return false;
+        }
+        self.latched = registers;
+        true
+    }
+
     /// The running counters at `time`, or as of the anchor for an earlier
     /// time.
     pub(super) fn at(&self, time: GuestTime) -> GameBoyClock {

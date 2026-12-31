@@ -97,7 +97,7 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number.
-const PROFILE: u8 = 5;
+const PROFILE: u8 = 6;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -359,7 +359,19 @@ impl FastState {
 /// An entry of [`FastState::posted`] that names no line of RDRAM.
 const NOTHING: u32 = u32::MAX;
 
-/// Whether the RSP and the devices can neither see nor influence this
+/// Only these local instructions can change whether IP2 is visible.
+/// can_burst excludes ERL, so ERET clears EXL.
+fn changes_rcp_delivery(word: u32, gpr: &[u64; 32], status: u32) -> bool {
+    let after = match word {
+        Cop0::ERET => status & !2,
+        _ if word & 0xffe0_ffff == 0x4080_6000 => gpr[(word >> 16 & 31) as usize] as u32,
+        _ => return false,
+    };
+    burst::changes_rcp_gate(status, after)
+}
+
+/// After checking for a change to the RCP interrupt gate, whether
+/// the RSP and devices can neither see nor influence this
 /// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
 /// Status, EPC or TagLo, MFC0 of Count, which follows the CPU's own time, TLBR,
 /// TLBWI, TLBP, ERET, Index Load Tag, any COP1 operation but a load or store, or
@@ -1087,6 +1099,10 @@ impl Machine {
             .rsp
             .as_ref()
             .is_some_and(crate::rsp::Rsp::cpu_clock_active);
+        let rsp_can_signal = rsp_runs
+            && self.mi.as_ref().is_some_and(|mi| {
+                mi.interrupt_requested(MipsInterface::SP_INTERRUPT | MipsInterface::DP_INTERRUPT)
+            });
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -1158,6 +1174,7 @@ impl Machine {
             posted_old: fast.posted_old.as_mut_slice().try_into().expect("valid"),
             posts: &mut fast.posts,
             rsp_runs,
+            rsp_can_signal,
             cached_segment: if cop0.cached_kseg0() { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
@@ -1246,8 +1263,18 @@ impl Machine {
                     .fast_map
                     .as_ref()
                     .and_then(|map| map.word(&self.ram, pc));
+                let fast = self.fast.as_mut().expect("the fast engine runs");
+                if rsp_can_signal
+                    && 2 * now - fast.rsp_time >= RSP_WORD
+                    && word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
+                {
+                    // End the slice before catching up. If its last RSP word
+                    // needs drawing, the retry still has to sample interrupts
+                    // even though the RSP now owes no whole word.
+                    fast.slice_end = 0;
+                    return Progress::Used(0);
+                }
                 let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
-                let fast = self.fast_state();
                 if !local && fast.posts as usize == POSTED {
                     // Perhaps only the full list refused this word. A step now
                     // would sync first, which empties the list. If the word

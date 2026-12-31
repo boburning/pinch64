@@ -24,6 +24,7 @@ struct Simple<'a> {
     cop1: bool,
     lines: Vec<u32>,
     accesses: Vec<(u32, u64, u64)>,
+    floats: Vec<(u32, u32, u32)>,
 }
 
 macro_rules! layout {
@@ -79,8 +80,9 @@ impl<'a> Host<'a> for Simple<'a> {
         self.left >= 0
     }
 
-    fn float(&mut self, _: u32) -> bool {
-        false
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool {
+        self.floats.push((FORMAT, FUNCTION, word));
+        true
     }
 
     fn divide(&mut self, _: u32) -> bool {
@@ -132,6 +134,7 @@ impl Registers {
             cop1: false,
             lines: Vec::new(),
             accesses: Vec::new(),
+            floats: Vec::new(),
         }
     }
 }
@@ -195,6 +198,45 @@ fn a_refused_word_leaves_the_state_before_it() {
 }
 
 #[test]
+fn a_float_reaches_the_call_of_its_format_and_function() {
+    let (mut own, mut others) = (0, 0);
+    for format in (0..8).chain(16..32) {
+        for low in 0..64 {
+            let word = 0x11 << 26 | format << 21 | 2 << 11 | low;
+            let batch = compile(vec![function(&[word, RETURN, 0])], &LAYOUT);
+            let mut code = Code::new(&LAYOUT);
+            code.add(batch.unwrap());
+            let mut registers = Registers::new(&[]);
+            let mut host = registers.host(1000);
+            host.cop1 = true;
+            code.run(0, &mut host);
+            let [(named, function, passed)] = host.floats[..] else {
+                assert!(host.floats.is_empty());
+                // No such format, or left to the interpreter.
+                continue;
+            };
+            assert_eq!(passed, word);
+            if named == ANY_FLOAT {
+                others += 1;
+                continue;
+            }
+            own += 1;
+            assert_eq!(named, format, "{word:#x}");
+            match format {
+                ..16 => {}
+                _ if function == 0x30 => assert!(low >= 0x30, "{word:#x}"),
+                _ => assert_eq!(function, low, "{word:#x}"),
+            }
+        }
+    }
+    // Four moves with any low bits, and in two formats 11 operations and
+    // every comparison, and two conversions of integers.
+    assert_eq!(own, 4 * 64 + 2 * (11 + 16) + 2);
+    // Compiled code asks for every word of nine formats.
+    assert_eq!(own + others, 9 * 64);
+}
+
+#[test]
 fn a_block_that_could_outlast_the_time_left_does_not_begin() {
     let words = [immediate(9, 4, 5, 7), 0, 0, RETURN, 0];
     let code = code(&words);
@@ -251,7 +293,7 @@ fn a_host_whose_fields_lie_elsewhere_is_refused() {
         fn line(&mut self, _: u32) -> bool {
             false
         }
-        fn float(&mut self, _: u32) -> bool {
+        fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, _: u32) -> bool {
             false
         }
         fn divide(&mut self, _: u32) -> bool {
