@@ -49,7 +49,7 @@ result; they are not an obligation to ship every candidate.
 | D30 | [Native specialization, services and prepared runtimes](#d30-delivery-boundaries) | Experiments and adoption conditions | Retain E17/E18 findings. Shared-machine substitutions require ordinary guest continuation with substitutions disabled. A separate runtime must qualify its own contract. [E20](IMPLEMENTATION_PLAN.md#december-22-status) was superseded. [D34](#d34-delivery-boundaries) separately adopts the base runtime. |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
-| D33 | [Per-game native builds](#d33-delivery-boundaries) | Committed direction, limited headless research | Phase A missed its cost gate. Grow a [hand-picked catalogue](#december-27-catalogue-scope) under the [speed and cost rules](#december-28-speed-direction-for-native-builds). [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. No product adoption here. |
+| D33 | [Per-game native builds](#d33-delivery-boundaries) | Committed direction, limited headless research | Phase A missed its cost gate. Grow a [hand-picked catalogue](#december-27-catalogue-scope) under the [speed and cost rules](#december-28-speed-direction-for-native-builds). [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. The [current main route](#december-31-automatic-compilation-is-the-current-main-route) is automatic compilation in the Fast engine. No product adoption here. |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work and December 30 for rooms and the Android game activity. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The libretro core has one, with the same default on x86-64 since December 29. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play other than rooms. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 | D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)), by removing the limit on the number of open explorations ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229852033)), and by replacing the limit of 36 hours with a checkpoint at every 12 ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
 
@@ -483,6 +483,8 @@ Use the [committed direction](#december-26-committed-direction),
 [catalogue scope](#december-27-catalogue-scope) and [device, timing and
 cost rules](#december-28-speed-direction-for-native-builds) for native work.
 [#2394](#december-29-one-replaced-service-experiment) has its own scope.
+The [December 31 amendment](#december-31-automatic-compilation-is-the-current-main-route) names the
+current main route and what it means for prepared builds.
 [D34](#d34-delivery-boundaries) governs what ships on the base runtime.
 The original gates below explain those decisions.
 
@@ -711,7 +713,8 @@ The owner decided on December 28, 2026, as recorded on
 
 Not recorded as an owner decision: the current target for CPU code is to build every function
 ahead of time and to enter a function's compiled form only after enough recent visits. It is a
-working reading and not an end state.
+working reading and not an end state. The [December 31 amendment](#december-31-automatic-compilation-is-the-current-main-route)
+replaces it.
 
 Not recorded as an owner decision: the project's working rules that take the place of the removed
 one. Ordinary review can tighten them. Review can also loosen a number that only an agent set,
@@ -809,6 +812,71 @@ Update the experiment to current `main` without merging it and test the
 finished player in a separate, never-published build within the remaining
 24-hour budget. Every other boundary still applies. Adoption needs
 its own decision.
+
+### December 31: automatic compilation is the current main route
+
+On December 31, 2026 the owner decided, as
+[recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8266301794):
+
+- **Current main route.** Pinch64's main route for developing native execution of game CPU code
+  is the Fast engine compiling busy functions automatically, with no per-game preparation
+  required. "Required" is meant as written: optional preparation, caching, learned metadata or
+  better generated code can complement automatic execution. This names the route in use now. It
+  does not restate the [December 26 direction](#december-26-committed-direction).
+- **Prepared builds and research.** Routine CPU-only prepared builds are no longer pursued where
+  automatic execution delivers equivalent measured value. Value counts compilation and other
+  resource costs beside speed. Research remains open to establish whether preparation improves
+  particular workloads or hosts. Scenes just after loading and hosts that restrict compiling
+  while a game runs are examples, and so are start-up, resource use and the quality of the code.
+  Such research needs no benefit shown before it starts.
+- **Catalogue.** The games, their routes and their cost logs are kept as tests, and as the check
+  for anything a game later receives.
+- **Exploration.** [D35](#d35-delivery-boundaries)'s standing authority is unchanged. It covers
+  better compilation, memory access, service boundaries and other execution architectures,
+  prepared forms among them.
+- **Player adoption** is a separate decision. Compiled CPU code remains off for players until
+  qualification shows a useful player benefit within the proposed shipping scope, with no
+  unresolved material correctness or pacing regression. That qualification is a verified claim
+  under the [research rules](WORK_SELECTION.md#exploration-verification-and-adoption): its
+  comparison, its inputs and what counts as a material difference are declared before the run,
+  and a difference is read on the estimate with its interval. A difference inside what repeated
+  runs show is reported and does not block. Start-up, memory, processor use and power are
+  reported with it. A benefit such as lower power or steadier delivery can justify enabling it
+  without being a release's leading benefit. Enabling it remains the owner's decision.
+
+Unchanged: [D29](#d29-delivery-boundaries)'s goal statement, the
+[December 27 conditions](#december-27-catalogue-scope) for a corpus-wide run and for automatic
+preparation in the player, publication, review, beta scope and [D34](#d34-delivery-boundaries)'s
+defaults.
+
+Results of December 30 and 31 that the decision rests on, not an owner decision. Each covers the
+games, device and measure it names and no more.
+
+- **Automatic against trained.** On six games on the Steam Deck the functions the engine chose
+  by itself came within 4% of a choice made from a training run, in emulation-thread cycles in
+  play. With the compiling thread counted, the engine's own choice used 8 to 11% more processor
+  time in five of them, over runs of 32 to 123 seconds of play
+  ([#2558](https://github.com/boburning/pinch64/issues/2558#issuecomment-8235797766)).
+- **What compiling more functions can reach.** In four heavy games on the Steam Deck, 7 to 11%
+  of the emulation thread's cycles in play were game code still interpreted. That bounds what
+  compiling more functions can reach directly. It does not bound the 14 to 32% spent around
+  compiled functions in memory helpers, other helpers and entry
+  ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8265207122)).
+- **Another emulator.** In three opening scenes without input, a preview with interpreted CPU
+  code needed 1.7 to 2.5 times the main-thread time of another emulator that used the same
+  drawing library ([#1264](https://github.com/boburning/pinch64/issues/1264#issuecomment-8265675609)).
+  So that preview shows no speed lead in those scenes. It sets no ceiling on better native
+  execution. The cause is
+  [being measured](https://github.com/boburning/pinch64/issues/4#issuecomment-8265665649).
+- **Learned plans.** With the research runtime, plans learned from one input ran 98.48 to 99.97%
+  of retired instructions as compiled code in held-out play of the same eight games
+  ([#3](https://github.com/boburning/pinch64/issues/3#issuecomment-8264802676)). That is coverage
+  by preparation within a game. It is not the Fast engine's own coverage, a speed result or
+  transfer between games.
+
+Reconsider under [reconsidering a choice](#reconsidering-a-choice) when prepared code is shown
+to be worth more than what the engine compiles by itself on a workload or host, or when another
+route to native execution shows more.
 
 ## D34 delivery boundaries
 
