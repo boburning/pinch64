@@ -1719,7 +1719,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 4`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 5`,
 the name and version of the [timing profile](#guest-timing) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2276,7 +2276,11 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 4 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 5 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+
+Fast 5 synchronizes the RSP and devices before a CPU write to MI_INTR_MASK.
+The fixed costs are unchanged. Older Fast states and movies need their original
+profile. Exact remains at version 1.
 
 Each entry in `effective` gives an `event`, zero-based `request`, guest
 `ticks` and the `profile` in effect from that point. The first request
@@ -2844,6 +2848,54 @@ that the last request steps over, a loop, the end, late reads on either
 controller and none at or past the end, `max` in requests, segments of
 both kinds in one route, each refusal, and routes without the line under
 any reads. A stepped-over mark has no rendered test.
+
+## libdragon test ROM
+
+For [#39](https://github.com/boburning/pinch64/issues/39), compare the same
+unmodified `tests/testrom.z64` on both engines. The upstream emulator
+variant skips tests and disables duration checks. This is a manual check.
+Keep the SDK, ROM and reports in a disposable build directory.
+
+Use [libdragon e356bf3f](https://github.com/DragonMinded/libdragon/tree/e356bf3f56f7afbf7e5246329562f145965cfdfc)
+and its [amd64 toolchain](https://github.com/DragonMinded/libdragon/releases/download/toolchain-continuous-prerelease/gcc-toolchain-mips64-amd64.deb)
+16.2.0.34909605681. Check the package SHA-256 before using that rolling
+release. From the extracted source with the package saved as `../gcc.deb`:
+
+```sh
+echo 'fac8e6572493a66468b7d45df41b042f90b1a630ec96aa218bd5fb1f320a0a4d  ../gcc.deb' | sha256sum -c -
+dpkg-deb -x ../gcc.deb ../sdk
+export N64_INST="$(realpath ../sdk/opt/libdragon)"
+export PATH="$N64_INST/bin:$PATH"
+make -j4 tools && make tools-install && make -j4 install
+export CFLAGS="-ffile-prefix-map=$N64_INST=/opt/libdragon"
+CXXFLAGS="$CFLAGS" make -C tests testrom.z64
+sha256sum tests/testrom.z64
+```
+
+The ROM records SDK paths in its symbols. Two builds with the mapping above
+gave `18bfa7bcebb3a088fe8ae6f1ea0fb584b764b9a9598196261699925a38cf7100`
+on Debian 13 x86-64. This differs from the
+[December 28 image](https://github.com/boburning/pinch64/issues/39#issuecomment-8150330124).
+The remaining byte difference is unexplained.
+
+From Pinch64 with `ROM` set to that absolute path and Vulkan available:
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo build --locked --release -p pinch64-headless --features rdp,native-rsp
+for engine in exact fast; do
+    flag=
+    if [ "$engine" = fast ]; then flag=--fast; fi
+    target/release/pinch64 cartridge run "$ROM" $flag --render --expansion-pak \
+        --is-viewer --fields 1800 --until-output ' skipped)' --format json \
+        --require-rsp-segment > "$engine.json" || exit 1
+done
+```
+
+Check `timing.effective`, zero dropped IS-Viewer bytes and the summary after
+107 test starts. Compare each test's output up to the next start. A successful
+exit confirms arrival at the marker with the requested backend. The ROM's
+assertions, skips and `TIMING FAIL` lines determine individual results.
 
 ## nemu64-test baseline
 
