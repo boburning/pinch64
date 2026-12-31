@@ -1,0 +1,26 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -165,17 +165,12 @@
+ 			LOGI("Will use single threaded command processing.\n");
+ 	}
+ 
+-	if (flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT)
+-		single_threaded_processing = true;
+-
+-	if (!single_threaded_processing)
+-	{
+-		ring.init(
+-#ifdef PARALLEL_RDP_SHADER_DIR
+-				Granite::Global::create_thread_context(),
+-#endif
+-				this, 4 * 1024);
+-	}
++	// The frontend already runs inline. Skip the command ring on owned
++	// devices too, leaving the timeline and compiler workers alone.
++	single_threaded_processing = true;
++	if (!(flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT))
++		LOGI("Pinch64 Android command trial direct=%d ring=%d timeline=%d.\n",
++		     single_threaded_processing, ring.has_worker(), timeline_worker.has_worker());
+ 
+ 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
+ 		timestamp = strtol(env, nullptr, 0) > 0;
