@@ -589,10 +589,21 @@ impl Rsp {
     /// the CPU or a device could notice. Returns how many ran. `arrived` says
     /// whether the word at the PC starts something, for a block to begin there.
     /// It changes no result.
+    #[inline]
     pub(crate) fn run_untimed(&mut self, words: u64, arrived: bool, blocks: &mut Blocks) -> u64 {
         if self.halted || self.single_step {
             return 0;
         }
+        // The caller probes again at a device word after a local run.
+        // Keep that empty window out of the block runner.
+        if words == 0 || !Self::local_word(self.memory.instruction(self.pc)) {
+            self.empty_pipeline();
+            return 0;
+        }
+        self.run_local_words(words, arrived, blocks)
+    }
+
+    fn run_local_words(&mut self, words: u64, arrived: bool, blocks: &mut Blocks) -> u64 {
         let mut done = 0;
         // Short slices may never fit a full loop. Let their entry PCs
         // earn a block too, while keeping long slices on natural starts.
@@ -602,11 +613,13 @@ impl Rsp {
         let _ = arrived;
         while done < words {
             let word = self.memory.instruction(self.pc);
+            if !Self::local_word(word) {
+                break;
+            }
             #[cfg(feature = "native-rsp")]
             if arrived
                 && self.resume_pc.is_none()
                 && !self.taken_slot
-                && blocks::may_start(word)
                 && let Some(ran) = self.try_untimed_block(blocks, words - done)
             {
                 done += ran;
@@ -614,7 +627,7 @@ impl Rsp {
             }
             #[cfg(feature = "native-rsp")]
             let ends = self.resume_pc.is_some();
-            if !Self::local_word(word) || self.step(word, &mut NoLocalDpc).is_err() {
+            if self.step(word, &mut NoLocalDpc).is_err() {
                 break;
             }
             #[cfg(feature = "native-rsp")]
