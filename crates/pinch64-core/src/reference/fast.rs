@@ -900,6 +900,7 @@ impl Machine {
                 self.fast_state().rsp_time += ran * RSP_WORD;
                 continue;
             }
+            self.yields.rsp_acted = true;
             let read = rsp.next_poll();
             let now = crate::GuestTime::from_ticks(reached / 2);
             if rsp.next_moves_dpc()
@@ -1377,7 +1378,6 @@ impl Machine {
                     // End the slice before catching up. If its last RSP word
                     // needs drawing, the retry still has to sample interrupts
                     // even though the RSP now owes no whole word.
-                    self.yields.gated = true;
                     self.fast_state().slice_end = 0;
                     return Progress::Used(0);
                 }
