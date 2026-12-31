@@ -220,11 +220,14 @@ fn programmed_sram_store_publishes_at_the_domain_deadline_on_each_board() {
         for _ in 0..2 {
             machine.restore(&boundary);
             run(&mut machine, deadline - 1 - issued);
+            assert!(machine.cartridge_sram_write_pending());
+            assert!(!machine.cartridge_save_busy());
             assert_eq!(
                 machine.cartridge_sram_bytes().unwrap()[offset..offset + 8],
                 [0xff; 8]
             );
             run(&mut machine, 1);
+            assert!(!machine.cartridge_sram_write_pending());
             assert_eq!(
                 machine.cartridge_sram_bytes().unwrap()[offset..offset + 8],
                 [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0xff, 0xff]
@@ -281,7 +284,10 @@ fn programmed_cartridge_load_returns_the_pending_sram_store_word() {
             machine.restore(&pending);
             let bytes = &machine.cartridge_sram().unwrap()[0x100..0x108];
             assert_eq!(bytes, &[0x7e; 8]);
-            run(&mut machine, 4);
+            assert!(machine.cartridge_sram_write_pending());
+            run(&mut machine, 1); // the read consumes the store early
+            assert!(!machine.cartridge_sram_write_pending());
+            run(&mut machine, 3);
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(2), Some(0x89ab_cdef));
             assert_eq!(cpu.register(3), Some(0x0800_0106));
@@ -649,6 +655,8 @@ fn pi_round_trip_exposes_sram_on_each_deadline_and_replays_across_restart() {
     fill_input(&mut machine, &payload);
     run(&mut machine, REQUEST + 1);
     assert_eq!(machine.observe_cpu().register(2), Some(1));
+    assert!(machine.cartridge_sram_write_pending());
+    assert!(!machine.cartridge_save_busy());
     let window = SRAM_OFFSET..SRAM_OFFSET + LENGTH;
     run(&mut machine, FIRST_VISIBLE - (REQUEST + 1) - 1);
     assert_eq!(machine.cartridge_sram().unwrap()[window.clone()], initial);
@@ -672,7 +680,12 @@ fn pi_round_trip_exposes_sram_on_each_deadline_and_replays_across_restart() {
             .unwrap();
         run(candidate, COMPLETE - FIRST_VISIBLE - 1);
         assert_eq!(candidate.cartridge_sram().unwrap()[SRAM_OFFSET + 128], 0xc5);
-        run(candidate, READ_REQUEST - COMPLETE + 1);
+        assert!(candidate.cartridge_sram_write_pending());
+        run(candidate, 1);
+        assert!(!candidate.cartridge_sram_write_pending());
+        run(candidate, READ_REQUEST - COMPLETE);
+        // Now busy with a transfer in the opposite direction.
+        assert!(!candidate.cartridge_sram_write_pending());
         let cpu = candidate.observe_cpu();
         assert_eq!(cpu.register(3), Some(8)); // PI completion
         assert_eq!(cpu.register(4), Some(u64::from(INPUT + LENGTH as u32)));
@@ -734,7 +747,11 @@ fn pi_cancel_keeps_visible_sram_and_discarded_cache_data_stays_private() {
     program.push(0x8e02_0010); // lw v0, PI_STATUS
     let mut machine = load_sram(&program, 0x55);
     fill_input(&mut machine, &[0xa1; LENGTH]);
-    run(&mut machine, prefix + COMPLETE + 1);
+    run(&mut machine, prefix + FIRST_VISIBLE);
+    assert!(machine.cartridge_sram_write_pending());
+    run(&mut machine, 2); // PI reset cancels the tail
+    assert!(!machine.cartridge_sram_write_pending());
+    run(&mut machine, COMPLETE - FIRST_VISIBLE - 1);
     assert_eq!(machine.observe_cpu().register(2), Some(0));
     assert_eq!(
         machine.observe_word(PhysicalAddress(INPUT)),
@@ -1103,7 +1120,9 @@ fn linear_sram_probe_outside_the_chip_uses_the_pi_latch_without_aliasing() {
         0x9d07_0020, // key committed at original address
     ];
     start_rdram_program(&mut machine, &program);
-    run(&mut machine, program.len() as u64);
+    run(&mut machine, 5);
+    assert!(!machine.cartridge_sram_write_pending()); // unselected word
+    run(&mut machine, program.len() as u64 - 5);
     let cpu = machine.observe_cpu();
     for (reg, expected) in [
         (2, 0x1234),
