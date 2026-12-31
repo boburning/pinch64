@@ -1133,7 +1133,7 @@ fn go_on_reader(
                 && ports[port].is_some() != (mounted[port] == PakChoice::Transfer as u8)
                 // Auto leaves no recent override for an empty Transfer Pak.
                 // The actual launch still verifies every mounted slot.
-                && !(ports[port].is_none() && pinch64_host::AutoPak::special_device(
+                && !(ports[port].is_none() && pinch64_host::AutoPak::recorded_device(
                     pinch64_host::AutoPakGame { sha256: game, has_save: true, uses_rumble: false },
                     [true; PORTS],
                 ) == Some((port, pinch64_host::SpecialDevice::EmptyTransfer)))

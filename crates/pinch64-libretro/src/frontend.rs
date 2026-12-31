@@ -701,17 +701,9 @@ enum PakRequest {
 impl PakRequest {
     fn resolve(requests: [Self; PORTS], game: host::AutoPakGame) -> [PakChoice; PORTS] {
         let automatic = host::AutoPak::at_launch(game);
-        let special =
-            host::AutoPak::special_device(game, requests.map(|r| matches!(r, Self::Auto)));
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
             Self::LegacyMemory => PakChoice::Memory,
-            Self::Auto
-                if special == Some((port, host::SpecialDevice::EmptyTransfer))
-                    && automatic[port] == host::AutoPak::Empty =>
-            {
-                PakChoice::EmptyTransfer
-            }
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
                 host::AutoPak::ControllerSave | host::AutoPak::PossibleSave => PakChoice::Memory,

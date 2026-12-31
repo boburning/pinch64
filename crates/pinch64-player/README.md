@@ -372,10 +372,10 @@ Keep these distinct in the UI, files and tests.
 
 For [qualified revisions](../../docs/HARDWARE_RESEARCH.md#special-devices),
 Auto can replace an unassigned port with a voice unit or mouse. An explicitly
-connected controller keeps its port. An empty Transfer Pak selected by Auto
-keeps the ordinary pad and creates no remembered override. Continue, quick
-loads and movies can restore the ordinary layout on that Auto port. A fresh
-start uses Auto again. Rooms keep their ordinary controllers.
+connected controller keeps its port. Continue, quick loads and movies can
+restore the ordinary layout on that Auto port or the empty Transfer Pak
+that Auto previously selected for game 3. A fresh start uses the current
+defaults. Rooms keep their ordinary controllers.
 
 A Transfer Pak chosen on Home overrides the next ordinary launch. Once the
 game starts, its recent entry remembers the Pak and the window releases

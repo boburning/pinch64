@@ -6314,8 +6314,12 @@ fn continue_requires_an_empty_transfer_pak_on_the_same_port() {
     assert!(!offered(&Default::default()));
 }
 
-fn write_auto_upgrade_profile(root: &Path) {
+fn write_auto_upgrade_profile(root: &Path, transfer: bool) {
     let mut game = waiting_game(root);
+    if transfer {
+        game.session
+            .reset_with_accessory(Some(pinch64_host::Accessory::TransferPak(None)));
+    }
     let mut recording = super::movie::Recording::capture(
         &game.session,
         &game.movies,
@@ -6336,7 +6340,7 @@ fn auto_upgrade_keeps_recorded_ports() {
     let root = std::env::var_os("PINCH64_UPGRADE_TEST")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            write_auto_upgrade_profile(&scratch.0);
+            write_auto_upgrade_profile(&scratch.0, false);
             scratch.0.clone()
         });
     let bytes = fs::read(root.join("wait.z64")).unwrap();
@@ -6363,7 +6367,7 @@ fn auto_upgrade_keeps_recorded_ports() {
         if auto.is_some() {
             assert_eq!(game.load_state(0), StateResult::DifferentPaks);
         }
-        super::movie::check_upgrade(&game.session, &game.movies, auto);
+        super::movie::check_upgrade(&game.session, &game.movies, auto, [PakChoice::NoPak; 4]);
         let ports = LaunchPorts::resolve(
             [Presence::Auto; 4],
             0,
@@ -6389,6 +6393,44 @@ fn auto_upgrade_keeps_recorded_ports() {
         assert_eq!(game.continue_game(), StateResult::Loaded);
         assert_eq!(PakChoice::installed(&game.session), [PakChoice::NoPak; 4]);
         game.restart(&Exchange::default());
-        assert_eq!(PakChoice::installed(&game.session), paks);
+        assert_eq!(PakChoice::installed(&game.session), ports.paks);
     }
+}
+
+#[test]
+fn auto_upgrade_restores_an_empty_transfer_pak_only_for_recorded_play() {
+    use PakChoice::{NoPak, Transfer};
+    let root = Scratch::new("recorded-transfer");
+    write_auto_upgrade_profile(&root.0, true);
+    let recorded = [Transfer, NoPak, NoPak, NoPak];
+    let resolve = |home| {
+        LaunchPorts::resolve(
+            [Presence::Auto; 4],
+            0,
+            [home; 4],
+            0,
+            Some(GamePorts::default()),
+            recorded,
+        )
+    };
+    let ports = resolve(PakPreference::Auto);
+    assert_eq!(ports.paks, [NoPak; 4]);
+    assert_eq!(ports.auto_device, Some((0, Transfer)));
+    assert_eq!(resolve(PakPreference::Manual(NoPak)).auto_device, None);
+    let mut game = waiting_game(&root.0);
+    assert_eq!(game.load_state(0), StateResult::DifferentPaks);
+    game.progress.auto_device = ports.auto_device;
+    super::movie::check_upgrade(&game.session, &game.movies, ports.auto_device, recorded);
+    game.left_off = game
+        .state_files
+        .left_off(&game.session, Mounted::new(&game.session, &game.progress))
+        .ok();
+    assert_eq!(game.load_state(0), StateResult::Loaded);
+    assert_eq!(PakChoice::installed(&game.session), recorded);
+    assert_eq!(game.undo_load(), StateResult::Undone);
+    assert_eq!(PakChoice::installed(&game.session), ports.paks);
+    assert_eq!(game.continue_game(), StateResult::Loaded);
+    assert_eq!(PakChoice::installed(&game.session), recorded);
+    game.restart(&Exchange::default());
+    assert_eq!(PakChoice::installed(&game.session), ports.paks);
 }

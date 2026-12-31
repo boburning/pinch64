@@ -813,7 +813,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if !options.paks.no_auto_devices
             && options.disk_drive_ipl.is_none()
             && let Some((port, device)) =
-                pinch64_host::AutoPak::special_device((&image).into(), free)
+                pinch64_host::AutoPak::recorded_device((&image).into(), free)
         {
             use pinch64_host::SpecialDevice;
             // A named controller is never reinterpreted as a mouse. Movies
@@ -839,7 +839,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 SpecialDevice::EmptyTransfer
                     if !options.paks.no_pak
-                        && start.is_none_or(|s| {
+                        && start.is_some_and(|s| {
                             s.accessory(port) == Some(&pinch64_host::script::Pak::EmptyTransfer)
                         }) =>
                 {
