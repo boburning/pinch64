@@ -260,3 +260,41 @@ fn manual_sram_cannot_be_mounted_as_a_controller_pak() {
         assert_eq!(std::fs::read(&path).unwrap(), data);
     }
 }
+
+#[test]
+fn migration_rejects_manual_media_even_when_the_size_matches() {
+    let scratch = Scratch::new("console-migrate");
+    let mut bytes = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    bytes[0x3c..0x40].copy_from_slice(b"EDE\x60");
+    let rom = scratch.file("linear.z64", &bytes);
+    let digest = sha256_hex(&bytes);
+    for (source, flag, suffix, size, prefix) in [
+        ("source.sra", "--with-save", "flashram", 131072, ""),
+        ("source.mpk", "--with-pak", "cheats-sram", 32768, "1="),
+    ] {
+        let input = scratch.file(source, &vec![0; size]);
+        let original = vec![0x41; size];
+        let file = scratch.file(&format!("{digest}-{suffix}.sav"), &original);
+        let out = scratch.0.join(format!("back-{source}"));
+        let output = pinch64(&[
+            "cartridge",
+            "migrate-save",
+            "--profile",
+            "project64",
+            "--image",
+            rom.to_str().unwrap(),
+            flag,
+            &format!("{prefix}{}", file.display()),
+            "--write-back",
+            out.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("manual profile saves"),
+            "{output:?}"
+        );
+        assert!(!out.exists());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+}

@@ -921,7 +921,7 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
     press(&ui, "EEPROM (4 Kbit)");
     until(&|| ui.get_setup().status != Status::Saving);
     assert_eq!(ui.get_setup().status, Status::SavedGame);
-    press(&ui, "Console region · Auto");
+    press(&ui, "TV region · Auto");
     ui.invoke_setup_action(Action::Choose, 0, Choice::Auto, stale);
     assert_eq!(ui.get_setup().page, Page::Region);
     press(&ui, "NTSC");

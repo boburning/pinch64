@@ -13,7 +13,7 @@ fn paths(profile: &Path, digest: [u8; 32]) -> io::Result<SavePaths> {
     if profile.as_os_str().is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    match fs::symlink_metadata(profile) {
+    match fs::metadata(profile) {
         Ok(meta) if meta.is_dir() => (),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
@@ -81,6 +81,33 @@ pub(crate) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn console_settings_follow_a_linked_profile_but_never_a_linked_record() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        fs::create_dir(&profile).unwrap();
+        symlink(&profile, &alias).unwrap();
+        let auto = ConsoleChoices::default();
+        let game = [42; 32];
+        assert_eq!(load(&alias, game).unwrap(), auto);
+        let next = ConsoleChoices {
+            tv: TvChoice::Pal,
+            ..auto
+        };
+        save(&alias, game, auto, next).unwrap();
+        assert_eq!(load(&profile, game).unwrap(), next);
+        let other = [13; 32];
+        symlink(
+            paths(&profile, game).unwrap().data,
+            paths(&alias, other).unwrap().data,
+        )
+        .unwrap();
+        assert!(load(&alias, other).is_err());
+    }
 
     #[test]
     fn console_settings_bind_the_game_and_refuse_stale_or_damaged_records() {

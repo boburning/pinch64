@@ -1393,7 +1393,7 @@ The buttons below show what you chose for the next launch of that game.
   MX29L1100). Each manual choice keeps a separate cartridge save. Use
   **Copy saves…** before changing chips. Changing the chip can also change
   which Pak Auto connects.
-- **Console region** defaults to **Auto**, which uses the destination in the
+- **TV region** defaults to **Auto**, which uses the destination in the
   cartridge header. Choose **NTSC**, **PAL** or **PAL-M** if the game checks
   for a different TV standard at startup. The game file stays unchanged.
 

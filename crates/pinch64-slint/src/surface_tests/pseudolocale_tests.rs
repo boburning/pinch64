@@ -556,6 +556,8 @@ fn console_choices_keep_selection_and_gamepad_reading_separate() {
     use pinch64_player::{MenuCommand, Pending, Phase};
     use std::{cell::Cell, rc::Rc};
     let ui = compact_setup();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
     assert!(
         ElementHandle::find_by_accessible_label(&ui, "Save chip · Auto")
             .next()
@@ -598,7 +600,14 @@ fn console_choices_keep_selection_and_gamepad_reading_separate() {
                 "Cartridge save · EEPROM (4 Kbit) · 512 bytes · Manual"
             )
             .next()
-            .is_some()
+            .is_some(),
+            "overview labels: {:?}",
+            i_slint_backend_testing::ElementQuery::from_root(&ui)
+                .match_descendants()
+                .find_all()
+                .iter()
+                .filter_map(|e| e.accessible_label())
+                .collect::<Vec<_>>()
         );
         ui.set_setup(SetupView {
             page,
@@ -1078,7 +1087,7 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     route(MenuCommand::Next);
     within_scroll(&ui, "SetupPanel", "Save chip · Auto");
     route(MenuCommand::Next);
-    within_scroll(&ui, "SetupPanel", "Console region · Auto");
+    within_scroll(&ui, "SetupPanel", "TV region · Auto");
     route(MenuCommand::Next);
     within_scroll(&ui, "SetupPanel", "Controller 1 · Auto");
     ui.set_setup(SetupView::default());

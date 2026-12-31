@@ -510,7 +510,7 @@ export component SetupPanel inherits FocusScope {
                 : root.repair ? @tr("Repair this game’s setup?")
                 : root.memory ? @tr("Console memory")
                 : root.save-chip ? @tr("Save chip")
-                : root.region ? @tr("Console region")
+                : root.region ? @tr("TV region")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
         }
@@ -698,7 +698,7 @@ export component SetupPanel inherits FocusScope {
                 }
                 if root.overview && root.setup.game : Setting {
                     enabled: !root.busy;
-                    text: @tr("Console region");
+                    text: @tr("TV region");
                     value: root.label(root.setup.region, 0);
                     preferred: root.focus-target == SetupAction.region;
                     viewport: root.viewport;
