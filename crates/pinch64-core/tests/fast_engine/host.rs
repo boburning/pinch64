@@ -485,6 +485,218 @@ fn passing_the_laps_of_a_cpu_wait_changes_nothing() {
     assert_eq!(stores.map(|at| at.0), expected.map(|at| at.0));
 }
 
+/// The same for rounds in which a thread yields to itself, and for rounds that
+/// look alike but in which one thing differs. Requests of one instruction
+/// leave no round to pass.
+#[test]
+fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
+    const T7: u32 = 15;
+    let count = |read: u32, write: u32| {
+        vec![
+            read,
+            immediate(ADDIU, T7, T7, 1),
+            write,
+            immediate(ADDIU, 0, T7, 0),
+        ]
+    };
+    const SLTIU: u32 = 11;
+    const SLOT: u32 = 0x200;
+    const OTHER_PAGE: u32 = 0x1300;
+    const FAR_CALL: u32 = 3 << 26 | FAR_STEP >> 2 & 0x03ff_ffff;
+    let rounds: [(&str, Vec<u32>); 18] = [
+        ("nothing more", vec![]),
+        (
+            "a running RSP",
+            vec![
+                immediate(LUI, 0, T7, 0xa010),
+                immediate(LW, T7, T7, 0x240),
+                immediate(ANDI, T7, T7, 0x400),
+                addu(S2, S2, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        ("a step in the bank of the picture", vec![FAR_CALL, 0]),
+        ("sound beside a picture in a bank of its own", vec![]),
+        (
+            "sound beside such a bank and two stores to MI's mask",
+            [
+                vec![immediate(SW, T5, ZERO, 0xc), immediate(ADDIU, 0, T7, 30)],
+                delay(T7).to_vec(),
+            ]
+            .concat(),
+        ),
+        (
+            "sound from a word that each round sets and clears",
+            vec![
+                immediate(ADDIU, 0, T7, 1),
+                immediate(SW, T4, T7, MASK),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        ("a count in a register", vec![immediate(ADDIU, S2, S2, 1)]),
+        (
+            "a count in memory",
+            count(immediate(LW, T4, T7, SLOT), immediate(SW, T4, T7, SLOT)),
+        ),
+        (
+            // Each count stops, or the engine would soon give up on rounds.
+            "a count in another page that starts after one in this page",
+            vec![
+                immediate(LW, T4, T7, SLOT),
+                immediate(SLTIU, T7, T2, 2),
+                addu(T7, T7, T2),
+                immediate(SW, T4, T7, SLOT),
+                immediate(BNE, T2, 0, 5),
+                immediate(LW, T4, T7, OTHER_PAGE),
+                immediate(SLTIU, T7, T2, 3),
+                addu(T7, T7, T2),
+                immediate(SW, T4, T7, OTHER_PAGE),
+                0,
+                immediate(ADDIU, 0, T2, 0),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        // mflo, mtlo; mfc1, mtc1
+        ("a count in LO", count(T7 << 11 | 0x12, T7 << 21 | 0x13)),
+        ("a count in FPR 2", count(0x440f_1000, 0x448f_1000)),
+        (
+            "a count in Status",
+            vec![
+                immediate(ADDIU, T0, T7, 0x100),
+                immediate(ANDI, T7, T7, 0x300),
+                immediate(LUI, 0, T0, 0x2000),
+                immediate(ORI, T0, T0, 0x8001),
+                addu(T0, T0, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            "an MI mask that changes to and fro",
+            vec![
+                // Set it if it is clear, and clear it if it is set.
+                immediate(LW, T5, T7, 0xc),
+                immediate(ANDI, T7, T7, 1),
+                immediate(14, T7, T7, 1), // xori
+                immediate(ADDIU, T7, T7, 1),
+                immediate(SW, T4, T7, MASK),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            "COUNT",
+            vec![
+                mfc0(T7, COUNT),
+                immediate(ANDI, T7, T7, 0x200),
+                addu(S2, S2, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            "the line that the VI is at",
+            vec![
+                immediate(LUI, 0, T7, 0xa440),
+                immediate(LW, T7, T7, 0x10),
+                immediate(ANDI, T7, T7, 8),
+                addu(S2, S2, T7),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            "lines that replace each other beside drawing",
+            vec![immediate(LW, T4, T7, 0x2000), immediate(LW, T4, T7, 0x4000)],
+        ),
+        (
+            "a longer round",
+            [vec![immediate(ADDIU, 0, T7, 90)], delay(T7).to_vec()].concat(),
+        ),
+        (
+            "a much longer round",
+            [vec![immediate(ADDIU, 0, T7, 500)], delay(T7).to_vec()].concat(),
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (name, in_round) in &rounds {
+            scope.spawn(move || {
+                let mut in_pass = Vec::new();
+                match *name {
+                    "a running RSP" => put(&mut in_pass, 0xa404, 0x10, &[1]),
+                    name if name.starts_with("sound") => {
+                        // About 44 kHz, from a page that no round writes or
+                        // around the word at `MASK`.
+                        let buffer = if name.contains("beside") {
+                            [0x13_0000, 0x3000]
+                        } else {
+                            [0x10_01f8, 0x18]
+                        };
+                        put(&mut in_pass, 0xa450, 8, &[1]);
+                        put(&mut in_pass, 0xa450, 0x10, &[1103, 15]);
+                        put(&mut in_pass, 0xa450, 0, &buffer);
+                    }
+                    "lines that replace each other beside drawing" => {
+                        put(&mut in_pass, 0x8011, 0, FILL.as_flattened());
+                        put(&mut in_pass, 0xa410, 0, &[0x11_0000, 0x11_0040]);
+                    }
+                    _ => {}
+                }
+                // Else in the bank of all the code.
+                let picture = if name.contains("bank") {
+                    0x20_0000
+                } else {
+                    0x4_0000
+                };
+                let words = yielding_guest(&in_pass, in_round, picture);
+                let run = |request: Option<u64>| {
+                    let mut run = Run {
+                        machine: fast_machine(&words),
+                        host: Host::default(),
+                        color: 0x1234_5678,
+                        pauses: 0,
+                    };
+                    assert!(run.machine.set_rdp_output(RdpOutput::Host));
+                    let mut seen = Vec::new();
+                    for index in 0..240 {
+                        // To a guest time, or by a number of instructions.
+                        let mut left = 3001 + index * 7;
+                        let at = run.machine.observe_cpu().time.ticks() + 8009;
+                        let event_at = (index % 4 == 0).then_some(GuestTime::from_ticks(at));
+                        loop {
+                            let budget = if event_at.is_some() { u64::MAX } else { left };
+                            let report = run.machine.run(RunRequest {
+                                stop_at: None,
+                                instruction_budget: budget.min(request.unwrap_or(u64::MAX)),
+                                event_at,
+                            });
+                            left = left.saturating_sub(report.retired);
+                            match report.exit {
+                                ExecutionExit::EventDue { .. } => break,
+                                ExecutionExit::RdpOutputPending => run.draw(),
+                                ExecutionExit::BudgetExhausted
+                                | ExecutionExit::InterruptDelivered => {}
+                                exit => panic!("{name}: {exit:?}"),
+                            }
+                            if left == 0 && event_at.is_none() {
+                                break;
+                            }
+                        }
+                        let sums = [S0, S1, S2, S4].map(|at| run.register(at));
+                        let sound = format!("{:?}", run.machine.take_audio());
+                        seen.push((sums, sound, run.machine.state_digest()));
+                    }
+                    seen
+                };
+                let expected = run(Some(1));
+                let [_, waits, _, timers] = expected[239].0;
+                assert!(waits > 20 && timers > 20, "{name}: {:?}", expected[239].0);
+                for request in [None, Some(1_009)] {
+                    let actual = run(request);
+                    let first = expected.iter().zip(&actual).position(|(a, b)| a != b);
+                    assert_eq!(first, None, "{name}, {request:?}");
+                }
+            });
+        }
+    });
+}
+
 /// The RDP's work can be overdue when the RSP must wait for the host to draw.
 /// The state is whole there too.
 #[test]

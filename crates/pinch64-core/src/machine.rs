@@ -148,7 +148,7 @@ impl std::fmt::Display for HostAccessError {
 
 impl std::error::Error for HostAccessError {}
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HiLo {
     pub(crate) hi: u64,
     pub(crate) lo: u64,
@@ -236,6 +236,7 @@ pub struct Machine {
     /// inside a reference request. No lead is active between requests.
     pub(crate) rsp_lead: crate::reference::RspLead,
     pub(crate) rsp_ahead: crate::reference::fast::Ahead,
+    pub(crate) yields: crate::reference::fast::Yields,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
     /// Host policy, not guest state: see [`Self::set_engine`].
@@ -335,6 +336,7 @@ impl Machine {
             rdp_defer_active: false,
             rsp_lead: Default::default(),
             rsp_ahead: Default::default(),
+            yields: Default::default(),
             rsp_blocks: Default::default(),
             engine: Default::default(),
             engine_since: GuestTime::default(),

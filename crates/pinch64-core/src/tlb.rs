@@ -52,7 +52,7 @@ enum LookupError {
     NoncontiguousMask,
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Entry {
     hi: u64,
     lo: [u32; 2],
@@ -80,7 +80,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tlb {
     index: u32,
     random: u8,
@@ -129,6 +129,11 @@ impl Tlb {
             self.random = self.random.wrapping_sub(1) & 63;
         }
         self.pending_wired = self.current_wired_write.take();
+    }
+
+    /// Take Random and what the host found lately from `other`.
+    pub(crate) fn take_random(&mut self, other: &Self) {
+        (self.random, self.recent) = (other.random, other.recent);
     }
 
     /// Equivalent to `ticks` calls of [`Self::advance`].

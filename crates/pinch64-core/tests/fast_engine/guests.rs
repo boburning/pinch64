@@ -762,6 +762,152 @@ pub fn polling_guest(in_wait: u32) -> Vec<u32> {
     words
 }
 
+/// The word at this offset goes to MI's mask in each round of
+/// [`yielding_guest`]. Zero changes nothing.
+pub const MASK: u32 = 0x204;
+/// A function that takes an exact step, in another bank of RDRAM.
+pub const FAR_STEP: u32 = 0x8028_0000;
+
+/// Waits, as a thread that yields to itself, for a word that a timer interrupt
+/// or a PI DMA changes. Each round turns interrupts off, saves a register in
+/// memory, runs `in_round`, moves MI's mask, Status and EPC as a thread switch
+/// does and returns by ERET. S0 sums COUNT after each wait. `in_pass` runs
+/// before each wait. The VI reads a picture at `picture`.
+pub fn yielding_guest(in_pass: &[u32], in_round: &[u32], picture: u32) -> Vec<u32> {
+    const TAKEN: u32 = 0x100;
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 9001),
+        mtc0(K0, COMPARE),
+        immediate(ADDIU, S4, S4, 1),
+        immediate(SW, T4, S4, 0),
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    let far_step = [mfc0(T0 + 7, STATUS), JR_RA, immediate(ADDIU, 0, T0 + 7, 0)];
+    put(&mut words, FAR_STEP >> 16, 0, &far_step);
+    // A 320 by 240 picture of 16-bit pixels.
+    let video = [
+        0x3202,
+        picture,
+        320,
+        2,
+        0,
+        0x03e5_2239,
+        525,
+        0xc15,
+        0x0c15_0c15,
+        0x006c_02ec,
+        0x0025_01ff,
+        0x000e_0204,
+        0x200,
+        0x400,
+    ];
+    put(&mut words, 0xa440, 0, &video);
+    // The RSP counts in DMEM and sends that to 0x100240 now and then.
+    let rsp = [
+        immediate(LW, 0, 1, 0),
+        immediate(ADDIU, 1, 1, 1),
+        immediate(ANDI, 1, 2, 0x3ff),
+        immediate(BNE, 2, 0, 0xfffd),
+        immediate(SW, 0, 1, 0),
+        mtc0(ZERO, 0),
+        immediate(LUI, 0, 2, 0x10),
+        immediate(ORI, 2, 2, 0x240),
+        mtc0(2, 1),
+        immediate(ADDIU, 0, 2, 7),
+        mtc0(2, 3),
+        2 << 26,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa408, 0, &[0]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([
+        immediate(LUI, 0, T4, 0x8010),
+        immediate(LUI, 0, T5, 0xa430),
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 9001),
+        mtc0(K0, COMPARE),
+    ]);
+    words.extend([
+        immediate(LUI, 0, T0, 0x2000),
+        immediate(ORI, T0, T0, 0x8001),
+        mtc0(T0, STATUS),
+    ]);
+    let pass = words.len();
+    words.extend(in_pass);
+    let entry = |word: usize| LOAD + 4 * word as u32;
+    // Every other wait is for the DMA's last word.
+    words.extend([
+        immediate(ANDI, S1, T0, 1),
+        immediate(SW, T4, 0, 0x7c),
+        immediate(SW, T4, 0, 0x200),
+        immediate(SW, T4, 0, 0x1300),
+        immediate(BEQ, T0, 0, 9),
+        immediate(ADDIU, 0, S3, 0),
+        immediate(LUI, 0, T0, 0xa460),
+        immediate(LUI, 0, T1, 0x0010),
+        immediate(SW, T0, T1, 0),
+        immediate(LUI, 0, T1, 0x1000),
+        immediate(SW, T0, T1, 4),
+        immediate(ADDIU, 0, T1, 0x7f),
+        immediate(SW, T0, T1, 0xc),
+        immediate(ADDIU, 0, S3, 0x7c),
+        addu(S3, S3, T4),
+        immediate(LW, S3, T6, 0),
+    ]);
+    let round = words.len();
+    words.extend([
+        mfc0(T0, STATUS),
+        immediate(LUI, 0, T1, 0x2000),
+        mtc0(T1, STATUS),
+        immediate(SW, T4, S1, TAKEN),
+    ]);
+    words.extend(in_round);
+    words.extend([immediate(LUI, 0, T3, 0), immediate(ORI, T3, T3, 0)]);
+    let resume = words.len() - 2;
+    words.extend([
+        immediate(LW, T5, T1, 0xc),
+        immediate(LW, T4, T1, MASK),
+        immediate(SW, T5, T1, 0xc),
+        immediate(SW, T4, 0, MASK),
+    ]);
+    words.extend([
+        // Exception level, so that ERET leads to EPC.
+        immediate(ORI, T0, T1, 3),
+        immediate(ADDIU, 0, T0, 0),
+        mtc0(T1, STATUS),
+        mtc0(T3, EPC),
+        immediate(LW, T4, T3, TAKEN),
+        immediate(ADDIU, 0, T1, 0),
+        ERET,
+        0,
+    ]);
+    let at = entry(words.len());
+    words[resume] = immediate(LUI, 0, T3, at >> 16);
+    words[resume + 1] = immediate(ORI, T3, T3, at);
+    words.extend([
+        immediate(LW, S3, T1, 0),
+        immediate(
+            BEQ,
+            T1,
+            T6,
+            (round as u32).wrapping_sub(words.len() as u32 + 2),
+        ),
+        0,
+        mfc0(T2, COUNT),
+        addu(S0, S0, T2),
+        immediate(ADDIU, S1, S1, 1),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// Calls a function `distance` bytes past the call, over and over.
 pub fn calling_guest(distance: usize) -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS), immediate(ADDIU, 0, S1, 0)];

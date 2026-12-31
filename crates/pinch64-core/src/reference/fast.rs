@@ -67,9 +67,10 @@
 //! The RSP runs the exact engine's compiled blocks (`native-rsp`), built
 //! without the pipeline, where it has them. While DPC_CURRENT or DPC_STATUS holds,
 //! whole laps of an RSP loop that waits for it to change pass without running
-//! ([`Machine::run_fast_rsp`]). So do whole laps of a short CPU loop that waits
-//! for a word in RDRAM to change, to the end of its burst. All three change
-//! host time only.
+//! ([`Machine::run_fast_rsp`]). So do whole laps of a CPU loop that waits for a
+//! word in RDRAM to change, to the end of its burst, and whole rounds of a
+//! thread that yields to itself, to the next edge ([`yields`]). All of these
+//! change host time only.
 //!
 //! All guest state stays in [`Machine`]. [`FastState`] holds what the fast
 //! engine adds, and is there exactly while it runs the guest. Either engine
@@ -81,6 +82,7 @@ pub(crate) use ahead::Ahead;
 use burst::{
     Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, POSTED, Rounds, UNFILLED,
 };
+pub(crate) use yields::Yields;
 
 mod ahead;
 mod burst;
@@ -90,6 +92,7 @@ mod cache_times;
 pub(crate) mod compiled;
 #[cfg(test)]
 mod tests;
+mod yields;
 
 /// What runs the guest. Host policy: see [`Machine::set_engine`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -396,20 +399,22 @@ fn changes_rcp_delivery(word: u32, gpr: &[u64; 32], status: u32) -> bool {
 /// catch up: an interrupt they raised under the old mask can precede the
 /// store, even when no device deadline was known at the start of the slice.
 fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
-    const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
     match word >> 21 {
         0x200 if word & 0xffff == 9 << 11 => true,
         0x200 | 0x204 => {
             word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
         0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
-        _ if word >> 26 == 0x23 => {
-            let base = gpr[(word >> 21 & 31) as usize];
-            base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
-        }
+        _ if word >> 26 == 0x23 => names_interrupt_mask(word, gpr),
         _ if word >> 26 == 0x2f => matches!(word >> 16 & 31, 4 | 5),
         _ => word >> 26 == 0x11,
     }
+}
+
+/// Whether a load or store names MI_INTR_MASK.
+fn names_interrupt_mask(word: u32, gpr: &[u64; 32]) -> bool {
+    let base = gpr[(word >> 21 & 31) as usize];
+    base.wrapping_add(word as i16 as u64) == 0xffff_ffff_a430_000c
 }
 
 /// Host translations for bursts, derived from the machine and not guest
@@ -561,8 +566,8 @@ enum Progress {
     /// the ticks that the CPU waited.
     Used(u64),
     /// Nothing: the word at the PC needs an exact step. Whether that step is
-    /// [`cpu_local`].
-    Step { local: bool },
+    /// [`cpu_local`], and whether it is an ERET.
+    Step { local: bool, returns: bool },
 }
 
 impl Machine {
@@ -623,6 +628,7 @@ impl Machine {
     /// Restore is replacing the machine's state, with RDRAM of this size.
     pub(crate) fn fast_restored(&mut self, ram_bytes: usize) {
         self.engine_since = self.cpu.time;
+        self.yields = Yields::default();
         if self.ram.len() != ram_bytes {
             self.forget_fast_ram(ram_bytes);
         }
@@ -790,6 +796,8 @@ impl Machine {
     /// when the host must first draw what the RSP submitted.
     fn sync_fast(&mut self) -> Result<bool, ExecutionExit> {
         let traffic = std::mem::take(&mut self.fast_state().traffic);
+        self.yields.broken |= traffic != 0;
+        self.note_sync();
         if traffic != 0
             && let Some(dp) = self.dp.as_mut()
         {
@@ -804,6 +812,12 @@ impl Machine {
         // A host's request makes the devices due at the next sync. The RDP
         // must get here without one too, or the RSP, which can be a tick
         // behind, would read another DPC_CURRENT next.
+        self.catch_up_devices(time);
+        Ok(true)
+    }
+
+    /// Bring the devices to `time`.
+    fn catch_up_devices(&mut self, time: crate::GuestTime) {
         self.advance_dpc(time);
         while self.device_deadlines.next <= time.ticks() {
             self.advance_devices(time);
@@ -821,7 +835,6 @@ impl Machine {
                 self.device_deadlines.next = vi.next_service_tick().min(self.device_deadlines.idle);
             }
         }
-        Ok(true)
     }
 
     /// Bring the RSP to the CPU's time.
@@ -935,10 +948,36 @@ impl Machine {
         .fold(u64::MAX, |edge, tick| edge.min(tick.unwrap_or(u64::MAX)))
     }
 
+    /// The next edge at which a slice from `time` ends.
+    fn slice_edge(&mut self, time: crate::GuestTime) -> u64 {
+        let timer = self
+            .cop0
+            .as_ref()
+            .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
+        self.next_fast_edge().min(timer)
+    }
+
+    fn start_slice(&mut self, time: crate::GuestTime) {
+        let edge = self.slice_edge(time);
+        let now = time.ticks();
+        self.fast_state().slice_end = edge.min(now + SLICE).max(now + 1);
+        self.yields.slice = now;
+    }
+
     /// Execute a request on the fast engine. Returns the exit and the retired
     /// instructions. Without an exit, the exact engine goes on with the
     /// request.
     pub(super) fn run_fast(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+    ) -> (Option<ExecutionExit>, u64) {
+        let ran = self.run_slices(request, retired);
+        self.leave_yields();
+        ran
+    }
+
+    fn run_slices(
         &mut self,
         request: &RunRequest,
         mut retired: u64,
@@ -981,23 +1020,14 @@ impl Machine {
                 if self.leave_fast() {
                     return (None, retired);
                 }
-                let now = self.cpu.time;
-                let timer = self
-                    .cop0
-                    .as_ref()
-                    .map_or(u64::MAX, |cop0| cop0.next_timer_tick(now));
-                self.fast_state().slice_end = self
-                    .next_fast_edge()
-                    .min(timer)
-                    .min(now.ticks() + SLICE)
-                    .max(now.ticks() + 1);
+                self.start_slice(self.cpu.time);
             }
-            let local = match self.burst_fast(request, retired) {
+            let (local, returns) = match self.burst_fast(request, retired) {
                 Progress::Used(count) => {
                     retired += count;
                     continue;
                 }
-                Progress::Step { local } => local,
+                Progress::Step { local, returns } => (local, returns),
             };
             if !local {
                 match self.sync_fast() {
@@ -1027,7 +1057,12 @@ impl Machine {
             }
             match stepped {
                 Ok(Step::Waiting) => {}
-                Ok(Step::Retired { .. }) => retired += 1,
+                Ok(Step::Retired { .. }) => {
+                    retired += 1;
+                    if returns && goes_on {
+                        retired += self.pass_yields(request, retired);
+                    }
+                }
                 Err(exit) => {
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                         (exit, self.cop0.as_mut())
@@ -1126,7 +1161,11 @@ impl Machine {
     /// Run a burst toward the slice's end.
     fn burst_fast(&mut self, request: &RunRequest, retired: u64) -> Progress {
         if !self.can_burst() {
-            return Progress::Step { local: false };
+            self.yields.broken = true;
+            return Progress::Step {
+                local: false,
+                returns: false,
+            };
         }
         let rcp_interrupt = self.rcp_interrupt_requested();
         let rsp_runs = self
@@ -1292,6 +1331,7 @@ impl Machine {
                 Progress::Used(count)
             }
             End::Idle if count == 0 => {
+                self.yields.broken = true;
                 let end = self.end_of_wait(request);
                 self.pass_fast_time(end);
                 // Waiting uses up the request as it does on the exact engine,
@@ -1325,7 +1365,12 @@ impl Machine {
                     fast.slice_end = 0;
                     return Progress::Used(0);
                 }
-                Progress::Step { local }
+                let repeats = word.is_some_and(|word| yields::repeats(word, &self.cpu.gpr));
+                self.yields.broken |= !repeats;
+                Progress::Step {
+                    local,
+                    returns: word == Some(Cop0::ERET),
+                }
             }
             _ => Progress::Used(count),
         }
