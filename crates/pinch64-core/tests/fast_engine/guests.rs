@@ -771,9 +771,10 @@ pub const FAR_STEP: u32 = 0x8028_0000;
 /// Waits, as a thread that yields to itself, for a word that a timer interrupt
 /// or a PI DMA changes. Each round turns interrupts off, saves a register in
 /// memory, runs `in_round`, moves MI's mask, Status and EPC as a thread switch
-/// does and returns by ERET. S0 sums COUNT after each wait. `in_pass` runs
-/// before each wait. The VI reads a picture at `picture`.
-pub fn yielding_guest(in_pass: &[u32], in_round: &[u32], picture: u32) -> Vec<u32> {
+/// does and returns by ERET. S0 sums COUNT after each wait. `before` runs
+/// once, with the RSP stopped, and `in_pass` before each wait. The VI reads a
+/// picture at `picture`.
+pub fn yielding_guest(before: &[u32], in_pass: &[u32], in_round: &[u32], picture: u32) -> Vec<u32> {
     const TAKEN: u32 = 0x100;
     let mut words = vec![mtc0(ZERO, STATUS)];
     let handler = [
@@ -826,6 +827,7 @@ pub fn yielding_guest(in_pass: &[u32], in_round: &[u32], picture: u32) -> Vec<u3
     ];
     put(&mut words, 0xa400, 0x1000, &rsp);
     put(&mut words, 0xa408, 0, &[0]);
+    words.extend(before);
     words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
     words.extend([
         immediate(LUI, 0, T4, 0x8010),

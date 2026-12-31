@@ -774,8 +774,15 @@ impl Machine {
             (start..start + bytes as usize, access)
         });
         let mut read = None;
+        let mut writes = false;
         if let (Some(fast), Some((span, access))) = (self.fast.as_mut(), span) {
             if access == crate::rdp_footprint::Access::Write {
+                writes = self.yields.follows();
+                if writes {
+                    let hidden = self.hidden_rdram.as_mut();
+                    let (_, pages) = hidden.expect("the fast engine needs it").values_and_pages();
+                    self.yields.before_rsp_write(fast, &span, pages);
+                }
                 fast.show_unwritten(span);
             } else {
                 fast.hide(&mut self.ram, span.clone());
@@ -790,6 +797,9 @@ impl Machine {
         );
         if let (Some(fast), Some(span)) = (self.fast.as_mut(), read) {
             fast.reveal(&mut self.ram, span);
+        }
+        if writes && let Some(hidden) = &mut self.hidden_rdram {
+            self.yields.after_rsp_write(hidden.values_and_pages().1);
         }
         if let Some(ri) = self.ri.as_mut() {
             ri.forget_read_rows();
@@ -1379,7 +1389,7 @@ impl Machine {
                     return Progress::Used(0);
                 }
                 let repeats = word.is_some_and(|word| yields::repeats(word, &self.cpu.gpr));
-                self.yields.broken |= !repeats;
+                self.yields.broken |= !repeats || !self.holds_code(pc);
                 Progress::Step {
                     local,
                     returns: word == Some(Cop0::ERET),

@@ -643,7 +643,7 @@ impl Rsp {
 
     /// Like [`Self::run_untimed`], from one half tick towards another with
     /// words costing `cost`, also reading DPC_CURRENT from `view`, which must
-    /// hold until the end. Returns the half tick reached.
+    /// hold until the end. Returns the half tick reached, and whether it read.
     pub(crate) fn run_foreseen(
         &mut self,
         mut reached: u64,
@@ -651,7 +651,8 @@ impl Rsp {
         cost: u64,
         view: &crate::dp::CurrentView,
         blocks: &mut Blocks,
-    ) -> u64 {
+    ) -> (u64, bool) {
+        let mut reads = false;
         loop {
             let words = end.saturating_sub(reached) / cost;
             reached += cost * self.run_untimed(words, false, blocks);
@@ -659,8 +660,9 @@ impl Rsp {
                 current_read(word) && view.known() && !self.halted && !self.single_step
             });
             let Some(read) = read.filter(|_| reached + cost <= end) else {
-                return reached;
+                return (reached, reads);
             };
+            reads = true;
             let tick = reached / 2;
             self.step_untimed(&mut CurrentDpc { view, tick })
                 .expect("a CURRENT read runs");
