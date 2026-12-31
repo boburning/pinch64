@@ -38,6 +38,7 @@ fn fast(case: &Sample) -> (bool, State) {
         converts: false,
         converted: None,
         stepped_banks: 0,
+        created: false,
         fcsr: &mut actual.fcsr,
         status: 0,
         write_latch: 0,
