@@ -1032,6 +1032,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   time and in order, so the result is the same. The
   [batch test](../crates/pinch64-rdp/tests/command_boundary.rs) compares
   both ways. Remove it when upstream accepts several commands at once.
+- **ARM64 Android command trial.** With storage32 and
+  `PINCH64_ANDROID_DIRECT_TRIAL=1`, the [command patch](../crates/pinch64-rdp/native/direct-commands.patch)
+  runs the same commands in order on the game worker. This skips the
+  command ring and its wakeups. Owned devices keep their timeline and
+  compiler workers. Frontend devices already handle commands inline.
+  Keep the [command-boundary tests](../crates/pinch64-rdp/tests/command_boundary.rs)
+  and [phone checks](GRAPHICS_STRATEGY.md#android-storage32-checks) on pin
+  changes. Remove this [#12](https://github.com/boburning/pinch64/issues/12)
+  option if no verified result supports it at [D35](DECISIONS.md#d35-delivery-boundaries)
+  review.
 - **Render-pass budget.** The build applies
   [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
   to the staged export after the readback patches. Each render pass

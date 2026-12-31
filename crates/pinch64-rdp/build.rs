@@ -44,17 +44,16 @@ fn main() {
     let (bank, expected_bank) = if storage32 {
         println!("cargo:rustc-cfg=pinch64_storage32");
         // Developer comparison for #12. A build embeds just one bank.
-        println!("cargo:rerun-if-env-changed=PINCH64_ANDROID_SHADER_TRIAL");
-        match env::var("PINCH64_ANDROID_SHADER_TRIAL") {
-            Err(env::VarError::NotPresent) => (
-                "generated/storage32.hpp",
-                "924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac",
-            ),
-            Ok(value) if value == "1" => (
+        if android_trial("PINCH64_ANDROID_SHADER_TRIAL") {
+            (
                 "generated/storage32-trial.hpp",
                 "03bf8ced80816c33764b9d7091434fb4ef848691861993755198cc031ddd6e90",
-            ),
-            _ => panic!("unset PINCH64_ANDROID_SHADER_TRIAL or set it to 1"),
+            )
+        } else {
+            (
+                "generated/storage32.hpp",
+                "924fee08483c3592f449b01c75e6969ccce57141c5c3b9c145136306d4401dac",
+            )
         }
     } else {
         (
@@ -168,6 +167,14 @@ fn main() {
                 "-p1",
                 &["native/arm64-readback.patch"],
             );
+            if android_trial("PINCH64_ANDROID_DIRECT_TRIAL") {
+                apply_patches(
+                    &manifest,
+                    &renderer,
+                    "-p1",
+                    &["native/direct-commands.patch"],
+                );
+            }
         }
     }
 
@@ -356,6 +363,15 @@ fn fingerprint(
     println!("cargo:rustc-env=PINCH64_RDP_SOURCE={}", hex(&digest_bytes));
     let value: [u8; 32] = digest_bytes.into();
     fs::write(digest, format!("{value:?}")).expect("writable OUT_DIR");
+}
+
+fn android_trial(name: &str) -> bool {
+    println!("cargo:rerun-if-env-changed={name}");
+    match env::var(name) {
+        Err(env::VarError::NotPresent) => false,
+        Ok(value) if value == "1" => true,
+        _ => panic!("unset {name} or set it to 1"),
+    }
 }
 
 /// Whether one of the variables cc reads for the C++ runtime is set.

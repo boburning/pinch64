@@ -446,6 +446,14 @@ prefix the game Gradle command with `PINCH64_ANDROID_SHADER_TRIAL=1`.
 Record the bank SHA-256 at open. Unset the variable and rebuild to
 return to the usual bank.
 
+For the [ARM64 command comparison](../docs/DEPENDENCIES.md#parallel-rdp-integration),
+set `PINCH64_ANDROID_DIRECT_TRIAL=1` for the same build. Either bank
+works. Record the native digest and check the private process log for
+`Pinch64 Android command trial direct=1 ring=0 timeline=1` at open.
+Unset the variable and rebuild for the usual command worker. Check that
+the digest returns to its original value for that bank and that the
+trial message disappears. The x86-64 library ignores this switch.
+
 In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
