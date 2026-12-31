@@ -226,7 +226,7 @@ impl HiLoOperation {
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let function = instruction & 63;
         // Pinned CPURegisterDependency exercises extra register fields on
-        // HI/LO moves. Their shift field remains reserved.
+        // HI/LO moves. This decoder refuses their shift field: see `plain_special`.
         match function {
             0x10 if instruction & 0x0000_07c0 == 0 => Some(Self::ReadHi),
             0x12 if instruction & 0x0000_07c0 == 0 => Some(Self::ReadLo),
@@ -414,8 +414,28 @@ impl Binary {
     }
 }
 
+/// A VR4300 SPECIAL word without the fixed fields that the decoders below
+/// refuse. NEC U10504EJ7V0UM00 6.4.13 reserves a SPECIAL instruction by its
+/// sub-opcode alone, so these fields raise no exception. That they change
+/// nothing else is inferred from the pinned ares interpreter. Extra fields
+/// that the decoders take themselves stay in the word.
+pub(crate) fn plain_special(word: u32) -> u32 {
+    const RT: u32 = 0x001f_0000;
+    const RD: u32 = 0x0000_f800;
+    const SHIFT: u32 = 0x0000_07c0;
+    let fixed = match word & 63 {
+        0x04 | 0x06 | 0x07 | 0x10..=0x14 | 0x16 | 0x17 | 0x20..=0x27 | 0x2a..=0x2f => SHIFT,
+        0x08 => RT | RD | SHIFT,
+        0x09 => RT | SHIFT,
+        0x0f => !63,
+        0x18..=0x1f => RD | SHIFT,
+        _ => 0,
+    };
+    word & !fixed
+}
+
 // The pinned CPU dependency cases use SYNC with sa=1 and extra
-// register fields. Leave other subtypes outside the supported set.
+// register fields. This decoder leaves other subtypes to the interpreter.
 pub(crate) fn sync_encoding(word: u32) -> bool {
     word == 0x0000_000f || word & 0xfc00_07ff == 0x004f
 }

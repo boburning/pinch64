@@ -199,26 +199,7 @@ fn extra_register_fields_do_not_supply_move_values() {
 }
 
 #[test]
-fn reserved_encodings_and_legacy_profiles_exit_before_multiplication() {
-    for (word, inputs) in [
-        (0x0022_0058, [0x0000_0001_8000_0000, 2]), // reserved MULT shift
-        (0x0022_0819, [2, 2]),                     // reserved MULTU rd
-    ] {
-        let mut machine = load(&[word], inputs);
-        assert_eq!(stop(&mut machine, 12, 3).exit, ExecutionExit::ReachedPc);
-        let before = machine.state_digest();
-        let report = stop_ir(&mut machine, 16, 1);
-        assert_eq!(
-            report.run,
-            RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word },
-                retired: 0
-            }
-        );
-        assert_eq!(report.ir_retired, 0);
-        assert_eq!(machine.state_digest(), before);
-    }
-
+fn legacy_profiles_exit_before_multiplication() {
     for word in [0x0022_0018, 0x0022_0019] {
         let base = program(&[word], [2, 3]);
         for mut legacy in [
@@ -413,10 +394,6 @@ fn uncovered_division_inputs_exit_without_touching_hi_lo() {
         (DIV, [33, 0xffff_ffe8_0000_0030]),
         (DIV, [0x0800_0000, 0x9e79_e79e_79e7_9e7a]),
         (DIV, [0x0c00_0000, 0x9e79_e79e_79e7_9e7a]),
-        (DIV | 0x40, [2, 2]),
-        (DIVU | 0x0800, [2, 2]),
-        (DDIV | 0x40, [2, 2]),
-        (DDIVU | 0x0800, [2, 2]),
     ] {
         let mut machine = load(&[0x0020_0011, 0x0040_0013, word], inputs);
         assert_eq!(stop(&mut machine, 20, 5).exit, ExecutionExit::ReachedPc);

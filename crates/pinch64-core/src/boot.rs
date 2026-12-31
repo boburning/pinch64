@@ -2646,6 +2646,13 @@ mod tests {
             (0x8106_1000, 0x00c0_004f, 1), // SYNC with rs=a2
             (0x8106_1000, 0x0006_004f, 1), // SYNC with rt=a2
             (0x8106_1000, 0x0000_304f, 0), // SYNC with rd=a2
+            // Fixed fields that decoding ignores leave the comparison alone.
+            (0x8106_1000, 0x0106_3856, 1), // DSRLV rt=a2 with sa=1
+            (0x8106_1000, 0x0107_3056, 0), // DSRLV rd=a2 with sa=1
+            (0x8106_1000, 0x00c0_3861, 1), // ADDU rs=a2 with sa=1
+            (0x8106_1000, 0x00c0_3858, 1), // MULT rs=a2 with rd=a3, sa=1
+            (0x8106_1000, 0x0106_0008, 1), // JR t0 with rt=a2
+            (0x8106_1000, 0x0006_008f, 1), // SYNC with rt=a2, sa=2
             (0x8106_1000, 0x5806_0001, 1), // BLEZL with rt=a2
             (0x8106_1000, 0x3cc7_0000, 1), // LUI with rs=a2
             (0x8106_1000, 0x3c07_0000, 0), // canonical LUI a3

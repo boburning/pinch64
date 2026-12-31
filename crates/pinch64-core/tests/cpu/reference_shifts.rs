@@ -297,12 +297,9 @@ fn fixed_shifts_use_sa_even_when_rs_names_a_nonzero_register() {
 }
 
 #[test]
-fn mixed_doubleword_shifts_preserve_malformed_field_stops() {
-    for (instruction, kernel) in [
-        (IMMEDIATE | (2 << 21) | 0x3a, false),
-        (VARIABLE | (1 << 6) | 0x14, true),
-    ] {
-        let mut machine = load_shift(instruction, u64::MAX, 63, kernel);
+fn mixed_doubleword_shifts_keep_the_portable_malformed_field_stops() {
+    for instruction in [IMMEDIATE | (2 << 21) | 0x3a, VARIABLE | (1 << 6) | 0x14] {
+        let mut machine = load_shift(instruction, u64::MAX, 63, false);
         assert_eq!(
             machine
                 .run(RunRequest {
@@ -328,5 +325,104 @@ fn mixed_doubleword_shifts_preserve_malformed_field_stops() {
         );
         assert_eq!(result.ir_retired, 0);
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn a_vr4300_ignores_the_fields_that_a_special_operation_does_not_use() {
+    // NEC U10504EJ7V0UM00 6.4.13 reserves a SPECIAL instruction by its
+    // sub-opcode (bits 5:0) alone. That a set fixed field changes no result
+    // is inferred. The interlock table in boot.rs covers the timing.
+    const SHIFT: u32 = 31 << 6;
+    const RD: u32 = 9 << 11;
+    const RT: u32 = 9 << 16;
+    let [left, right] = [0x1234_5678_0000_0011u64, 0x4000_0005];
+    for (functions, unused) in [
+        (&[4, 6, 7, 0x10, 0x12, 0x14, 0x16, 0x17][..], SHIFT),
+        (&[0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27], SHIFT),
+        (&[0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f], SHIFT),
+        (&[0x11, 0x13], SHIFT),
+        // rd is unused, so the plain word names r0 there.
+        (
+            &[0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f],
+            RD | SHIFT,
+        ),
+        (&[0x08], RT | RD | SHIFT),
+        (&[0x09], RT | SHIFT),
+        (&[0x0f], RT | RD | SHIFT),
+    ] {
+        for &function in functions {
+            let fields = match function {
+                0x08 => 8 << 21,                  // rs=r8
+                0x11 | 0x13 => 1 << 21,           // rs=r1
+                0x09 => 8 << 21 | 3 << 11,        // rs=r8, rd=r3
+                0x0f => 0,                        // SYNC
+                0x10 | 0x12 => 3 << 11,           // rd=r3
+                0x18..=0x1f => 2 << 21 | 1 << 16, // rs=r2, rt=r1
+                _ => VARIABLE,
+            };
+            let finish = |word: u32, ir: bool| {
+                // r8 holds the code's base, where the jumps go. The operation
+                // follows known values in r3, HI and LO. Then come a delay slot
+                // and moves that show HI and LO.
+                let words = [
+                    0x3c08_a000, // lui r8, $a000
+                    0xdd01_1030, // ld r1, $1030(r8)
+                    0xdd02_1038, // ld r2, $1038(r8)
+                    0x3403_0009, // ori r3, zero, 9
+                    0x0100_0011, // mthi r8
+                    0x0040_0013, // mtlo r2
+                    word,
+                    0x2405_0007, // addiu r5, zero, 7
+                    0x0000_3010, // mfhi r6
+                    0x0000_3812, // mflo r7
+                    0,
+                    0,
+                    (right >> 32) as u32,
+                    right as u32,
+                    (left >> 32) as u32,
+                    left as u32,
+                ];
+                let bytes: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+                let mut machine = Machine::load_kernel_test_program(
+                    PhysicalAddress(0x1000),
+                    VirtualAddress(ENTRY),
+                    &bytes,
+                )
+                .unwrap();
+                // A jump goes to r8, where there is nothing to run.
+                let budget = if matches!(function, 8 | 9) { 8 } else { 10 };
+                let request = RunRequest {
+                    stop_at: None,
+                    instruction_budget: budget,
+                    event_at: None,
+                };
+                let report = if ir {
+                    let report = machine.run_integer_ir(request);
+                    let refused = u64::from(word != (fields | function));
+                    assert!(report.ir_retired <= budget - refused, "{word:#010x}");
+                    report.run
+                } else {
+                    machine.run(request)
+                };
+                assert_eq!(
+                    report,
+                    RunReport {
+                        exit: ExecutionExit::BudgetExhausted,
+                        retired: budget
+                    },
+                    "{word:#010x} ir {ir}"
+                );
+                (*machine.observe_cpu().registers(), machine.observe_cpu().pc)
+            };
+            let plain = fields | function;
+            for ir in [false, true] {
+                assert_eq!(
+                    finish(plain | unused, ir),
+                    finish(plain, ir),
+                    "function {function:#x} ir {ir}"
+                );
+            }
+        }
     }
 }
