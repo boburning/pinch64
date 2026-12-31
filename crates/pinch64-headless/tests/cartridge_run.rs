@@ -7622,6 +7622,22 @@ fn a_transfer_pak_cartridge_keeps_guest_writes_and_saves_them() {
     assert_eq!(replay["movie"]["result"], "complete");
     assert_eq!(replay["movie"]["matched"], 2);
     assert_eq!(replay["paks"], recorded["paks"]);
+    // Earlier v2 cold mounts use exactly this start. The CLI still
+    // verifies across builds and reports the different core identity.
+    assert!(text.starts_with("pinch64-movie 2\n"));
+    let legacy = text.replacen(
+        text.lines().nth(1).unwrap(),
+        &format!("core {}", "ab".repeat(32)),
+        1,
+    );
+    let legacy = scratch.file("legacy.movie", legacy.as_bytes());
+    let (output, replay) = run_json(
+        &rom,
+        &[["--movie", legacy.to_str().unwrap()].as_slice(), &paks].concat(),
+    );
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["core"]["same"], false);
+    assert_eq!(replay["movie"]["matched"], 2);
     // Without a Pak, or with another save file, the start differs and the
     // replay is refused before boot. The file's bytes are its identity, so
     // the same RAM and registers written at another time differ too.

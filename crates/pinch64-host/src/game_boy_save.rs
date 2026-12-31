@@ -25,7 +25,9 @@
 //! The clock counts guest time only, so the wall time that passes between
 //! sessions does not advance it and a replay sees the same clock. Other
 //! emulators add that time when they read a Pinch64 file; Pinch64 writes the
-//! latched copy equal to the running counters.
+//! latched copy equal to the running counters. A movie [restart] instead
+//! preserves the original latch in the copy and names the fractional
+//! second separately. Only [mount_recorded] restores both.
 
 use crate::script::Pak;
 use pinch64_core::{GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GuestTime};
@@ -193,8 +195,8 @@ pub fn restart(cartridge: &GameBoyCartridge, time: GuestTime) -> (Pak, Option<Ve
     let pak = if let Some(ram) = cartridge.volatile_ram() {
         bytes = Some(ram.to_vec());
         Pak::TransferRestart {
-            rom,
-            save: crate::sha256_hex(ram),
+            rom: rom.into(),
+            save: crate::sha256_hex(ram).into(),
             ticks: None,
         }
     } else if let Some(clock) = cartridge.clock_at(time) {
@@ -209,9 +211,14 @@ pub fn restart(cartridge: &GameBoyCartridge, time: GuestTime) -> (Pak, Option<Ve
             file[offset + 4 * i] = value;
         }
         Pak::TransferRestart {
-            rom,
-            save: crate::sha256_hex(file),
-            ticks: Some(clock.subsecond_ticks),
+            rom: rom.into(),
+            save: crate::sha256_hex(file).into(),
+            ticks: Some(
+                clock
+                    .subsecond_ticks
+                    .try_into()
+                    .expect("one guest second fits u32"),
+            ),
         }
     } else {
         Pak::Transfer {
@@ -230,14 +237,14 @@ pub fn mount_recorded(
     pak: &Pak,
 ) -> Result<GameBoyCartridge, String> {
     let (id, save) = match pak {
-        Pak::Transfer { rom, save } => (rom, save.as_ref()),
-        Pak::TransferRestart { rom, save, .. } => (rom, Some(save)),
+        Pak::Transfer { rom, save } => (rom.as_str(), save.as_deref()),
+        Pak::TransferRestart { rom, save, .. } => (rom.as_ref(), Some(save.as_ref())),
         _ => return Err("expected a Transfer Pak with a Game Boy cartridge".into()),
     };
-    if crate::sha256_hex(&rom) != *id {
+    if crate::sha256_hex(&rom) != id {
         return Err("Game Boy ROM differs from the recording".into());
     }
-    if bytes.map(crate::sha256_hex).as_ref() != save {
+    if bytes.map(crate::sha256_hex).as_deref() != save {
         return Err("Game Boy save missing, unexpected or changed".into());
     }
     let Pak::TransferRestart { ticks, .. } = pak else {
@@ -258,7 +265,7 @@ pub fn mount_recorded(
     if footer.len() != CLOCK_FOOTER_BYTES {
         return Err("Game Boy restart needs a 48-byte clock footer".into());
     }
-    clock.subsecond_ticks = *ticks;
+    clock.subsecond_ticks = u64::from(*ticks);
     cartridge
         .with_clock(clock)
         .map_err(|e| e.to_string())?

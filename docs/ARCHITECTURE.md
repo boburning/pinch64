@@ -6043,7 +6043,10 @@ reads and writes an adapter's Game Boy save file: the RAM, then for an MBC3
 timer the 48-byte clock footer that BGB, VBA-M and SameBoy share (a 44-byte
 footer or RAM alone is also read). Reading ignores the footer's latched copy and
 write time, so wall time between sessions does not advance the clock and replays
-stay deterministic. `CartridgeSession::game_boy_save_file` gives a mounted
+stay deterministic. A [movie restart](TESTING.md#movies) also retains the
+fractional second and last latch, so its separate starting copy stores the
+actual latch and its start line names the guest ticks into the second.
+`CartridgeSession::game_boy_save_file` gives a mounted
 cartridge's file at the machine's current time. The desktop adapter's
 `--transfer-pak` and `--port-transfer-pak` options and the `transfer` part of a
 recording's start line are described in its README. The libretro adapter's "N64

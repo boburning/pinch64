@@ -97,13 +97,7 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    // The core fingerprint includes even new accessors. The player build
-    // at 71c11451 has identical execution and state encoding. Admit that
-    // exact predecessor only on its matching successor, never future cores.
-    let predecessor = movie.core()
-        == "99fa947357f315c4627d5507b2d5dfe606e21620f79242a85ff35b8a2ef29d18"
-        && schema == "86aa6ef3730a314750395b5c02532377f5e3020a0c748fca09fc97c3651185e2";
-    if movie.core() != schema && !predecessor {
+    if movie.core() != schema {
         return Err(WrongVersion);
     }
     if movie.devices().mouse.is_some() {

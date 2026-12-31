@@ -86,9 +86,9 @@ pub enum Pak {
     /// A reset retains either an MBC3 timer (including zero ticks and
     /// the footer's latched registers) or non-battery RAM.
     TransferRestart {
-        rom: String,
-        save: String,
-        ticks: Option<u64>,
+        rom: Box<str>,
+        save: Box<str>,
+        ticks: Option<u32>,
     },
     EmptyTransfer,
 }
@@ -363,20 +363,22 @@ impl Script {
                                 ["transfer", "none", ..] => (Some(Pak::EmptyTransfer), 2),
                                 ["transfer", rom, "gbsave", save, "gbclock", count, ..] => (
                                     Some(Pak::TransferRestart {
-                                        rom: sha256(rom).ok_or_else(bad)?,
-                                        save: sha256(save).ok_or_else(bad)?,
+                                        rom: sha256(rom).ok_or_else(bad)?.into(),
+                                        save: sha256(save).ok_or_else(bad)?.into(),
                                         ticks: Some(if *count == "0" {
                                             0
                                         } else {
                                             parse_ticks(count, index + 1)?
+                                                .try_into()
+                                                .map_err(|_| bad())?
                                         }),
                                     }),
                                     6,
                                 ),
                                 ["transfer", rom, "gbsave", save, "volatile", ..] => (
                                     Some(Pak::TransferRestart {
-                                        rom: sha256(rom).ok_or_else(bad)?,
-                                        save: sha256(save).ok_or_else(bad)?,
+                                        rom: sha256(rom).ok_or_else(bad)?.into(),
+                                        save: sha256(save).ok_or_else(bad)?.into(),
                                         ticks: None,
                                     }),
                                     5,

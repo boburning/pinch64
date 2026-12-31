@@ -23,7 +23,9 @@ It keeps the timer fraction in the start line and the last latched reading
 in the copy. The copy can also hold RAM that survives a restart on a
 cartridge without a battery. Never substitute a live save.
 
-Build the headless verifier from the same revision. For a Fast run with
+Desktop playback requires the exact core fingerprint. For an older movie
+from another build, the headless verifier reports the core difference and
+checks every request. Prefer the verifier from the same revision. For a Fast run with
 8 MiB of memory, standard resolution, a save and a Controller Pak in port 1,
 use the files in the numbered movie folder. Supply the same game separately.
 

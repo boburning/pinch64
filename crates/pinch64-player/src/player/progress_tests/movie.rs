@@ -532,7 +532,21 @@ fn solo_movies_keep_transfer_pak_progress_separate() {
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout)
         );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("complete"));
+        let compact = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .collect::<String>();
+        let digest = text
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        assert!(compact.contains("\"result\":\"complete\""), "{compact}");
+        assert!(
+            compact.contains(&format!("\"state_digest\":\"{digest}\"")),
+            "{compact}"
+        );
         command(&mut player, Action::WatchMovie(1));
         let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
         assert_eq!(done.movie, MovieStatus::Complete);
