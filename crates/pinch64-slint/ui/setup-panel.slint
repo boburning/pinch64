@@ -519,8 +519,9 @@ export component SetupPanel inherits FocusScope {
                     Setting {
                         enabled: !root.busy;
                         text: root.option(value);
-                        note: value == SetupChoice.mouse ? @tr("Replaces the controller and Pak. One port per window. Esc releases the pointer.") : "";
-                        accessible-description: self.note;
+                        note: value == SetupChoice.mouse ? @tr("No controller or Pak") : "";
+                        accessible-description: value == SetupChoice.mouse
+                            ? @tr("Replaces the controller and Pak. One port per window. Esc releases the pointer.") : "";
                         chosen: root.configured == value && !root.inserted;
                         viewport: root.viewport;
                         reveal(top, size) => { root.reveal(parent.y + top, size); }

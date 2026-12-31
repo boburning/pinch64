@@ -184,7 +184,7 @@ export global PlayerMessages {
     // Why a game that was opened to continue is paused at its beginning.
     out property <string> left-off-older: @tr("Your save has changed since you left off, so the game didn’t go back. Resume to play from your save.");
     out property <string> left-off-take-pak: @tr("Controller 1 had no Pak where you left off. In Paks, remove its Pak. Then choose Continue where you left off.");
-    out property <string> left-off-paks: @tr("Where you left off needs the same cards, Paks and Game Boy cartridges on the same controllers. Resume to play from your save, or end the game and check Game setup.");
+    out property <string> left-off-paks: @tr("Where you left off needs the same mouse, cards, Paks and Game Boy cartridges on the same ports. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-version: @tr("Another version of Pinch64 kept where you left off, so it can’t continue here. Resume to play from your save.");
     out property <string> left-off-memory: @tr("Where you left off needs the console memory it was played with. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-other-game: @tr("This file has another game now, so it can’t continue where you left off. Resume to play it from its save.");
@@ -859,7 +859,7 @@ export component AppWindow inherits Window {
                         : root.screen.movie == MovieState.saved ? @tr("Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.limit ? @tr("Limit reached. Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.empty ? @tr("No play recorded. No movie saved.")
-                        : root.screen.movie == MovieState.mouse ? @tr("Recording needs controllers. Replace the N64 Mouse on Home first.")
+                        : root.screen.movie == MovieState.mouse ? @tr("Desktop movies need controllers. Replace the N64 Mouse on Home first.")
                         : root.screen.movie == MovieState.transfer ? @tr("Remove Transfer Paks before recording.")
                         : root.screen.movie == MovieState.cheats ? @tr("Open the game without cheats to record.")
                         : root.screen.movie == MovieState.wider ? @tr("Turn off Wider 3D view to record.")

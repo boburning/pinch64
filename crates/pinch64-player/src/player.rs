@@ -790,7 +790,9 @@ impl PakChoice {
 
     pub(crate) fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
-            if session.machine().mouse_port() == Some(port) { Self::Mouse } else if card_bytes(session, port).is_some() {
+            if session.machine().mouse_port() == Some(port) {
+                Self::Mouse
+            } else if card_bytes(session, port).is_some() {
                 Self::Controller
             } else if motor(session, port).is_some() {
                 Self::Rumble
@@ -1996,9 +1998,11 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            // A Transfer Pak lasts for the window: keep the saved choice.
+            // Transfer Pak and mouse last for the window. Keep the saved choice.
             paks: std::array::from_fn(|port| match self.requested_paks[port] {
-                PakPreference::Manual(PakChoice::Transfer | PakChoice::Mouse) => previous.paks[port],
+                PakPreference::Manual(PakChoice::Transfer | PakChoice::Mouse) => {
+                    previous.paks[port]
+                }
                 requested => requested.code(),
             }),
         };
@@ -2268,7 +2272,9 @@ impl Player {
         add_on: Option<AddOn>,
         plan: RoomPlan,
     ) -> bool {
-        if self.mouse_selected() { return false; }
+        if self.mouse_selected() {
+            return false;
+        }
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
@@ -2330,6 +2336,15 @@ impl Player {
         {
             self.session_ports |= 1 << port;
             *slot = mode;
+            if mode == Presence::Empty
+                && self.requested_paks[port] == PakPreference::Manual(PakChoice::Mouse)
+            {
+                self.requested_paks[port] = self
+                    .saved_setup
+                    .and_then(|saved| PakPreference::decode(saved.paks[port]))
+                    .unwrap_or(PakPreference::Manual(PakChoice::NoPak));
+                self.session_paks &= !(1 << port);
+            }
         }
     }
 
@@ -2390,16 +2405,21 @@ impl Player {
     }
 
     pub fn mouse_selected(&self) -> bool {
-        self.requested_paks.contains(&PakPreference::Manual(PakChoice::Mouse))
+        self.requested_paks
+            .contains(&PakPreference::Manual(PakChoice::Mouse))
     }
 
     /// Like a Transfer Pak, this is a window override. Require an explicit
     /// replacement on the previous port before moving the single mouse.
     pub fn set_mouse(&mut self, port: usize) -> bool {
         let output = self.exchange.observation();
-        if output.phase != Phase::Home || output.pending != Pending::None
-            || port >= gamepad::PORTS || self.presence[port] == Presence::Empty
-            || (self.mouse_selected() && self.requested_paks[port] != PakPreference::Manual(PakChoice::Mouse)) {
+        if output.phase != Phase::Home
+            || output.pending != Pending::None
+            || port >= gamepad::PORTS
+            || self.presence[port] == Presence::Empty
+            || (self.mouse_selected()
+                && self.requested_paks[port] != PakPreference::Manual(PakChoice::Mouse))
+        {
             return false;
         }
         self.requested_paks[port] = PakPreference::Manual(PakChoice::Mouse);
@@ -7116,6 +7136,8 @@ mod tests {
             [PakPreference::Manual(PakChoice::Transfer); 2]
         );
 
+        assert!(player.set_mouse(0));
+        assert!(!player.set_mouse(3));
         assert!(player.save_setup(std::path::Path::new("/profile/setup.bin")));
         let Ok(Action::SaveSettings(write)) = requests.try_recv() else {
             panic!("expected a settings write");
@@ -7123,7 +7145,7 @@ mod tests {
         let Change::Defaults { next, .. } = write.change else {
             panic!("expected the profile defaults");
         };
-        assert_eq!(next.paks, [0, 1, Setup::AUTO_PAK, 0]);
+        assert_eq!(next.paks, [2, 1, Setup::AUTO_PAK, 0]);
 
         player.exchange.output.lock().unwrap().pending = Pending::None;
         let game = PathBuf::from("/games/game.z64");

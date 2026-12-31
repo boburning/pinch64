@@ -1361,6 +1361,16 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     tap(Key::UpArrow);
     tap(Key::Backtab);
     tap(Key::Backtab);
+    let mouse = "N64 Mouse";
+    inside(ui, mouse);
+    within_scroll(ui, "SetupPanel", mouse);
+    assert!(
+        button(ui, mouse)
+            .accessible_description()
+            .unwrap()
+            .contains("Replaces the controller and Pak")
+    );
+    tap(Key::Backtab);
     let empty = "Transfer Pak, no cartridge";
     inside(ui, empty);
     within_scroll(ui, "SetupPanel", empty);

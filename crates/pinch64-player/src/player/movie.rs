@@ -149,7 +149,9 @@ impl Recording {
         root: &Path,
         wider: bool,
     ) -> Result<Self, MovieStatus> {
-        if session.machine().mouse_port().is_some() { return Err(MovieStatus::Mouse); }
+        if session.machine().mouse_port().is_some() {
+            return Err(MovieStatus::Mouse);
+        }
         if session.cheats().is_some() {
             return Err(MovieStatus::Cheats);
         }

@@ -3,8 +3,18 @@
 //! The grab belongs to a separate thread. Neither a blocked window event
 //! loop nor a stalled guest can keep it alive indefinitely.
 use super::{AppWindow, Context, Desktop, Player};
-use slint::{ComponentHandle, winit_030::{WinitWindowAccessor, winit::raw_window_handle::{HasWindowHandle, RawWindowHandle}}};
-use std::{sync::{Arc, Mutex}, time::{Duration, Instant}, thread};
+use slint::{
+    ComponentHandle,
+    winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    },
+};
+use std::{
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -41,8 +51,11 @@ impl Input {
     }
 
     fn alive(&self) -> bool {
-        self.heartbeat.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
-            && self.advanced.is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        self.heartbeat
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            && self
+                .advanced
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
     }
 
     fn add(&mut self, dx: i32, dy: i32, left: bool, right: bool) {
@@ -57,7 +70,9 @@ impl Input {
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 impl Capture {
-    pub(super) fn running(&self) -> bool { self.input.is_some() }
+    pub(super) fn running(&self) -> bool {
+        self.input.is_some()
+    }
 
     pub(super) fn stop(&mut self, player: &Player) {
         if let Some(input) = self.input.take() {
@@ -87,12 +102,16 @@ impl Capture {
             RawWindowHandle::Win32(h) => h.hwnd.get(),
             _ => return,
         };
-        if thread::Builder::new().name("N64 Mouse".into()).spawn(move || {
-            #[cfg(target_os = "linux")]
-            let _ = linux::capture(id, &shared);
-            #[cfg(windows)]
-            let _ = windows::capture(id, &shared);
-        }).is_ok() {
+        if thread::Builder::new()
+            .name("N64 Mouse".into())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let _ = linux::capture(id, &shared);
+                #[cfg(windows)]
+                let _ = windows::capture(id, &shared);
+            })
+            .is_ok()
+        {
             self.input = Some(input);
         }
     }
@@ -100,8 +119,14 @@ impl Capture {
 
 impl Desktop {
     pub(super) fn follow_mouse(&mut self, ui: &AppWindow) {
-        if !self.view.installed_paks.contains(&pinch64_player::PakChoice::Mouse)
-            || self.context() != Context::Game || self.view.hold.is_some() {
+        if !self
+            .view
+            .installed_paks
+            .contains(&pinch64_player::PakChoice::Mouse)
+            || self.context() != Context::Game
+            || self.view.hold.is_some()
+            || self.view.rewind.is_some()
+        {
             self.mouse.stop(&self.player);
             return;
         }
@@ -115,7 +140,9 @@ impl Desktop {
         } else if !self.mouse.running() {
             return;
         }
-        if let Some(input) = &self.mouse.input && Arc::strong_count(input) > 1 {
+        if let Some(input) = &self.mouse.input
+            && Arc::strong_count(input) > 1
+        {
             let (ready, dx, dy, left, right) = {
                 let mut state = input.lock().unwrap();
                 state.update(self.view.guest_ticks);
@@ -131,7 +158,11 @@ impl Desktop {
             }
         } else {
             self.mouse.escape(&self.player);
-            self.tell_fitting(messages.get_mouse_failed(), messages.get_mouse_brief(), super::quick::OFFER);
+            self.tell_fitting(
+                messages.get_mouse_failed(),
+                messages.get_mouse_brief(),
+                super::quick::OFFER,
+            );
         }
     }
 }

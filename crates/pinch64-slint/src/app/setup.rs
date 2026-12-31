@@ -482,7 +482,11 @@ impl super::Desktop {
         }
         let port = panel.port as usize;
         if !panel.game && panel.page == Page::Accessory && value == Choice::Mouse {
-            return if self.player.set_mouse(port) { Status::Changed } else { Status::Unavailable };
+            return if self.player.set_mouse(port) {
+                Status::Changed
+            } else {
+                Status::Unavailable
+            };
         }
         if !panel.game && panel.page == Page::Accessory && value == Choice::Transfer {
             if self.view.presence[port] == Presence::Empty

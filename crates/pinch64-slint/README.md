@@ -1322,6 +1322,15 @@ to move between cheats.
   **Rumble Pak** for controller 1 in Game setup. It then can't save. To
   use both, load your progress first, then [swap the Paks during
   play](#change-a-pak-during-play), and swap back before you save.
+- For an **N64 Mouse**, choose **Game setup** on Home and open the
+  port’s Pak choices. The mouse replaces that controller and Pak at launch
+  for this window only. To move it, choose another accessory or **No accessory**
+  there first. The left and right buttons act as A and B. Play captures
+  the pointer. **Esc** releases it, even if play stalls. Pause, focus loss
+  and ending play release it too. Resume to capture again. If relative
+  input is unavailable, try local X11 or Windows. Other ports still work.
+  Load states and Continue with the mouse on the same port. For desktop
+  movies or rooms, replace the mouse on Home before starting.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP
@@ -1405,7 +1414,7 @@ even if recording fails or you stop before playing. Check for the saved
 message before closing. If the player cannot confirm a write, check the
 folder. A complete file may already exist. A crash can lose the recording.
 
-Open without cheats or Transfer Paks, turn off Wider 3D view and use an
+Open without cheats, an N64 Mouse or Transfer Paks, turn off Wider 3D view and use an
 image with original boot code. Rooms cannot record. See the
 [verification instructions](../pinch64-player/README.md#verify-a-solo-movie)
 for replay with a separate copy of the starting media.

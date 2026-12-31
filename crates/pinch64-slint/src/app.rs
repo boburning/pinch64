@@ -44,9 +44,9 @@ mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
+mod mouse;
 mod open_with;
 mod pointer;
-mod mouse;
 mod progress;
 mod question;
 mod quick;
@@ -945,8 +945,14 @@ impl Desktop {
         if self.mouse.running() {
             match event {
                 WindowEvent::KeyboardInput { event, .. }
-                    if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => self.mouse.escape(&self.player),
-                WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } => return EventResult::PreventDefault,
+                    if event.state == ElementState::Pressed
+                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
+                {
+                    self.mouse.escape(&self.player)
+                }
+                WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. } => return EventResult::PreventDefault,
                 _ => {}
             }
         }
