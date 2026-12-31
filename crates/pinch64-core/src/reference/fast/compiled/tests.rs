@@ -64,7 +64,7 @@ impl Bench {
 
     /// Go there until the function is asked for, and wait for it.
     fn heat(&mut self, pc: u64) {
-        for _ in 0..BUSY {
+        for _ in 0..self.compiled.busy() {
             self.compiled.reached(pc, true, &self.ram, &self.map);
         }
         let made = self.compiled.take(&mut self.code, true);
@@ -160,13 +160,13 @@ fn an_address_that_nothing_compiles_is_asked_for_less_and_less() {
     // SYSCALL, which the interpreter leaves to the exact step.
     let mut bench = Bench::new();
     bench.load(&[0x0c, 0x0c, 0x0c]);
-    for _ in 0..8 {
+    for _ in 0..16 {
         bench.heat(START);
     }
     let stats = &bench.compiled.stats;
     assert_eq!((stats.functions, stats.requests), (0, stats.declined));
-    // Eight times 2,000 transfers at 250, 500, 1,000 and so on.
-    assert_eq!(stats.requests, 6);
+    // After 1, 2 and 4 times the usual transfers, and 4 from then on.
+    assert_eq!(stats.requests, 5);
 }
 
 #[test]
