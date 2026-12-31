@@ -50,6 +50,8 @@ const GAME_FAILED: u8 = 3;
 const PANICKED: u8 = 101;
 
 fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    app::mouse::windows::install()?;
     let ui = AppWindow::new()?;
     if let Ok(mode) = std::env::var("PINCH64_PSEUDO_LOCALE") {
         pseudolocale(&ui, &mode)?;

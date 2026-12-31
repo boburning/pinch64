@@ -13,7 +13,7 @@ export enum SetupAction {
     ask-repair, confirm-repair,
 }
 export enum SetupChoice {
-    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, numbered
+    inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, mouse, numbered
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
@@ -249,6 +249,7 @@ export component SetupPanel inherits FocusScope {
             : value == SetupChoice.controller ? @tr("Controller Pak")
             : value == SetupChoice.rumble ? @tr("Rumble Pak")
             : value == SetupChoice.game-card ? @tr("This game’s card")
+            : value == SetupChoice.mouse ? @tr("N64 Mouse")
             : value == SetupChoice.transfer ? @tr("Transfer Pak")
             : @tr("Card {}", card);
     }
@@ -280,6 +281,9 @@ export component SetupPanel inherits FocusScope {
         return status == SetupStatus.saving ? @tr("Saving settings…")
             : status == SetupStatus.changed && root.defaults-unreadable ? @tr("Changed for this window only.")
             // Only after a Pak choice: other changes on that port can be saved.
+            : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
+                && root.setup.ports[root.seat].pak == SetupChoice.mouse
+                ? @tr("N64 Mouse selected for this window only.")
             : status == SetupStatus.changed && root.setup.focus == SetupAction.accessory
                 && root.setup.ports[root.seat].pak == SetupChoice.transfer
                 ? @tr("Changed for this window. A Transfer Pak isn’t saved as a default.")
@@ -411,7 +415,7 @@ export component SetupPanel inherits FocusScope {
         : root.connection ? [SetupChoice.auto, SetupChoice.connected, SetupChoice.empty]
         : root.setup.game
         ? [SetupChoice.inherit, SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble]
-        : [SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble, SetupChoice.transfer];
+        : [SetupChoice.auto, SetupChoice.no-pak, SetupChoice.controller, SetupChoice.rumble, SetupChoice.transfer, SetupChoice.mouse];
 
     focus-on-click: false;
     focus-on-tab-navigation: false;
@@ -515,6 +519,9 @@ export component SetupPanel inherits FocusScope {
                     Setting {
                         enabled: !root.busy;
                         text: root.option(value);
+                        note: value == SetupChoice.mouse ? @tr("No controller or Pak") : "";
+                        accessible-description: value == SetupChoice.mouse
+                            ? @tr("Replaces the controller and Pak. One port per window. Esc releases the pointer.") : "";
                         chosen: root.configured == value && !root.inserted;
                         viewport: root.viewport;
                         reveal(top, size) => { root.reveal(parent.y + top, size); }
