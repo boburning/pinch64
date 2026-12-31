@@ -31,7 +31,7 @@ fn guest(seed: u64) -> Machine {
             0,
         ],
     );
-    for pair in m.ram[0x2000..0x2400].chunks_exact_mut(4) {
+    for pair in m.ram[0x2000..0x2400].as_chunks_mut::<4>().0 {
         pair.copy_from_slice(&(rng.next() as u32).to_be_bytes());
     }
     // Run long enough for a background plan to become ready. Hand the
