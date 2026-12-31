@@ -487,7 +487,8 @@ impl Desktop {
         if let Some(recent) = self.recents.games().iter().find(|known| known.is(&game)) {
             game.transfers = recent.transfers.clone();
             if game.transfers.iter().any(Option::is_some) {
-                game.digest = recent.digest.or(recent.member);
+                game.digest = recent.digest;
+                game.member = recent.member;
                 game.patched = recent.patched;
             }
         }

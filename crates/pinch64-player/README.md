@@ -356,7 +356,11 @@ Neither setup nor per-game port settings store cartridge paths.
 Version 8 of `recent.bin` appends four port records per game in list order.
 Each byte selects no binding (0), an empty Pak (1), or a cartridge without
 (2) or with (3) a timer. A cartridge adds a portable native path and 32 bytes
-of SHA-256 over the full ROM inside any ZIP. Versions 1–7 have no bindings.
+of SHA-256 over the full ROM inside any ZIP. When a game has bindings
+but no single source digest (a multi-game ZIP), its four records are
+followed by the 32-byte SHA-256 of the selected N64 image before patching.
+Choosing another member refuses the launch. Forget the entry to start
+with another member. Versions 1–7 have no bindings.
 An older player cannot read version 8. Forgetting a game removes the binding
 and leaves its cartridge save alone.
 

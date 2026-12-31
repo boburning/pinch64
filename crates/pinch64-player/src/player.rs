@@ -1045,15 +1045,28 @@ pub struct OpenGame {
     room: Option<Box<room::Request>>,
 }
 
+/// Remembered Paks outrank game and profile settings, but an explicit
+/// Home choice wins. Preview, switch preflight and launch use the same rule.
+fn restore_transfer(
+    paks: &mut [PakPreference; gamepad::PORTS],
+    overrides: &mut u32,
+    port: usize,
+) -> bool {
+    if *overrides & (1 << port) != 0 {
+        return false;
+    }
+    *overrides |= 1 << port;
+    paks[port] = PakPreference::Manual(PakChoice::Transfer);
+    true
+}
+
 impl OpenGame {
     fn restore_transfers(&mut self) {
         for (port, pak) in self.remembered.iter().enumerate() {
             let Some(pak) = pak else { continue };
-            if self.session_paks & (1 << port) != 0 {
+            if !restore_transfer(&mut self.requested_paks, &mut self.session_paks, port) {
                 continue;
             }
-            self.session_paks |= 1 << port;
-            self.requested_paks[port] = PakPreference::Manual(PakChoice::Transfer);
             self.game_boys[port] = match pak {
                 Transfer::Empty => None,
                 Transfer::Cartridge { path, .. } => Some(path.clone()),
@@ -1094,6 +1107,13 @@ struct LaunchPorts {
 }
 
 impl LaunchPorts {
+    fn disabled_transfer(&self, requests: [PakPreference; gamepad::PORTS]) -> bool {
+        requests.iter().enumerate().any(|(port, pak)| {
+            *pak == PakPreference::Manual(PakChoice::Transfer)
+                && self.presence[port] == Presence::Empty
+        })
+    }
+
     /// A damaged title file can hide a binding to a different card.
     /// Explicit window overrides do not depend on that title setting.
     fn unreadable_binding(&self, game_ports: Option<GamePorts>, session_paks: u32) -> bool {
@@ -2344,6 +2364,7 @@ impl Player {
             transfer_game: game
                 .patched
                 .or(game.digest)
+                .or(game.member)
                 .filter(|_| game.transfers.iter().any(Option::is_some))
                 .map(Box::new),
             remembered: game.transfers,
@@ -3465,6 +3486,15 @@ impl Player {
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
             let automatic =
                 pinch64_host::AutoPak::at_launch(output.auto_pak_game).map(PakChoice::automatic);
+            let mut next_paks = self.requested_paks;
+            let mut next_overrides = self.session_paks;
+            if output.phase == Phase::Paused {
+                for (port, pak) in output.transfers.iter().enumerate() {
+                    if pak.is_some() {
+                        restore_transfer(&mut next_paks, &mut next_overrides, port);
+                    }
+                }
+            }
             let (next_ports, next_card_conflict) = if output.phase == Phase::Paused
                 && output.game_ports.is_some()
                 && !output.game_ports_uncertain
@@ -3472,8 +3502,8 @@ impl Player {
                 let next = LaunchPorts::resolve(
                     self.presence,
                     self.session_ports,
-                    self.requested_paks,
-                    self.session_paks,
+                    next_paks,
+                    next_overrides,
                     output.game_ports,
                     automatic,
                 );
@@ -3570,8 +3600,8 @@ impl Player {
                     .map(|port| port.get()),
                     auto_paks: automatic,
                     session_ports: self.session_ports,
-                    session_paks: self.session_paks,
-                    requested_paks: self.requested_paks,
+                    session_paks: next_overrides,
+                    requested_paks: next_paks,
                     requested_game_boys: self.game_boys.clone(),
                     game_boy_saves: output.game_boy_saves.clone(),
                     transfers: output.transfers.clone(),
@@ -5004,12 +5034,7 @@ impl Active {
             game_ports,
             pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
         );
-        if request
-            .remembered
-            .iter()
-            .enumerate()
-            .any(|(port, pak)| pak.is_some() && ports.presence[port] == Presence::Empty)
-        {
+        if ports.disabled_transfer(request.requested_paks) {
             return Err(Problem::TransferPortEmpty);
         }
         // A damaged title file can hide a binding to a different card.
@@ -6879,11 +6904,13 @@ fn check_switch(
     let mut cartridges = std::array::from_fn(|_| None);
     for (port, pak) in game.transfers.iter().enumerate() {
         let Some(pak) = pak else { continue };
-        if settings.session_paks & (1 << port) != 0 {
+        if !restore_transfer(
+            &mut settings.requested_paks,
+            &mut settings.session_paks,
+            port,
+        ) {
             continue;
         }
-        settings.session_paks |= 1 << port;
-        settings.requested_paks[port] = PakPreference::Manual(PakChoice::Transfer);
         if let Transfer::Cartridge { path, digest, .. } = pak {
             let rom = crate::progress::read_game_boy(path, Some(digest), cancel)
                 .map_err(SwitchRefusal::Content)?;
@@ -6924,6 +6951,7 @@ fn check_switch(
     let source = image.sha256();
     if game
         .digest
+        .or(game.member)
         .is_some_and(|expected| image.sha256() != expected)
     {
         return Err(SwitchRefusal::Changed);
@@ -6952,12 +6980,12 @@ fn check_switch(
         return Err(SwitchRefusal::Content(Problem::None));
     }
     let played = image.sha256();
-    if let Some(expected) = left_off {
-        let cheats = game.add_on.as_ref().and_then(AddOn::cheats).is_some();
-        if played != expected {
-            return Err(SwitchRefusal::LeftOff);
-        }
-        let (game_ports, _) = load_game_ports(profile, expected);
+    if left_off.is_some()
+        || settings
+            .requested_paks
+            .contains(&PakPreference::Manual(PakChoice::Transfer))
+    {
+        let (game_ports, _) = load_game_ports(profile, played);
         let ports = LaunchPorts::resolve(
             settings.presence,
             settings.session_ports,
@@ -6966,6 +6994,20 @@ fn check_switch(
             game_ports,
             pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
         );
+        if ports.disabled_transfer(settings.requested_paks) {
+            return Err(SwitchRefusal::Content(Problem::TransferPortEmpty));
+        }
+        let Some(expected) = left_off else {
+            return Ok(SwitchIdentity::Image {
+                source,
+                played,
+                cheats: chosen_cheats,
+            });
+        };
+        let cheats = game.add_on.as_ref().and_then(AddOn::cheats).is_some();
+        if played != expected {
+            return Err(SwitchRefusal::LeftOff);
+        }
         if ports.unreadable_binding(game_ports, settings.session_paks)
             || Progress::card_conflict(ports.paks, ports.assigned).is_some()
         {

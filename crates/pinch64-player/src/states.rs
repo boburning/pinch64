@@ -1089,14 +1089,14 @@ fn go_on_reader(
     }
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
     if expected.is_none() {
-        for (port, saved) in game_boys.chunks_exact(32).enumerate() {
+        for (port, saved) in game_boys.as_chunks::<32>().0.iter().enumerate() {
             let digest = match transfers.and_then(|ports| ports[port].as_ref()) {
                 // Timer progress includes the exact guest tick.
                 Some(Transfer::Cartridge { clock: true, .. }) => return Ok(false),
                 Some(Transfer::Cartridge { digest, .. }) => *digest,
                 _ => [0; 32],
             };
-            if saved != digest {
+            if *saved != digest {
                 return Ok(false);
             }
         }

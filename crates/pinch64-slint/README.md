@@ -1621,7 +1621,7 @@ from Home, if its point was retained. An archive with several unknown games stil
 after End game. The open game ends as with **End game**, so you
 can also switch back later. A line at the
 top says whether you can continue it later. You can't in the first minute of
-play, during a save or with a Game Boy cartridge in a Transfer Pak. If its
+play, during a save or with a Game Boy cartridge that has a timer. If its
 progress can't be written, or you cancel a question about the end, you stay in
 the game. If something else needs your attention, such as a save state that
 couldn't be written, Home says so instead of opening the other game. The row

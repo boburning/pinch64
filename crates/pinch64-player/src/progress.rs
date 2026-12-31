@@ -2127,7 +2127,9 @@ pub(crate) fn written_since(
         }
     });
     let cartridges = game_boys
-        .chunks_exact(32)
+        .as_chunks::<32>()
+        .0
+        .iter()
         .filter(|hash| hash.iter().any(|&byte| byte != 0))
         .map(|hash| {
             let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
