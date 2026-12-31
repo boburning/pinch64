@@ -926,6 +926,22 @@ extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 	}
 }
 
+extern "C" int p64_rdp_mark_host_write(p64_rdp *rdp, size_t offset, size_t size)
+{
+	if (!rdp || !rdp->host_access || offset > rdp->rdram_size || size > rdp->rdram_size - offset)
+		return P64_RDP_INVALID_ARGUMENT;
+	rdp->processor->mark_host_write(offset, size);
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_mirror_uploads(const p64_rdp *rdp, uint64_t *pages)
+{
+	if (!rdp || !pages)
+		return P64_RDP_INVALID_ARGUMENT;
+	*pages = rdp->processor->get_uploaded_pages();
+	return P64_RDP_OK;
+}
+
 extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 {
 	if (!rdp || !rdp->host_access)

@@ -1221,8 +1221,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   of RDRAM, leaving a wide VI scanout with stale pixels (#1217). The
   [page patch](../crates/pinch64-rdp/native/mirror-read-pages.patch)
   counts touched pages including the first byte's page offset, caps the
-  count at one full allocation and wraps each page index. Pending writes
-  still select the masked copy path. Recheck the
+  count at one full allocation and wraps each page index. Recheck the
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
@@ -1258,6 +1257,21 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   "$work/masked-copy"
   ```
 
+- **Mirrored RDRAM host writes.** With mirrored RDRAM, the pinned renderer
+  uploads every page that a pass may read or draw to, changed or not. The
+  [host write patch](../crates/pinch64-rdp/native/mirror-host-writes.patch)
+  uploads a page only after a host store. This needs every store into the
+  renderer's RDRAM to be reported before the next command.
+  After creation or rebuild, `RdramAccess::write` is the only host store
+  there, and it reports. Upstream's interface hands out a raw pointer, so it
+  cannot know. Host access waits for all drawing, so a stored page has no
+  pending GPU writes when it is marked, and the masked copy path for such
+  pages is no longer taken.
+  The [upload test](../crates/pinch64-rdp/tests/mirror_uploads.rs) counts
+  the copied pages and compares random stores, draws and texture loads with
+  a plain array. On pin changes, recheck that a pass marks its images for
+  upload before it locks them for writing. Remove the patch when upstream
+  takes reported host writes.
 - **Mirrored RDRAM upload order.** Where the host can map the renderer's
   RDRAM but not import its own, the pinned renderer copies a page without
   outstanding GPU writes on the CPU at once and clears its write mask. A
@@ -1266,8 +1280,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   (#2071). The [upload patch](../crates/pinch64-rdp/native/queued-mirror-upload.patch)
   uses the queued copies that the renderer already has for RDRAM the host
   can't map, at the cost of one more copy of each such page. Imported RDRAM
-  never takes this path. `a_pending_scanout_shows_its_own_field_on_a_busy_host`
-  fails without the patch in the mirrored memory mode. Remove the patch when
+  never takes this path. The host write patch above also avoids the fault,
+  because it queues no masked copy.
+  `a_pending_scanout_shows_its_own_field_on_a_busy_host` fails in the mirrored
+  memory mode only without both patches. Remove this patch when
   upstream keeps the CPU from clearing a mask that a queued copy still needs.
 - **Prepared pipelines.** The pinned renderer compiles the pipelines of its
   first pass while that pass waits (#11). The

@@ -123,6 +123,7 @@ fn main() {
             "native/prepared-pipelines.patch",
             "native/frontend-fences.patch",
             "native/mirror-load-tail.patch",
+            "native/mirror-host-writes.patch",
         ],
     );
 
