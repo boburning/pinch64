@@ -3,7 +3,7 @@
 [nemu64-test](https://github.com/thelemmy/nemu64-test) (n64-systemtest) is a
 hardware test ROM for the CPU, COP0/COP1, TLB, caches, RSP, RDP and the
 memory-mapped interfaces. Pinch64 runs the whole ROM as one headless session,
-and [`baseline.json`](baseline.json) records the per-test result. Every test
+and each engine has its own per-test record. Every test
 the ROM starts or skips in a completed walk has its own entry, in ROM order.
 Use the unmodified source for normal runs and the [diagnostic hook](#diagnose-a-guest-stop)
 to continue past a guest stop.
@@ -12,7 +12,8 @@ to continue past a guest stop.
 
 | File | Contents |
 | --- | --- |
-| [`baseline.json`](baseline.json) | `pinch64-nemu64-baseline` v2: the input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
+| [`baseline.json`](baseline.json) | Reference run in `pinch64-nemu64-baseline` v2, with input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
+| [`baseline-fast.json`](baseline-fast.json) | Fast run in the same format. |
 | [`cargo xtask conformance walk`](../../crates/pinch64-conformance/src/walk) | The host-side runner. Cargo builds it independently of the emulator and the renderer. |
 | [`skip.patch`](skip.patch) | Optional progress and filtering hook for diagnosing guest stops. |
 
@@ -47,7 +48,7 @@ uses `rustup run` with that channel and the guest checkout's `target`
 directory, even under a host toolchain override. Put `nust64` 0.4.1 on `PATH` (`cargo +stable install nust64
 --version 0.4.1 --locked`). You also need a Vulkan device such as lavapipe
 and the [renderer build inputs](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures).
-Start with the unmodified pin. The runner builds the ROM and runs it once
+Start with the unmodified pin. The runner builds the ROM and runs it once per walk
 with the Expansion Pak (the ROM assumes an 8 MiB heap), IS-Viewer 64 text
 output and paraLLEl-RDP.
 
@@ -56,12 +57,17 @@ git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
 git -C /tmp/nemu64-test checkout 2084333b19399632d9f33a734b3c053392d60b65
 (cd /tmp/nemu64-test && rustup toolchain install --no-self-update)
 cargo build --locked --release -p pinch64-headless --features rdp
-cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk \
-    --pinch64-source "$(git rev-parse HEAD)"
+cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-reference \
+    --engine reference --pinch64-source "$(git rev-parse HEAD)"
+cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-fast \
+    --engine fast --pinch64-source "$(git rev-parse HEAD)"
 ```
 
-Compare the ordered `tests` arrays to the checked-in baseline; v2's input
-identity and the guest-time summary are separate observations, not values to
+Omitting `--engine` selects `reference` (Exact). Only `fast` passes `--fast`
+to the headless executable. Check `identity.options.engine` before comparing
+the ordered `tests` arrays. Match by position, name and occurrence and inspect
+the full failure details. Compare the ROM digest and pin across the two runs.
+The v2 input identity and the guest-time summary are separate observations, not values to
 copy from the historical run. Use the actual staged
 executable, not a forwarding script whose digest cannot identify its target.
 Bare executable names refer to files in the current directory, not `PATH`.
@@ -134,7 +140,7 @@ SHA-256. Other source edits are
 fingerprinted without certifying their expectations. Ignored build output
 is excluded. Use a clean, unmodified pin for ordinary baseline refreshes.
 
-A changed binary, source, applied patch, relevant override or option refuses resume
+A changed engine, binary, source, applied patch, relevant override or option refuses resume
 before executing the ROM or changing existing output. Inputs are checked again
 around each round before publishing skips or a baseline. Host deadlines may
 change because host timeouts never become guest skips.
@@ -152,6 +158,12 @@ Do not copy their skips into a new run. The diagnostic build receives the
 skip names in sorted order on every round. Resume records are replaced
 atomically so an interrupted write cannot truncate the previous record.
 
+The walker checks each round against the headless report before publishing
+a report, skip decision or baseline. Reference requires Exact throughout.
+Fast requires the Fast request and engine marker, an Exact boot and a switch
+to the requested profile during the run. New records retain the report's
+`timing` in `observed`. The historical reference record predates this field.
+
 New baseline v2 records contain `identity` and `observed`. Executable SHA-256
 identifies the staged build. `--pinch64-source FULL_COMMIT` may associate the
 source used to build that copy; it is labeled **caller-supplied**, never inferred
@@ -168,9 +180,9 @@ external Cargo configuration, Vulkan driver and any other unreported inputs
 fixed. A driver or build-tool change needs a fresh walk. Hashes of selected
 override values avoid publishing local paths; credentials are not collected.
 
-`baseline.json` is a dated record for the Pinch64 source commit named under
+Each baseline is a dated record for the Pinch64 source commit named under
 [Current result](#current-result). When a change
-moves a test out of `blocked` or `fail`, refresh `baseline.json` in the same
+moves a test out of `blocked` or `fail`, refresh the affected engine’s record in the same
 PR and say why in the PR description. A test moving the other way is a
 regression. Changes that merged before this baseline existed are picked up by
 the next refresh.
@@ -209,7 +221,62 @@ earlier rounds and therefore omits their annotations.
 
 ## Current result
 
-The checked-in walk ran the unmodified ROM on `main` at
+### Fast and Reference on the same build
+
+On Linux x86-64 with lavapipe, Pinch64
+`dcd5f5cb2d24d929437856e981319907bd1a240b` ran the unmodified pin twice.
+Both runs used the ROM SHA-256 in [the Fast record](baseline-fast.json).
+The source fingerprint matches the historical Reference run below, though
+the rebuilt ROM digest differs. All 1,121 names and occurrences agree in
+order, including seven repeats. Neither run blocked.
+
+| Engine | Requests | Entries passed | Failed checks out of 4,742 | Host wall time |
+| --- | ---: | ---: | ---: | ---: |
+| Reference (Exact v1) | 623 | 1,121 | 0 | 41 s |
+| Fast v4 | 611 | 1,042 | 162 | 92 s |
+
+The fresh Reference `tests` array matches [the original](baseline.json)
+exactly. Fast switched from Exact at tick 5,957,528 in request 0.
+These single walks used warm builds. Fast overlapped other builds and ran
+first with a cold shader cache. Use the times to budget a manual paired walk
+for engine changes or release qualification. Keep PR checks on the fixtures
+and checked-in records. Cold guest and RDP headless builds took another
+4m22s and 5m11s respectively while running concurrently.
+
+#### All 79 differing entries
+
+Numbers are **one-based positions** in either `tests` array. Each row groups
+the first failed expectations by mechanism. The record retains each input
+and message. See the [Fast contract](../../docs/ARCHITECTURE.md#fast-engine)
+and its [cache and FPU rules](../../crates/pinch64-core/src/reference/fast.rs).
+Fast keeps line records for timing and SP DMA, while the CPU sees coherent
+memory. Those records cannot supply separate stale bytes or arbitrary tags.
+
+| Positions | Why the ROM fails on Fast |
+| --- | --- |
+| 411–425, 512–513, 517 | Cached and uncached aliases see stores immediately. The ROM expects stale bytes or RAM unchanged until writeback, including both occurrences of the index writeback test. |
+| 426–430, 437, 456, 504–506, 514–515 | Index Load Tag reconstructs TagLo from a present line or returns zero. Dropping a line loses its physical tag. Index Store Tag drops the line even when the ROM installs a valid tag. The data record reports a held line as dirty. |
+| 431, 433–434, 436, 439–442 | Create Dirty Exclusive, manual tag changes and invalidation cannot retain, move or redirect dirty bytes independently of RAM. |
+| 443–445, 453–455, 508 | Modified instructions are visible before the expected invalidation or fill, including a write within a block. |
+| 457, 510 | Instruction hit writeback has no older instruction bytes to copy back over RAM. |
+| 544–548, 550–551, 558–563 | All 96 parameter failures compare FCSR. The only missing fields are the Inexact flag and cause, which burst arithmetic omits. |
+| 580–591 | The randomized hashes include FCSR as well as the result. See the diagnostic below. |
+| 749, 751, 756–759 | The cached stores already reached RAM before MI Repeat was armed. No subsequent dirty writeback reaches MI to consume Repeat on eviction or a CACHE operation, so bit 7 stays set across the count and wrap cases. |
+| 763 | The [failed SC probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs#L2296-L2311) passes its SC status and armed Repeat checks. Its earlier cached store already exposed byte `0x11` over sentinel `0x5a`. |
+
+To isolate the 12 hashes, a separate diagnostic checkout changed only
+[the FCSR hash input](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cop1/randomized.rs#L63-L64)
+to `(result_fcsr.raw_value() & !0x1004) as u64`, masking bits 2 and 12.
+Both engines ran that ROM (SHA-256
+`9eec500cf5a0cd3335327beded4bf6122b38c144bc03f3455827dc423e25c83e`).
+All 12 observed hashes then agreed with each other. Both engines failed
+the original unmasked expectations, as expected. Hash agreement cannot
+prove equality of individual results. Neither diagnostic run supplies a
+baseline.
+
+### Historical Reference run
+
+The checked-in Reference walk ran the unmodified ROM on `main` at
 `20d3cd8daa4e8a21c905bf235d7346dd4ea7f1a7`, on Linux x86_64 with lavapipe
 and the reference engine. The record is v2 and carries the run identity.
 
@@ -240,9 +307,8 @@ reliable progress synchronization or per-test filtering. Verify a forced
 early stop and the ordered results after recovery before removing either.
 The [Rust walker](../../crates/pinch64-conformance/src/walk) is original
 Pinch64 code (GPL-3.0-or-later).
-`baseline.json` holds test names and
-failure messages that the ROM printed, and is compared against Pinch64's
-behavior. Its expectations come from nemu64-test, not from Pinch64.
+Both records hold test names and
+failure messages that the ROM printed. Their expectations come from nemu64-test, not from Pinch64.
 
 [n64-systemtest](https://github.com/lemmy-64/n64-systemtest/blob/196f5421173220eb2f63a7a99c64795dc0ea0698/README.md)
 directs users to nemu64-test. The two histories share
