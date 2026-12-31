@@ -1013,7 +1013,7 @@ mod tests {
                 machine.cpu.pc = VirtualAddress(CACHED_CODE + 0x1000);
                 for (word, bytes) in program
                     .iter()
-                    .zip(machine.ram[0x1000..].chunks_exact_mut(4))
+                    .zip(machine.ram[0x1000..].as_chunks_mut::<4>().0)
                 {
                     bytes.copy_from_slice(&word.to_be_bytes());
                 }
