@@ -440,6 +440,14 @@ impl Machine {
         self.rsp_blocks.take_made(true);
     }
 
+    /// Host policy: compile RSP blocks on the thread that runs the machine, on
+    /// the Fast engine too. The host then does the same work in every run, as
+    /// a compiler profile needs that is the same each time.
+    #[cfg(feature = "native-rsp")]
+    pub fn compile_rsp_in_place(&mut self) {
+        self.rsp_blocks.compile_in_place();
+    }
+
     /// What [`Self::prepare_rsp_spans`] compiled and how much blocks used.
     #[cfg(feature = "native-rsp")]
     pub fn rsp_prepared(&self) -> crate::RspPrepared {

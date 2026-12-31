@@ -2234,6 +2234,12 @@ impl CartridgeSession {
         self.machine.prepare_rsp_spans(spans);
     }
 
+    /// See [`Machine::compile_rsp_in_place`]. Holds until the next reset.
+    #[cfg(feature = "native-rsp")]
+    pub fn compile_rsp_in_place(&mut self) {
+        self.machine.compile_rsp_in_place();
+    }
+
     /// See [`Machine::finish_rsp_compilations`].
     #[cfg(feature = "native-rsp")]
     pub fn finish_rsp_compilations(&mut self) {

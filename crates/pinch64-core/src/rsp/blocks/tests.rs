@@ -940,6 +940,21 @@ fn the_compiling_thread_ends_with_its_owner_and_can_fail() {
     assert_eq!((rsp.registers[4], blocks.stats().runs), (3, 1));
 }
 
+/// A run that trains a compiler profile must not depend on a second thread.
+#[test]
+fn blocks_can_compile_without_the_thread() {
+    let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
+    let mut blocks = enabled();
+    blocks.compile_in_place();
+    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(3, true, blocks), 3);
+    run(&mut blocks);
+    end_cold_starts(&mut blocks);
+    run(&mut blocks);
+    let stats = blocks.stats();
+    assert_eq!((stats.compiled, stats.runs), (1, 1));
+    assert!(blocks.compilation.compiler.is_none());
+}
+
 #[test]
 fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     let mut start = Rsp::default();

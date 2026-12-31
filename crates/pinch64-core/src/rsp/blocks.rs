@@ -468,6 +468,8 @@ struct Compilation {
     nanos: u64,
     /// Compiles for the fast engine, from its first request on.
     compiler: Option<Compiler>,
+    /// Never use that thread.
+    in_place: bool,
 }
 
 impl Compilation {
@@ -496,7 +498,7 @@ impl Compilation {
     /// Compile on another thread, if the host has one to give and has not
     /// refused code before. [`Self::made`] returns the outcome.
     fn ask(&mut self, job: Job) -> bool {
-        if self.publication_failure.is_some() {
+        if self.in_place || self.publication_failure.is_some() {
             return false;
         }
         if self.compiler.is_none() {
@@ -647,6 +649,10 @@ impl Blocks {
             self.clear();
             self.prepared.clear();
         }
+    }
+
+    pub(crate) fn compile_in_place(&mut self) {
+        self.compilation.in_place = true;
     }
 
     /// No blocks: the single-issue interpreter, as a test reference.
