@@ -6921,6 +6921,21 @@ fn check_switch(
             settings.game_boys[port] = true;
         }
     }
+    let check_ports = |played, automatic| {
+        let (game_ports, _) = load_game_ports(profile, played);
+        let ports = LaunchPorts::resolve(
+            settings.presence,
+            settings.session_ports,
+            settings.requested_paks,
+            settings.session_paks,
+            game_ports,
+            automatic,
+        );
+        if ports.disabled_transfer(settings.requested_paks) {
+            return Err(SwitchRefusal::Content(Problem::TransferPortEmpty));
+        }
+        Ok((ports, game_ports))
+    };
     let refused = |error| SwitchRefusal::Content(content_problem(error));
     let mut image = match content::open_to_play(&game.path, cancel).map_err(refused)? {
         Content::Ready(image) => image,
@@ -6944,6 +6959,14 @@ fn check_switch(
                 if add_on.cheats().is_some_and(|path| !regular(path)) {
                     return Err(SwitchRefusal::Content(Problem::ReadCheats));
                 }
+            }
+            // The chooser still runs after switching, but a bound archive
+            // has just one valid destination. Presence does not depend on Auto.
+            if let Some(member) = game.member {
+                check_ports(
+                    game.patched.unwrap_or(member),
+                    [PakChoice::NoPak; gamepad::PORTS],
+                )?;
             }
             return Ok(SwitchIdentity::Archive);
         }
@@ -6985,18 +7008,10 @@ fn check_switch(
             .requested_paks
             .contains(&PakPreference::Manual(PakChoice::Transfer))
     {
-        let (game_ports, _) = load_game_ports(profile, played);
-        let ports = LaunchPorts::resolve(
-            settings.presence,
-            settings.session_ports,
-            settings.requested_paks,
-            settings.session_paks,
-            game_ports,
+        let (ports, game_ports) = check_ports(
+            played,
             pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
-        );
-        if ports.disabled_transfer(settings.requested_paks) {
-            return Err(SwitchRefusal::Content(Problem::TransferPortEmpty));
-        }
+        )?;
         let Some(expected) = left_off else {
             return Ok(SwitchIdentity::Image {
                 source,

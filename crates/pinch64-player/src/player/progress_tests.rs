@@ -4365,6 +4365,18 @@ fn a_switch_checks_actual_destination_identity_before_any_progress() {
     // must never run with the previously selected writable cartridge.
     let mut bound = game.clone();
     bound.member = Some(played);
+    Arc::make_mut(&mut bound.transfers)[0] = Some(Transfer::Empty);
+    let mut disabled = switch_settings(None);
+    disabled.presence[0] = Presence::Empty;
+    disabled.session_ports = 1;
+    assert_eq!(
+        check_switch(&bound, &profile, None, &disabled, &cancel),
+        Err(SwitchRefusal::Content(Problem::TransferPortEmpty))
+    );
+    assert_eq!(
+        check_switch(&bound, &profile, None, &switch_settings(None), &cancel),
+        Ok(SwitchIdentity::Archive)
+    );
     bound.transfers = Arc::new([
         Some(Transfer::Cartridge {
             path: scratch.0.join("missing.gb"),
@@ -6169,4 +6181,23 @@ fn paused_preview_keeps_the_recent_pak_above_saved_port_settings() {
     assert_eq!(player.session_paks, 0);
     player.exchange.output.lock().unwrap().phase = Phase::Home;
     player.finish().unwrap();
+}
+
+#[test]
+fn continue_requires_an_empty_transfer_pak_on_the_same_port() {
+    let scratch = Scratch::new("continue-empty");
+    let mut fitted = Fitted::default();
+    fitted.paks[0] = PakChoice::Transfer;
+    let mut active = boot_with(&scratch.0, "count.z64", counting_game(), fitted);
+    step(&mut active);
+    let game = active.session.cartridge_sha256();
+    let mut ports = active.progress.transfers(&active.session);
+    assert!(active.keep_end());
+    drop(active);
+    let offered =
+        |ports: &Transfers| crate::can_resume_recent(&scratch.0, &game, false, Some(ports));
+    assert!(offered(&ports));
+    Arc::make_mut(&mut ports).swap(0, 1);
+    assert!(!offered(&ports));
+    assert!(!offered(&Default::default()));
 }

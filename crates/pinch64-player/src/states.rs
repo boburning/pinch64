@@ -1090,6 +1090,11 @@ fn go_on_reader(
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
     if expected.is_none() {
         for (port, saved) in game_boys.as_chunks::<32>().0.iter().enumerate() {
+            if let Some(ports) = transfers
+                && ports[port].is_some() != (mounted[port] == PakChoice::Transfer as u8)
+            {
+                return Ok(false);
+            }
             let digest = match transfers.and_then(|ports| ports[port].as_ref()) {
                 // Timer progress includes the exact guest tick.
                 Some(Transfer::Cartridge { clock: true, .. }) => return Ok(false),
