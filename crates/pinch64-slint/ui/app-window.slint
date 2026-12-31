@@ -123,6 +123,10 @@ export global PlayerMessages {
     out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
     out property <string> game-card-drive-full: @tr("There’s not enough space for this game’s Controller Pak. Free space on the profile drive and open the game again.");
     out property <string> missing-save-with-history: @tr("The cartridge save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    out property <string> mouse-room: @tr("Rooms use controllers. Replace the N64 Mouse in Game setup on Home first.");
+    out property <string> mouse-failed: @tr("No relative mouse input. Try a local Windows or X11 session, or change the port on Home.");
+    out property <string> mouse-brief: @tr("Mouse unavailable. Try local Windows or X11.");
+    out property <string> mouse-held: @tr("N64 Mouse · Esc releases the pointer");
     out property <string> read-game-boy: @tr("Pinch64 couldn’t use a Transfer Pak’s Game Boy cartridge. Check that the ROM and its save in the gameboy folder are readable and that the cartridge is supported. If the save is missing, its backups are in the .sav.previous folder beside it.");
     out property <string> game-boy-in-use: @tr("A Game Boy cartridge is in use. Choose each cartridge for one Transfer Pak, and end other sessions using its save.");
     out property <string> missing-card-with-history: @tr("A card is missing. Keep its backups in the .mpk.previous folder in paks. In Game setup, choose Restore previous card… or No accessory.");
@@ -855,6 +859,7 @@ export component AppWindow inherits Window {
                         : root.screen.movie == MovieState.saved ? @tr("Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.limit ? @tr("Limit reached. Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.empty ? @tr("No play recorded. No movie saved.")
+                        : root.screen.movie == MovieState.mouse ? @tr("Recording needs controllers. Replace the N64 Mouse on Home first.")
                         : root.screen.movie == MovieState.transfer ? @tr("Remove Transfer Paks before recording.")
                         : root.screen.movie == MovieState.cheats ? @tr("Open the game without cheats to record.")
                         : root.screen.movie == MovieState.wider ? @tr("Turn off Wider 3D view to record.")

@@ -736,6 +736,8 @@ pub enum PakChoice {
     /// with [`Player::set_transfer_pak`], or empty. The choice lasts for
     /// the window and is never saved in the profile's settings.
     Transfer,
+    /// Window-only port replacement. The N64 Mouse has no Pak slot.
+    Mouse,
 }
 
 /// Home and title preferences are resolved before opening any card file.
@@ -788,7 +790,7 @@ impl PakChoice {
 
     pub(crate) fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
-            if card_bytes(session, port).is_some() {
+            if session.machine().mouse_port() == Some(port) { Self::Mouse } else if card_bytes(session, port).is_some() {
                 Self::Controller
             } else if motor(session, port).is_some() {
                 Self::Rumble
@@ -1557,6 +1559,7 @@ struct Exchange {
     output: Mutex<Output>,
     readback: Condvar,
     input: Mutex<InputSample>,
+    mouse: Mutex<pinch64_host::MouseInput>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
     /// The host's answer to who knocks at its room.
@@ -1995,7 +1998,7 @@ impl Player {
             presence: self.presence.map(|v| v as u8),
             // A Transfer Pak lasts for the window: keep the saved choice.
             paks: std::array::from_fn(|port| match self.requested_paks[port] {
-                PakPreference::Manual(PakChoice::Transfer) => previous.paks[port],
+                PakPreference::Manual(PakChoice::Transfer | PakChoice::Mouse) => previous.paks[port],
                 requested => requested.code(),
             }),
         };
@@ -2265,6 +2268,7 @@ impl Player {
         add_on: Option<AddOn>,
         plan: RoomPlan,
     ) -> bool {
+        if self.mouse_selected() { return false; }
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
@@ -2358,7 +2362,7 @@ impl Player {
         let mut next = current;
         match choice {
             GameChoice::Pak(Some(PakPreference::Manual(
-                PakChoice::GameCard | PakChoice::Transfer,
+                PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse,
             ))) => {
                 return false;
             }
@@ -2385,6 +2389,37 @@ impl Player {
         )
     }
 
+    pub fn mouse_selected(&self) -> bool {
+        self.requested_paks.contains(&PakPreference::Manual(PakChoice::Mouse))
+    }
+
+    /// Like a Transfer Pak, this is a window override. Require an explicit
+    /// replacement on the previous port before moving the single mouse.
+    pub fn set_mouse(&mut self, port: usize) -> bool {
+        let output = self.exchange.observation();
+        if output.phase != Phase::Home || output.pending != Pending::None
+            || port >= gamepad::PORTS || self.presence[port] == Presence::Empty
+            || (self.mouse_selected() && self.requested_paks[port] != PakPreference::Manual(PakChoice::Mouse)) {
+            return false;
+        }
+        self.requested_paks[port] = PakPreference::Manual(PakChoice::Mouse);
+        self.game_boys[port] = None;
+        self.session_paks |= 1 << port;
+        true
+    }
+
+    /// Publish relative host pixels (down positive) and held buttons.
+    pub fn mouse_motion(&self, dx: i32, dy: i32, left: bool, right: bool) {
+        let mut pending = self.exchange.mouse.lock().unwrap();
+        pending.x = pending.x.saturating_add(dx);
+        pending.y = pending.y.saturating_sub(dy);
+        pending.buttons = (u16::from(left) << 15) | (u16::from(right) << 14);
+    }
+
+    pub fn release_mouse(&self) {
+        *self.exchange.mouse.lock().unwrap() = Default::default();
+    }
+
     pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
         let output = self.exchange.observation();
         if output.phase == Phase::Home
@@ -2393,7 +2428,7 @@ impl Player {
         {
             if matches!(
                 requested,
-                PakPreference::Manual(PakChoice::GameCard | PakChoice::Transfer)
+                PakPreference::Manual(PakChoice::GameCard | PakChoice::Transfer | PakChoice::Mouse)
             ) {
                 return;
             }
@@ -5320,7 +5355,7 @@ impl Active {
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let machine = self.session.machine();
         let reads = std::array::from_fn(|port| Some(machine.last_cartridge_poll(port)?.0));
-        let ports = self
+        let mut ports = self
             .repeats
             .apply(input.repeats, reads, input.gameplay(self.presence));
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
@@ -5331,6 +5366,16 @@ impl Active {
             self.stop_movie(exchange);
         }
         self.session.set_wider_view(wider);
+        if let Some(port) = self.session.machine().mouse_port() {
+            ports[port] = None;
+            // A partially finished tick can refuse input. Only consume a
+            // delta once accepted, and never hold the lock across guest work.
+            let mut pending = exchange.mouse.lock().unwrap();
+            if self.session.move_mouse(*pending) {
+                pending.x = 0;
+                pending.y = 0;
+            }
+        }
         let outcome = self.session.run_field_with_ports(ports);
         if self.movie.is_some() {
             self.session.finish_drawing();

@@ -46,6 +46,7 @@ mod library;
 pub(crate) mod menu;
 mod open_with;
 mod pointer;
+mod mouse;
 mod progress;
 mod question;
 mod quick;
@@ -188,6 +189,7 @@ pub struct Desktop {
     awake: crate::awake::Awake,
     away: away::Away,
     pointer: pointer::Pointer,
+    mouse: mouse::Capture,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
     unwritable: Option<SharedString>,
@@ -426,6 +428,7 @@ impl Desktop {
             awake: crate::awake::Awake::default(),
             away: away::Away::default(),
             pointer: pointer::Pointer::default(),
+            mouse: Default::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             unkept_ends: 0,
@@ -939,6 +942,14 @@ impl Desktop {
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
+        if self.mouse.running() {
+            match event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => self.mouse.escape(&self.player),
+                WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } => return EventResult::PreventDefault,
+                _ => {}
+            }
+        }
         self.pointer_event(ui, event);
         if acts(event) {
             self.reopen.give_up();
@@ -959,6 +970,7 @@ impl Desktop {
                 self.away.focus(*active, Instant::now());
                 ui.invoke_window_focus_changed(*active);
                 if !active {
+                    self.mouse.stop(&self.player);
                     self.keys.clear();
                     if self.keyboard.capturing() {
                         self.keyboard.cancel();
@@ -1931,6 +1943,7 @@ impl Desktop {
             self.view.room.as_ref().is_some_and(RoomView::can_go_on),
             self.quick.is_some_and(QuickRun::hides_menu),
         ));
+        self.follow_mouse(ui);
         self.rest_pointer(ui);
         self.updates.observe();
         self.open_with.observe();
@@ -2157,6 +2170,7 @@ impl Desktop {
                 MovieStatus::Saved(_) => MovieState::Saved,
                 MovieStatus::Limit(_) => MovieState::Limit,
                 MovieStatus::Empty => MovieState::Empty,
+                MovieStatus::Mouse => MovieState::Mouse,
                 MovieStatus::TransferPak => MovieState::Transfer,
                 MovieStatus::Cheats => MovieState::Cheats,
                 MovieStatus::Wider => MovieState::Wider,

@@ -33,6 +33,7 @@ fn accessory(pak: PakChoice) -> Choice {
         PakChoice::Rumble => Choice::Rumble,
         PakChoice::GameCard => Choice::GameCard,
         PakChoice::Transfer => Choice::Transfer,
+        PakChoice::Mouse => Choice::Mouse,
     }
 }
 
@@ -480,6 +481,9 @@ impl super::Desktop {
             return Status::Changed;
         }
         let port = panel.port as usize;
+        if !panel.game && panel.page == Page::Accessory && value == Choice::Mouse {
+            return if self.player.set_mouse(port) { Status::Changed } else { Status::Unavailable };
+        }
         if !panel.game && panel.page == Page::Accessory && value == Choice::Transfer {
             if self.view.presence[port] == Presence::Empty
                 || !self.player.set_transfer_pak(port, None)
