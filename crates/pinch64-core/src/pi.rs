@@ -997,7 +997,7 @@ impl Pi {
                                 .reads_written_sdram(self.cart, length.next_multiple_of(2) as usize)
                         });
                 if !qualified_shape
-                    || !layout.covers(self.dram, rdram_end)
+                    || !layout.serves_pi_dma(self.dram, rdram_end)
                     || !valid_cartridge_range
                     || reads_written_sdram
                 {
