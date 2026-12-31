@@ -18,7 +18,7 @@ const TRAINER: &[&str] = &[
     "-p",
     "pinch64-headless",
     "--features",
-    "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer,pinch64-headless/compiled-cpu",
+    "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer",
 ];
 const BINARY: &str = "pinch64-trainer";
 const SCENE: &str = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64";
@@ -278,7 +278,7 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
             .env("LLVM_PROFILE_FILE", &profile)
             .args(["cartridge", "run", "--format", "json", "--discard-draws"]);
         if engine == "fast" {
-            cmd.args(["--fast", "--compile-cpu", "check"]);
+            cmd.arg("--fast");
         }
         let report = output(cmd.arg("--fields").arg(fields.to_string()).args([
             "--memory",
@@ -291,10 +291,6 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
         );
         if name == "training.z64" {
             let data: Value = serde_json::from_str(&report)?;
-            if engine == "fast" {
-                ensure!(data["cpu_compilation"]["instructions"].as_u64().unwrap_or(0) > 0
-                    && data["cpu_compilation"]["failure"].is_null(), "missing compiled CPU training");
-            }
             ensure!(
                 data.as_object()
                     .is_some_and(|scene| match scene.get("engine") {
