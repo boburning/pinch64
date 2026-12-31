@@ -91,7 +91,7 @@ use witness::Witness;
 /// Why the other player is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// It left the room.
+    /// It left the room. At a guest, its host can also have gone on without it.
     Left,
     /// Its link was cut or it was silent, and this player went on without
     /// waiting for it.
@@ -796,7 +796,8 @@ impl Room {
     /// that a link is cut. The game goes on where it stood when they send them,
     /// or when this player [goes on](Self::go_on) without them. A slow computer
     /// or link can look the same, so that is for this player to choose. A guest
-    /// can't tell whether its host waits for another one, so it gets none.
+    /// gets none: with others in the room, it can't tell whether its host waits
+    /// for one of them.
     pub fn silent_ports(&self) -> [bool; 4] {
         self.waits_since()
             .map_or([false; 4], |asked| self.link.silent_ports(asked))

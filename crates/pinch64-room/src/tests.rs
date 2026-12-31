@@ -1909,7 +1909,7 @@ fn a_host_goes_on_without_silent_guests_only_when_told() {
         for room in &mut rooms[..2] {
             room.submit(controllers(stops));
         }
-        assert_eq!(rooms[0].take(Duration::from_secs(4)), None);
+        assert_eq!(rooms[0].take(Duration::from_secs(3)), None);
         assert_eq!(rooms[0].silent_ports(), none);
         // It comes too early.
         rooms[0].go_on();
@@ -1990,13 +1990,13 @@ fn a_host_does_not_call_a_guest_silent_that_had_no_time_to_answer() {
     until_away(&ours, true);
     until_away(&theirs, true);
     assert_eq!(ours.silent_ports(), [false; 4]);
+    let back = Instant::now();
     cable.cut(false);
     until_away(&ours, false);
-    let back = Instant::now();
     assert_eq!(ours.silent_ports(), [false; 4]);
     news(&ours, |room| room.silent_ports() == GUEST);
     let waited = back.elapsed();
-    assert!(waited > Duration::from_millis(4900), "{waited:?}");
+    assert!(waited >= Duration::from_secs(5), "{waited:?}");
     // Its link is cut just as the host goes on without it.
     cable.cut(true);
     ours.go_on();

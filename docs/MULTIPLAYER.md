@@ -679,7 +679,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   computer or link can look the same. If the missing controllers come, the
   offer ends and the game goes on where it stood. The guest that is given up
   hears that the room is over. A guest whose host is silent can only wait or
-  leave, because the host can itself wait for another guest. A guest that
+  leave: with more computers, the host can itself wait for another guest. A guest that
   sends one entry in just under 5 seconds is never offered up.
 - **Parting.** When the other player leaves, or this one goes on alone, the
   remaining entries apply and then the other's ports stay connected
@@ -730,7 +730,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   because it seems far longer for a while after a computer stood still.
   Otherwise it is not known: that can be a link or a computer that stood
   still now and then. The first two seconds after a start and the time while
-  a link is cut are left out. In a wait of a quarter second, a player who has
+  a link is cut or a guest is silent are left out. In a wait of a quarter second, a player who has
   acknowledged every entry by then and gives none itself has a computer that
   is behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
