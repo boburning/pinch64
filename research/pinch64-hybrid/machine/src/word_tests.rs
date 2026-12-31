@@ -89,7 +89,7 @@ fn fast(case: &Sample) -> (bool, State) {
 #[test]
 fn fast_burst_observes_each_word() {
     let profile = crate::Engine::Fast.timing_profile();
-    assert_eq!((profile.name, profile.version), ("fast", 4));
+    assert_eq!((profile.name, profile.version), ("fast", 5));
     assert_eq!(profile.costs["line_fill_ticks"], u64::from(LINE_FILL));
     for case in words::samples() {
         // The ordinary debug view has no FPR bank or cache tags. Check
@@ -119,6 +119,6 @@ fn fast_burst_observes_each_word() {
             case.name
         );
         assert!(m.ram.as_ref() == case.ram());
-        case.compare("Rust fast v4", fast(&case)).unwrap();
+        case.compare("Rust fast v5", fast(&case)).unwrap();
     }
 }

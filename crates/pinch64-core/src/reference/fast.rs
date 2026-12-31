@@ -95,7 +95,7 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number.
-const PROFILE: u8 = 4;
+const PROFILE: u8 = 5;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -361,8 +361,9 @@ const NOTHING: u32 = u32::MAX;
 /// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
 /// Status, EPC or TagLo, MFC0 of Count, which follows the CPU's own time, TLBR,
 /// TLBWI, TLBP, ERET, Index Load Tag, any COP1 operation but a load or store, or
-/// LW and SW of MI_INTR_MASK, which only the CPU reads and writes. Others end
-/// the slice, though some of them could be here too.
+/// LW of MI_INTR_MASK. A store to that mask must first let the RSP and DP
+/// catch up: an interrupt they raised under the old mask can precede the
+/// store, even when no device deadline was known at the start of the slice.
 fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
     const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
     match word >> 21 {
@@ -371,7 +372,7 @@ fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
             word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
         0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
-        _ if matches!(word >> 26, 0x23 | 0x2b) => {
+        _ if word >> 26 == 0x23 => {
             let base = gpr[(word >> 21 & 31) as usize];
             base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
         }

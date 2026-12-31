@@ -780,7 +780,7 @@ fn exact_timing() -> Value {
 /// The fixed costs of the fast engine's current profile, in guest clocks.
 fn fast_profile() -> Value {
     serde_json::json!({
-        "name": "fast", "version": 4,
+        "name": "fast", "version": 5,
         "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
@@ -911,7 +911,7 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     let exact_text = std::fs::read_to_string(&exact).unwrap();
     let text = std::fs::read_to_string(&fast).unwrap();
     assert!(!exact_text.contains("timing"));
-    assert_eq!(text.lines().nth(4), Some("timing fast 4"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 5"));
 
     for extra in [&[][..], &["--roundtrip-after", "2"]] {
         let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
@@ -930,13 +930,16 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let later = text.replacen("timing fast 4", "timing fast 5", 1);
+    let earlier = text.replacen("timing fast 5", "timing fast 4", 1);
+    let earlier = scratch.file("earlier.movie", earlier.as_bytes());
+    let later = text.replacen("timing fast 5", "timing fast 6", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
-        (fast.as_str(), &[][..], "fast 4", "exact 1"),
-        (&exact, &["--fast"], "exact 1", "fast 4"),
-        (later.to_str().unwrap(), &["--fast"], "fast 5", "fast 4"),
-        (later.to_str().unwrap(), &[], "fast 5", "exact 1"),
+        (fast.as_str(), &[][..], "fast 5", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 5"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 4", "fast 5"),
+        (later.to_str().unwrap(), &["--fast"], "fast 6", "fast 5"),
+        (later.to_str().unwrap(), &[], "fast 6", "exact 1"),
     ] {
         let saved = path("refused.state");
         let state_out = format!("4={saved}");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Deliberately shallow build. A warms C, calls unmapped B, then calls C
-//! again. All execution stays on one Fast v4 cartridge.
+//! again. All execution stays on one Fast v5 cartridge.
 
 mod record;
 
