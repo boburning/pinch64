@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Main-thread desktop services and one worker-owned cartridge session.
+//! Main-thread desktop services and worker-owned cartridge sessions.
 //! An accepted request only reserves work. Observe its result before acting
 //! on another selection or closing the player.
 

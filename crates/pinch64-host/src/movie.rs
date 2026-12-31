@@ -105,6 +105,8 @@
 //! The file holds no image, save or accessory bytes. A replay supplies
 //! them, and the start line refuses others.
 
+pub mod verify;
+
 use crate::cheats::Cheats;
 use crate::script::{Script, Start};
 use pinch64_core::{CartridgeImage, FlashModel, SaveDevice, Television, TimingProfile, Utterance};

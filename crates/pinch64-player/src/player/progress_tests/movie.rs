@@ -16,13 +16,23 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
     let verifier = std::env::var_os("PINCH64_MOVIE_VERIFIER").unwrap();
     let scratch = Scratch::new("movie");
     let rom = scratch.0.join("probe.z64");
-    let bytes = guest::probe::probe_with_prefix(guest::count_sram(0x3000), true, false, 0);
+    let mut prefix = guest::count_sram(0x3000);
+    // One AI DMA of authored guest bytes. Check PCM as well as scanout.
+    prefix.push(0x3c08_a450);
+    for (reg, value) in [(0x10, 1520), (0x14, 15), (8, 1), (0, 0x400), (4, 4096)] {
+        prefix.extend(guest::store(reg, value));
+    }
+    let bytes = guest::probe::probe_with_prefix(prefix, true, false, 0);
     fs::write(&rom, &bytes).unwrap();
     let save_name = format!("{}.sav", pinch64_host::sha256_hex(&bytes));
     let mut saves = Vec::new();
+    let mut resumed = Vec::new();
     for recording in [false, true] {
         let profile = scratch.0.join(if recording { "record" } else { "plain" });
         fs::create_dir(&profile).unwrap();
+        fs::create_dir(profile.join("states")).unwrap();
+        fs::write(profile.join("states/untouched"), b"keep").unwrap();
+        crate::progress::create_card(&profile, 421).unwrap();
         let save = profile.join("saves").join(&save_name);
         let mut player = Player::new(|| {}).unwrap();
         player.set_presence(0, Presence::Connected);
@@ -143,6 +153,29 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                     reason.contains(&format!("request {request} differs in state")),
                     "{reason}"
                 );
+                let before = kept_files(&profile);
+                check_playback(
+                    &mut player,
+                    &profile,
+                    number,
+                    &text,
+                    request.parse().unwrap(),
+                );
+                assert_eq!(fs::read(&start).unwrap(), initial);
+                assert_eq!(fs::read(&card).unwrap(), original_card);
+                fs::write(&card, &original_card[1..]).unwrap();
+                assert_eq!(
+                    command(&mut player, Action::WatchMovie(number)).movie,
+                    MovieStatus::Media
+                );
+                fs::write(&card, &original_card).unwrap();
+                fs::write(&start, &ordinary).unwrap();
+                assert_eq!(
+                    command(&mut player, Action::WatchMovie(number)).movie,
+                    MovieStatus::Media
+                );
+                fs::write(&start, &initial).unwrap();
+                assert_eq!(kept_files(&profile), before);
                 assert_eq!(fs::read(start).unwrap(), initial);
                 assert_eq!(fs::read(card).unwrap(), original_card);
                 assert_eq!(fs::read(&save).unwrap(), ordinary);
@@ -160,12 +193,151 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                 );
             } else {
                 assert!(!profile.join("movies").exists());
+                if number == 2 {
+                    command(&mut player, Action::Restart);
+                }
             }
         }
-        player.finish().unwrap();
+        // The second restart is identical in both runs. Continue from
+        // there after playback (or directly, in the control).
+        command(&mut player, Action::Resume);
+        // The worker can finish more than one timed request before
+        // receiving the hold. Compare the first boundary at or beyond
+        // the same guest time, independent of host scheduling.
+        let mut held = advance(&mut player, 0);
+        for step in 1..=10 {
+            if held.guest_ticks >= 10_000_000 {
+                break;
+            }
+            held = advance(&mut player, step);
+        }
+        assert!(held.guest_ticks >= 10_000_000);
+        let paused = command(&mut player, Action::Pause);
+        assert_eq!(
+            command(&mut player, Action::CaptureState).state_result,
+            StateResult::Captured
+        );
+        player.finish().unwrap(); // join the state writer before comparing bytes
+        resumed.push((
+            paused.guest_ticks,
+            kept_files(&profile)
+                .into_iter()
+                .map(|(p, b)| (p.strip_prefix(&profile).unwrap().to_owned(), b))
+                .collect::<Vec<_>>(),
+        ));
         saves.push(fs::read(save).unwrap());
     }
     assert_eq!(saves[0], saves[1]);
+    assert_eq!(resumed[0].0, resumed[1].0);
+    assert_eq!(resumed[0].1.len(), resumed[1].1.len());
+    for ((path, bytes), (other_path, other)) in resumed[0].1.iter().zip(&resumed[1].1) {
+        assert_eq!(path, other_path);
+        assert_eq!(Sha256::digest(bytes), Sha256::digest(other), "{path:?}");
+    }
+}
+
+fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, request: u32) {
+    let dir = profile.join("movies").join(number.to_string());
+    let movie = dir.join("input.movie");
+    let changed = dir.join("changed.movie");
+    let at = player.observe(false);
+    assert_eq!(Player::movie_numbers(profile)[0], number);
+    let start_movie = |player: &mut Player| {
+        let playing = command(player, Action::WatchMovie(number));
+        assert_eq!(playing.movie, MovieStatus::Watching);
+        assert_eq!(playing.phase, Phase::Playing);
+        assert!(!player.request(Action::CaptureState));
+        assert!(!player.request(Action::Advance));
+        assert!(!player.request(Action::Restart));
+        assert!(!player.next_state_slot());
+    };
+    start_movie(player);
+    let paused = command(player, Action::Pause);
+    assert_eq!(paused.phase, Phase::Paused);
+    assert_eq!(paused.movie, MovieStatus::Watching);
+    assert!(!player.request(Action::LoadState));
+    assert!(!player.request(Action::RecordMovie));
+    assert_eq!(
+        command(player, Action::StopMovie).movie,
+        MovieStatus::Stopped
+    );
+    start_movie(player);
+    command(player, Action::Pause);
+    command(player, Action::Resume);
+    player.set_keys(1 << 8, true, true);
+    player.set_rewind(true);
+    let mut shown = false;
+    let until = Instant::now() + ADVANCE_TIMEOUT;
+    let done = loop {
+        let view = player.observe(false);
+        if view.movie != MovieStatus::Watching {
+            break view;
+        }
+        shown |= matches!(view.frame, FrameUpdate::Replace(_));
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    };
+    player.set_rewind(false);
+    player.set_keys(0, false, true);
+    assert_eq!(done.movie, MovieStatus::Complete);
+    assert!(shown);
+    assert!(
+        text.split_once("\ntrace\n")
+            .unwrap()
+            .1
+            .lines()
+            .any(|row| !row.ends_with(" -"))
+    );
+    assert_eq!(done.phase, Phase::Paused);
+    assert_eq!(done.guest_ticks, at.guest_ticks);
+    assert_eq!(done.revision.field, at.revision.field);
+
+    fs::copy(&changed, &movie).unwrap();
+    start_movie(player);
+    let diff = wait_for(player, &|v| v.movie != MovieStatus::Watching);
+    assert_eq!(diff.movie, MovieStatus::Differs(request));
+    eprintln!("Player matched picture and PCM, changed input first differed at {request}");
+    let timing = text.lines().find(|line| line.starts_with("timing "));
+    let other_engine = if let Some(line) = timing {
+        text.replace(&format!("{line}\n"), "")
+    } else {
+        text.replace("program ", "timing fast 4\nprogram ")
+    };
+    let core = text.lines().nth(1).unwrap();
+    let program = text.lines().find(|l| l.starts_with("program ")).unwrap();
+    for (bad, reason) in [
+        (
+            text.replace(program, &format!("program {}", "0".repeat(64))),
+            MovieStatus::WrongGame,
+        ),
+        (
+            text.replace("render 1", "render 2"),
+            MovieStatus::WrongHardware,
+        ),
+        (
+            text.replace(core, &format!("core {}", "0".repeat(64))),
+            MovieStatus::WrongVersion,
+        ),
+        (
+            text.replace("port 4 rumble", ""),
+            MovieStatus::WrongHardware,
+        ),
+        (other_engine, MovieStatus::WrongEngine),
+        (
+            text.replace("pinch64-movie 2", "pinch64-movie 1"),
+            MovieStatus::WrongVersion,
+        ),
+        (text[..text.len() - 8].to_string(), MovieStatus::Damaged),
+        ("x".repeat(9 * 1024 * 1024 + 1), MovieStatus::TooLarge),
+    ] {
+        fs::write(&movie, bad).unwrap();
+        let refused = command(player, Action::WatchMovie(number));
+        assert_eq!(refused.movie, reason);
+        assert_eq!(refused.phase, Phase::Paused);
+        assert_eq!(refused.revision.timeline, diff.revision.timeline);
+        assert_eq!(refused.guest_ticks, at.guest_ticks);
+    }
+    fs::write(&movie, text).unwrap();
 }
 
 #[test]

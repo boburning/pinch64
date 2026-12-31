@@ -20,6 +20,20 @@ pub enum MovieStatus {
     #[default]
     Off,
     Recording,
+    Watching,
+    Complete,
+    Differs(u32),
+    Stopped,
+    WrongGame,
+    WrongHardware,
+    WrongEngine,
+    WrongVersion,
+    TooLarge,
+    Damaged,
+    Media,
+    Unsupported,
+    Renderer,
+    Unreadable,
     Saved(u32),
     Limit(u32),
     Empty,
@@ -89,6 +103,41 @@ fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {
         }
     }
     Err(io::Error::other("all movie folders are in use"))
+}
+
+mod playback;
+pub(super) use playback::watch;
+
+pub(super) struct PlaybackOutput {
+    pub(super) observed: bool,
+    pub(super) fields: u64,
+    pub(super) ticks: u64,
+    pub(super) pictures: readback::Pictures,
+}
+
+fn trace(
+    index: u64,
+    session: &CartridgeSession,
+    image: Option<&Scanout>,
+    audio: &[pinch64_core::AudioBatch],
+) -> String {
+    let pixels;
+    let video = if let Some(frame) = image.filter(|i| i.width != 0) {
+        pixels = frame
+            .rgba
+            .iter()
+            .map(|&[r, g, b, _]| u32::from_be_bytes([0, r, g, b]))
+            .collect::<Vec<_>>();
+        let side = |n| u16::try_from(n).expect("a VI scanout side fits u16");
+        Some((side(frame.width), side(frame.height), pixels.as_slice()))
+    } else {
+        None
+    };
+    let pcm: Vec<_> = audio
+        .iter()
+        .flat_map(|b| b.samples.iter().copied())
+        .collect();
+    pinch64_host::trace_line(index, &session.machine().state_digest(), video, &pcm)
 }
 
 impl Recording {
@@ -175,28 +224,7 @@ impl Recording {
     ) -> bool {
         let index = self.trace.len() as u64;
         self.script.record(index, ports);
-        let pixels;
-        let video = if let Some(frame) = image.filter(|i| i.width != 0) {
-            pixels = frame
-                .rgba
-                .iter()
-                .map(|&[r, g, b, _]| u32::from_be_bytes([0, r, g, b]))
-                .collect::<Vec<_>>();
-            let side = |n| u16::try_from(n).expect("a VI scanout side fits u16");
-            Some((side(frame.width), side(frame.height), pixels.as_slice()))
-        } else {
-            None
-        };
-        let pcm: Vec<_> = audio
-            .iter()
-            .flat_map(|b| b.samples.iter().copied())
-            .collect();
-        self.trace.push(pinch64_host::trace_line(
-            index,
-            &session.machine().state_digest(),
-            video,
-            &pcm,
-        ));
+        self.trace.push(trace(index, session, image, audio));
         self.trace.len() == REQUESTS
     }
 

@@ -1410,6 +1410,25 @@ image with original boot code. Rooms cannot record. See the
 [verification instructions](../pinch64-player/README.md#verify-a-solo-movie)
 for replay with a separate copy of the starting media.
 
+## Watch a solo input movie
+
+Open the same game with the same engine, memory, Paks and rendering
+resolution. Pause and choose **Game progress…** then **Watch movie…**.
+**Play movie 3**, for example, reads `movies/3/input.movie` in your profile.
+**Next movie** cycles through the other numbered folders. Keep each movie
+together with its starting save and cards. Use the same core version.
+
+**Playing movie** appears above the game. The movie starts from boot at
+normal speed. Only its recorded controls reach the game. Pause as usual
+with Escape or your controller, then choose **Resume movie** or **Stop movie**.
+Stopping or finishing leaves your original game paused where you left it.
+The movie uses its own copies of saves and cards and discards changes.
+
+The result says whether every request matched the recording or which
+request first differed. Requests start at zero and include steps that
+didn’t draw a picture. The comparison covers game state, new pictures
+and game sound before the player adjusts the picture or volume.
+
 ## Manage progress
 
 Open **Game progress…** while paused. **Save state** keeps the exact point you

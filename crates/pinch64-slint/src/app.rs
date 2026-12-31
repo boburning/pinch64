@@ -175,6 +175,9 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// That picture is shown at 16:9, as the game drew it with a wider view.
     picture_wider: bool,
+    movie_choices: Option<Vec<u32>>,
+    paused_picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    paused_wider: bool,
     /// The one that Game progress shows for the current state slot.
     state_picture: Option<Arc<StatePicture>>,
     /// Softens fast flashing in the shown pictures, since that time.
@@ -413,6 +416,9 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             picture_wider: false,
+            movie_choices: None,
+            paused_picture: None,
+            paused_wider: false,
             state_picture: None,
             flashing: None,
             screenshot: None,
@@ -1171,6 +1177,40 @@ impl Desktop {
         {
             return;
         }
+        if self.view.movie == MovieStatus::Watching {
+            if self.view.pending != Pending::None {
+                return;
+            }
+            if intent == Intent::Fullscreen {
+                ui.window().set_fullscreen(!ui.window().is_fullscreen());
+                return;
+            }
+            let action = match intent {
+                Intent::Pause => Action::Pause,
+                Intent::Back | Intent::Resume => Action::Resume,
+                Intent::StopMovie => Action::StopMovie,
+                _ => return,
+            };
+            if self.player.request(action) {
+                self.observe(ui, false);
+            }
+            return;
+        }
+        if let Some(choices) = &mut self.movie_choices {
+            self.menu.invalidate();
+            match intent {
+                Intent::Back => self.movie_choices = None,
+                Intent::NextMovie if choices.len() > 1 => choices.rotate_left(1),
+                Intent::PlayMovie if !choices.is_empty() => {
+                    if self.player.request(Action::WatchMovie(choices[0])) {
+                        self.movie_choices = None;
+                    }
+                }
+                _ => return,
+            }
+            self.observe(ui, false);
+            return;
+        }
         if intent == Intent::Back {
             self.cancel_switch_check();
         }
@@ -1200,6 +1240,7 @@ impl Desktop {
                         | Intent::UndoSave
                         | Intent::Protect
                         | Intent::Movie
+                        | Intent::Watch
                         | Intent::Restart
                 )
             || !self.progress.offers_setting(intent)
@@ -1390,6 +1431,18 @@ impl Desktop {
                 let on = self.view.protection == Protection::Off;
                 self.player.request(Action::ProtectState(on))
             }
+            Intent::Watch
+                if stopped
+                    && self.progress.page == progress::Page::Progress
+                    && self.view.phase == Phase::Paused
+                    && self.view.room.is_none()
+                    && self.view.movie != MovieStatus::Recording =>
+            {
+                self.progress.focus = Intent::Watch;
+                self.menu.invalidate();
+                self.movie_choices = Some(Player::movie_numbers(&self.profile));
+                true
+            }
             Intent::Movie
                 if stopped
                     && self.progress.page == progress::Page::Progress
@@ -1525,6 +1578,13 @@ impl Desktop {
         if self.picking || self.diagnostics.working() {
             return;
         }
+        self.movie_choices = None;
+        if self.view.movie == MovieStatus::Watching {
+            if self.view.pending == Pending::None {
+                self.player.request(Action::StopMovie);
+            }
+            return;
+        }
         match self.view.pending {
             Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery => {
                 self.player.cancel_open();
@@ -1588,6 +1648,32 @@ impl Desktop {
         next: &mut Observation,
         elapsed: impl FnOnce(Instant) -> Duration,
     ) {
+        let watching = next.movie == MovieStatus::Watching;
+        let was_watching = self.view.movie == MovieStatus::Watching;
+        if watching && !was_watching {
+            self.paused_picture = self.picture.take();
+            self.paused_wider = self.picture_wider;
+        } else if was_watching && !watching {
+            // Prefer any late readback of the original game. Otherwise
+            // restore the suspended picture through the same flash limiter.
+            self.away = away::Away::default();
+            self.menu.invalidate();
+            let saved = self.paused_picture.take();
+            if next.phase == Phase::Paused
+                && matches!(next.frame, FrameUpdate::Unchanged)
+                && let Some(image) = saved
+            {
+                self.picture_wider = self.paused_wider;
+                ui.set_game_wider(self.picture_wider);
+                self.picture = Some(image.clone());
+                let shown = match &mut self.flashing {
+                    Some((since, limiter)) => limiter.show(image, elapsed(*since).as_secs_f64()),
+                    None => image,
+                };
+                ui.set_game_image(Image::from_rgba8(shown));
+                return;
+            }
+        }
         let previous = self.view.revision;
         let current = next.revision;
         let retired = next.phase == Phase::Home
@@ -1721,7 +1807,9 @@ impl Desktop {
         }
         self.keyboard
             .reconcile(&mut self.player, &self.profile, &next, self.closing);
-        self.progress.reconcile(&next, self.closing);
+        if next.movie != MovieStatus::Watching {
+            self.progress.reconcile(&next, self.closing);
+        }
         self.settings.reconcile(&next, self.closing);
         if next.pending != Pending::SavingSettings
             && let Some(row) = self.row_saving.take()
@@ -1776,7 +1864,8 @@ impl Desktop {
             }
             self.progress.row_saved(next.edit_result);
         }
-        let recents = self.recents.observe(&self.profile, &next);
+        let recents =
+            next.movie != MovieStatus::Watching && self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.
         if next.phase == Phase::Home && self.view.phase != Phase::Home {
             self.recents.look();
@@ -2040,7 +2129,29 @@ impl Desktop {
             can_resume: self.can_resume(),
             can_retry: view.phase == Phase::Interrupted
                 && view.state_result == StateResult::RecoverRenderer,
+            picking_movie: self.movie_choices.is_some(),
+            movie_choice: self
+                .movie_choices
+                .as_ref()
+                .and_then(|v| v.first())
+                .copied()
+                .unwrap_or(0) as i32,
+            more_movies: self.movie_choices.as_ref().is_some_and(|v| v.len() > 1),
             movie: match view.movie {
+                MovieStatus::Watching => MovieState::Watching,
+                MovieStatus::Complete => MovieState::Complete,
+                MovieStatus::Differs(_) => MovieState::Differs,
+                MovieStatus::Stopped => MovieState::Stopped,
+                MovieStatus::WrongGame => MovieState::WrongGame,
+                MovieStatus::WrongHardware => MovieState::WrongHardware,
+                MovieStatus::WrongEngine => MovieState::WrongEngine,
+                MovieStatus::WrongVersion => MovieState::WrongVersion,
+                MovieStatus::TooLarge => MovieState::TooLarge,
+                MovieStatus::Damaged => MovieState::Damaged,
+                MovieStatus::Media => MovieState::Media,
+                MovieStatus::Unsupported => MovieState::Unsupported,
+                MovieStatus::Renderer => MovieState::Renderer,
+                MovieStatus::Unreadable => MovieState::Unreadable,
                 MovieStatus::Off => MovieState::Off,
                 MovieStatus::Recording => MovieState::Recording,
                 MovieStatus::Saved(_) => MovieState::Saved,
@@ -2055,7 +2166,7 @@ impl Desktop {
                 MovieStatus::Failed => MovieState::Failed,
             },
             movie_number: match view.movie {
-                MovieStatus::Saved(n) | MovieStatus::Limit(n) => n as i32,
+                MovieStatus::Differs(n) | MovieStatus::Saved(n) | MovieStatus::Limit(n) => n as i32,
                 _ => 0,
             },
             holding: view.hold.is_some(),
