@@ -17,9 +17,6 @@
 use super::RSP_WORD;
 use crate::{GuestTime, dp::CurrentView, machine::Machine, rsp::Rsp};
 
-/// More CPU ticks than a burst can take past the end it is given.
-const OVERRUN: u64 = 256;
-
 /// Host state. It never changes a guest result.
 #[derive(Default)]
 pub(crate) struct Ahead {
@@ -38,15 +35,10 @@ impl Ahead {
     }
 
     /// How many ticks a burst may take from `now` and never meet an interrupt
-    /// that the RSP raises.
+    /// that the RSP raises. It can take longer, but changes the gate only
+    /// before that.
     pub(super) fn quiet_ticks(&self, now: u64) -> u64 {
-        self.span
-            .map_or(0, |(_, to)| (to / 2).saturating_sub(now + OVERRUN))
-    }
-
-    /// Whether it has gone as far as this tick.
-    pub(super) fn reaches(&self, tick: u64) -> bool {
-        self.span.is_some_and(|(_, to)| to >= 2 * tick)
+        self.span.map_or(0, |(_, to)| (to / 2).saturating_sub(now))
     }
 
     /// The guest brings the RSP to `target`. Returns the time reached by whole

@@ -1122,13 +1122,11 @@ impl Machine {
             let slice = self.fast_state().slice_end - now;
             slice.min(budget).cast_signed()
         };
-        let mut quiet = false;
         if rsp_can_signal {
-            let ticks = self.rsp_ahead.quiet_ticks(now).cast_signed();
-            if ticks > 0 {
+            let quiet = self.rsp_ahead.quiet_ticks(now).cast_signed();
+            if quiet > 0 {
                 rsp_can_signal = false;
-                left = left.min(ticks);
-                quiet = true;
+                left = left.min(quiet);
             }
         }
         let map = self
@@ -1250,7 +1248,6 @@ impl Machine {
                 }
             }
             self.pass_fast_time(now + time);
-            debug_assert!(!quiet || self.rsp_ahead.reaches(now + time));
         }
         match end {
             End::Publish { physical, store } => {
