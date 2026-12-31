@@ -920,7 +920,8 @@ games, device and measure it names and no more.
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)).
   A later [reading of the kept data](https://github.com/boburning/pinch64/issues/2584#issuecomment-8266923405)
   found no stall there, less slow play with compiled code over that game's whole play, and
-  more slow seconds in the ten seconds around the lapse. Its measures were chosen after seeing
+  more slow one-second windows and more repeated sound in the ten seconds around the lapse. Its
+  measures were chosen after seeing
   the results, so it is a reading and no qualification.
   In six other games on the owner's Windows PC it changed nothing a player would notice and
   did 4 to 12% less work a field
@@ -933,9 +934,11 @@ games, device and measure it names and no more.
   execution. A [cost split](https://github.com/boburning/pinch64/issues/4#issuecomment-8267048154)
   of the same three games puts most of the difference in the cost of each CPU instruction: about
   2 to 4 ns in the other core, which compiles them with memory access inline, against about 10
-  to 13 ns interpreted here. Trials that gave up timing accuracy saved 7 to 22% of the thread
-  and left most of the gap, and the RSP cost about the same on both sides. That split is one
-  timing run a side on a cloud host, without input.
+  to 13 ns interpreted here. Compiled CPU code as it is on `main` cannot close that gap: turned
+  on, it saved 5, 6 and 3% of the thread in those games, because loads, stores and other
+  operations still call helpers. Trials that gave up timing accuracy saved 7 to 22% of the
+  thread and left most of the gap, and the RSP cost about the same on both sides. That split is
+  one timing run a side on a cloud host, without input.
 - **Learned plans.** With the research runtime, plans learned from one input ran 98.48 to 99.97%
   of retired instructions as compiled code in held-out play of the same eight games
   ([#3](https://github.com/boburning/pinch64/issues/3#issuecomment-8264802676)). That is coverage
