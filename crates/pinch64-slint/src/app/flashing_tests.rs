@@ -39,9 +39,31 @@ const HELD: &[u64] = &[
     934249, 936263, 938127, 940645, 942015, 943377,
 ];
 
+// Ordinary 2 Hz blink after a stall. Keep the first and last assignments
+// of each identical run so the gaps at the transitions are preserved.
+const BLINK: &[u64] = &[
+    0, 689990, 703217, 813574, 817726, 869180, 871544, 913613, 925908, 1158624, 1175469, 1408916,
+    1425570, 1660734, 1675516,
+];
+
 #[test]
 fn flashes_follow_the_assigned_game_image() {
     i_slint_backend_testing::init_no_event_loop();
+    // Move the pause one picture later. The last change is now more
+    // than 350 ms old on resume, though the hold is only 340 ms.
+    let mut later = PAUSE.to_vec();
+    later[28..].copy_from_slice(&[468120, 808120, 824787]);
+    // A 5 Hz flash slows after field 24. All four pairs still fit
+    // inside one second, even with the last changes 168 ms apart.
+    let slowing: Vec<u64> = (0..=48)
+        .map(|i| {
+            if i <= 24 {
+                i * 1_000_000 / 60
+            } else {
+                400_000 + (i - 24) * 28_000
+            }
+        })
+        .collect();
     let off = DisplaySettings::default();
     assert!(!off.soften_flashing);
     for enabled in [false, true] {
@@ -67,10 +89,13 @@ fn flashes_follow_the_assigned_game_image() {
             let desktop = &mut *app.borrow_mut();
             for (name, times) in [
                 ("pause", PAUSE),
+                ("later", later.as_slice()),
                 ("restart", NEXT),
                 ("fast", FAST),
                 ("step", STEP),
                 ("held", HELD),
+                ("blink", BLINK),
+                ("slowing", slowing.as_slice()),
             ] {
                 let mut next = desktop.player.observe(false);
                 next.phase = Phase::Home;
@@ -86,7 +111,8 @@ fn flashes_follow_the_assigned_game_image() {
                     shown.push(vec![[0; 3]; 160 * 120]);
                     assigned_at.push(Duration::ZERO);
                 }
-                let field = |i| match name {
+                let field = |i: usize| match name {
+                    "blink" => 15 * i.div_ceil(2) - i % 2,
                     "restart" => i + 28,
                     "fast" => 2 * i,
                     // The reader delivered 28 followed by 36.
@@ -94,6 +120,13 @@ fn flashes_follow_the_assigned_game_image() {
                     _ => i,
                 };
                 let pictures = paint(field(times.len()), |n, x, y| match name {
+                    "blink" => {
+                        if on(n, 2.) {
+                            [255; 3]
+                        } else {
+                            [0; 3]
+                        }
+                    }
                     "fast" => {
                         if on(n, 10.) {
                             [255, 0, 0]
@@ -114,7 +147,7 @@ fn flashes_follow_the_assigned_game_image() {
                         }
                     }
                     _ => {
-                        if on(n, 10.) {
+                        if on(n, if name == "slowing" { 5. } else { 10. }) {
                             [0; 3]
                         } else {
                             [255; 3]
@@ -123,7 +156,8 @@ fn flashes_follow_the_assigned_game_image() {
                 });
                 for (i, &us) in times.iter().enumerate() {
                     let n = field(i);
-                    if i == 28 && matches!(name, "pause" | "step") {
+                    if (i == 28 && matches!(name, "pause" | "step")) || (i == 29 && name == "later")
+                    {
                         let held = ui.get_game_image();
                         next.phase = Phase::Paused;
                         desktop.assign_picture(&ui, &mut next, |_| panic!("unchanged picture"));
@@ -151,14 +185,14 @@ fn flashes_follow_the_assigned_game_image() {
                             .collect::<Vec<_>>()
                     };
                     assert_eq!(rgb(raw.rgba()), pictures[n]);
-                    if !enabled {
+                    if !enabled || name == "blink" {
                         assert_eq!(assigned.as_bytes(), raw.rgba());
                     }
                     shown.push(rgb(assigned.as_bytes()));
                     assigned_at.push(Duration::from_micros(us));
                 }
                 let score = judge_at(&shown, |i| assigned_at[i]);
-                if enabled {
+                if enabled || name == "blink" {
                     assert!(score.iter().all(|&value| value <= 3), "{name} {score:?}");
                 } else {
                     // A count of pictures alone cannot distinguish this slow control.

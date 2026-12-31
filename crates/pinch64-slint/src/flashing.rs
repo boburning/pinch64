@@ -167,10 +167,10 @@ impl Limiter {
     ) -> SharedPixelBuffer<Rgba8Pixel> {
         self.observe(&picture, now);
         let back = ((now - self.last).max(0.) as f32 / RETURN).min(1.);
-        // A held picture is not evidence that the flash ended. If a gap
-        // could expire the whole burst, wait for quiet after delivery
-        // resumes before brightening or restoring saturated red.
-        if now - self.last >= QUIET {
+        // A change may already be nearly QUIET old when delivery
+        // stalls. If the gap spans a whole observation window, wait
+        // for quiet after delivery resumes before recovering.
+        if now - self.last >= MOMENT {
             for (limited, until) in self.limited.into_iter().zip(&mut self.recover_after) {
                 if limited {
                     *until = now + QUIET;
@@ -267,6 +267,9 @@ impl Limiter {
             let side = if low > high { Side::Low } else { Side::High };
             if low.max(high) >= TOGETHER && low.min(high) * 4 <= low.max(high) && area.side != side
             {
+                // Even a slowing burst can fit a fourth pair in the
+                // second. Limit its rise, whether seventh or eighth.
+                let fourth = side == Side::High && now - area.changes[CHANGES - 1] < 1.;
                 area.side = side;
                 area.changes.rotate_right(1);
                 area.changes[0] = now;
@@ -278,7 +281,14 @@ impl Limiter {
                 let catching_up = now - self.last >= MOMENT
                     && now - burst[burst.len() - 1] < 1.
                     && burst.windows(3).any(|w| w[0] - w[2] < QUIET);
-                area.flashes |= catching_up || now - area.changes[CHANGES - 1] < 1.;
+                // A short catch-up can put six changes in the window
+                // after a slow blink has already returned to its usual
+                // pace. Check for a rapid step in the latest cycle.
+                let rapid = area.changes[..3]
+                    .windows(2)
+                    .any(|w| w[0] - w[1] < 1. / CHANGES as f64);
+                area.flashes |=
+                    fourth || catching_up || (rapid && now - area.changes[CHANGES - 1] < 1.);
             }
             area.flashes &= now - area.changes[0] < QUIET;
             if area.flashes {
