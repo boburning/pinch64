@@ -173,6 +173,12 @@ impl Machine {
             }
             self.catch_up_rsp_lead(true);
         }
+        if (0x0400_0000..end).contains(&physical.0)
+            && self.rsp_ahead.is_ahead()
+            && (write || Rsp::register_address(physical) != Some(Rsp::SP_STATUS))
+        {
+            self.return_rsp();
+        }
     }
 
     /// Return a leading RSP to the state it has after the CPU's current tick.

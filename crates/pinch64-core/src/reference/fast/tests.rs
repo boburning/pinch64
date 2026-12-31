@@ -7,6 +7,7 @@
 use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
+mod ahead;
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
 mod interrupts;

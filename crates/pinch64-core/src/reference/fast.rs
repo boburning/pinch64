@@ -55,6 +55,10 @@
 //! * an exact step that only the CPU can see ([`cpu_local`]) costs the same,
 //!   but the RSP and the devices stay where they are and the slice goes on. It
 //!   ends there if the step lets a waiting interrupt in;
+//! * a Status write or ERET that opens or closes the CPU's gate for the RCP's
+//!   interrupts ends the slice first, if MI admits those of a running RSP and
+//!   it owes a word that the CPU or a device could notice or that depends on
+//!   one. A read of DPC_CURRENT is no such word ([`ahead`]);
 //! * a CPU that only waits for an interrupt goes on to the next edge above,
 //!   which can be past the slice's end;
 //! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at
@@ -73,10 +77,12 @@
 
 use super::*;
 use crate::dp::contention;
+pub(crate) use ahead::Ahead;
 use burst::{
     Burst, End, GUARD_READ, GUARD_WRITE, NO_READ, NO_WRITE, PAGES, POSTED, Rounds, UNFILLED,
 };
 
+mod ahead;
 mod burst;
 #[cfg(test)]
 mod cache_times;
@@ -97,9 +103,9 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number, and a new look at [`CONTINUES`].
-const PROFILE: u8 = 6;
+const PROFILE: u8 = 7;
 /// The earliest version whose states this one goes on from, under its own
-/// timing. Versions 5 and 6 changed when the RSP and the devices catch up, not
+/// timing. Versions 5 to 7 changed when the RSP and the devices catch up, not
 /// what [`FastState`] or other stored state means. Set this to [`PROFILE`] if
 /// a change to the timing does change that.
 const CONTINUES: u8 = 4;
@@ -703,6 +709,7 @@ impl Machine {
             return false;
         }
         debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        self.return_rsp();
         if let Some(rsp) = self.rsp.as_mut() {
             rsp.empty_pipeline();
         }
@@ -783,9 +790,7 @@ impl Machine {
         // A host's request makes the devices due at the next sync. The RDP
         // must get here without one too, or the RSP, which can be a tick
         // behind, would read another DPC_CURRENT next.
-        if let Some(dp) = self.dp.as_mut() {
-            dp.advance(time);
-        }
+        self.advance_dpc(time);
         while self.device_deadlines.next <= time.ticks() {
             self.advance_devices(time);
             if let Some(vi) = self.vi.as_mut() {
@@ -833,6 +838,10 @@ impl Machine {
             let words = target.saturating_sub(reached) / RSP_WORD;
             if words == 0 {
                 return Ok(());
+            }
+            if let Some(reached) = self.rsp_ahead.pass(reached, target) {
+                self.fast_state().rsp_time = reached;
+                continue;
             }
             let rsp = self.rsp.as_mut().expect("checked");
             let ran = rsp.run_untimed(words, arrived, &mut self.rsp_blocks);
@@ -1110,7 +1119,7 @@ impl Machine {
             .rsp
             .as_ref()
             .is_some_and(crate::rsp::Rsp::cpu_clock_active);
-        let rsp_can_signal = rsp_runs
+        let mut rsp_can_signal = rsp_runs
             && self.mi.as_ref().is_some_and(|mi| {
                 mi.interrupt_requested(MipsInterface::SP_INTERRUPT | MipsInterface::DP_INTERRUPT)
             });
@@ -1118,12 +1127,19 @@ impl Machine {
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
         let budget = request.instruction_budget - retired;
-        let left = if request.stop_at.is_some() {
+        let mut left = if request.stop_at.is_some() {
             1
         } else {
             let slice = self.fast_state().slice_end - now;
             slice.min(budget).cast_signed()
         };
+        if rsp_can_signal {
+            let quiet = self.rsp_ahead.quiet_ticks(now).cast_signed();
+            if quiet > 0 {
+                rsp_can_signal = false;
+                left = left.min(quiet);
+            }
+        }
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
@@ -1274,18 +1290,19 @@ impl Machine {
                     .fast_map
                     .as_ref()
                     .and_then(|map| map.word(&self.ram, pc));
-                let fast = self.fast.as_mut().expect("the fast engine runs");
                 if rsp_can_signal
-                    && 2 * now - fast.rsp_time >= RSP_WORD
+                    && 2 * now - self.fast_state().rsp_time >= RSP_WORD
                     && word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
+                    && !self.owed_rsp_words_are_quiet()
                 {
                     // End the slice before catching up. If its last RSP word
                     // needs drawing, the retry still has to sample interrupts
                     // even though the RSP now owes no whole word.
-                    fast.slice_end = 0;
+                    self.fast_state().slice_end = 0;
                     return Progress::Used(0);
                 }
                 let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
+                let fast = self.fast_state();
                 if !local && fast.posts as usize == POSTED {
                     // Perhaps only the full list refused this word. A step now
                     // would sync first, which empties the list. If the word

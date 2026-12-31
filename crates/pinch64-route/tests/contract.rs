@@ -251,7 +251,7 @@ fn a_save_proof_cannot_switch_view_in_any_of_the_five_runs() {
 
 fn timed(mut run: Value, switch: Option<(usize, u64)>, reset: bool) -> Value {
     let exact = json!({"name":"exact","version":1,"costs":{}});
-    let fast = json!({"name":"fast","version":6,"costs":{
+    let fast = json!({"name":"fast","version":7,"costs":{
         "slice_ticks":3072,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}});
     let mut history = vec![json!({"event":"boot","request":0,"ticks":0,"profile":exact})];
     if reset {
@@ -286,8 +286,8 @@ fn only_consistent_per_boot_timing_supports_comparison() {
     );
     assert_eq!(judged(&b, &b, Default::default())["timing"], "same");
     let mut earlier = b.clone();
-    earlier["timing"]["requested"]["version"] = json!(5);
-    earlier["timing"]["effective"][2]["profile"]["version"] = json!(5);
+    earlier["timing"]["requested"]["version"] = json!(6);
+    earlier["timing"]["effective"][2]["profile"]["version"] = json!(6);
     earlier["route"]["timing"] = earlier["timing"].clone();
     let changed = judged(&earlier, &b, Default::default());
     assert_eq!(changed["timing"], "different");
@@ -297,7 +297,7 @@ fn only_consistent_per_boot_timing_supports_comparison() {
         ("/fields/1/ticks", json!(201)),
         ("/snap_station/resets_before", json!([])),
         ("/timing/schema", json!(true)),
-        ("/timing/requested/version", json!(7)),
+        ("/timing/requested/version", json!(8)),
         ("/timing/requested/version", json!(3)),
         ("/timing/effective/2/profile/name", json!("exact")),
         ("/timing/effective/2/ticks", json!(201)),

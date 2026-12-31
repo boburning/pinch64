@@ -428,6 +428,7 @@ impl Machine {
     ) -> IntegerIrReport {
         self.catch_up_rsp_lead(false);
         self.rsp_lead.close();
+        self.return_rsp();
         // Other entry points do not check deferred output.
         self.rdp_defer_active = false;
         IntegerIrReport {
@@ -896,6 +897,7 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
+        self.advance_dpc(time);
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
         // leaves guest behavior unchanged.
@@ -910,9 +912,6 @@ impl Machine {
             })
         };
         let mut dma = false;
-        if let Some(dp) = &mut self.dp {
-            dp.advance(time);
-        }
         if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
             dma |= si.rdram_span().is_some();
             if let (Some(fast), Some(span)) = (self.fast.as_mut(), si.rdram_span()) {

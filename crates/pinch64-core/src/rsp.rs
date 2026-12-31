@@ -628,6 +628,34 @@ impl Rsp {
         done
     }
 
+    /// Like [`Self::run_untimed`], from one half tick towards another with
+    /// words costing `cost`, also reading DPC_CURRENT from `view`, which must
+    /// hold until the end. Returns the half tick reached.
+    pub(crate) fn run_foreseen(
+        &mut self,
+        mut reached: u64,
+        end: u64,
+        cost: u64,
+        view: &crate::dp::CurrentView,
+        blocks: &mut Blocks,
+    ) -> u64 {
+        loop {
+            let words = end.saturating_sub(reached) / cost;
+            reached += cost * self.run_untimed(words, false, blocks);
+            let read = self.next_poll().filter(|&(_, word)| {
+                current_read(word) && view.known() && !self.halted && !self.single_step
+            });
+            let Some(read) = read.filter(|_| reached + cost <= end) else {
+                return reached;
+            };
+            let tick = reached / 2;
+            self.step_untimed(&mut CurrentDpc { view, tick })
+                .expect("a CURRENT read runs");
+            let steady = |now| Some(view.steady_through(now));
+            reached += cost + self.idle_poll_laps(read, reached, end, cost, steady);
+        }
+    }
+
     /// The DPC_CURRENT or DPC_STATUS read at the PC, as its address and word.
     pub(crate) fn next_poll(&self) -> Option<(u16, u32)> {
         let word = self.memory.instruction(self.pc);
