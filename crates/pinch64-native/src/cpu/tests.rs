@@ -90,6 +90,10 @@ impl<'a> Host<'a> for Simple<'a> {
     fn status(&mut self, _: u32, _: u32) -> bool {
         false
     }
+
+    fn cache(&mut self, _: u64, _: u32) -> bool {
+        false
+    }
 }
 
 struct Registers {
@@ -254,6 +258,10 @@ fn a_host_whose_fields_lie_elsewhere_is_refused() {
             false
         }
         fn status(&mut self, _: u32, _: u32) -> bool {
+            false
+        }
+
+        fn cache(&mut self, _: u64, _: u32) -> bool {
             false
         }
     }

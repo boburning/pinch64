@@ -4,9 +4,11 @@
 
 use super::*;
 
-const RAM: usize = 0x4000;
-const START: u64 = 0xffff_ffff_8000_1000;
-const PHYSICAL: usize = 0x1000;
+const RAM: usize = 0x8_4000;
+const START: u64 = 0xffff_ffff_8008_1000;
+const PHYSICAL: usize = 0x8_1000;
+/// Its page, as a bit among the pages from a multiple of 64.
+const BIT: u64 = 1 << (PHYSICAL / PAGE % 64);
 /// `addiu r5, r5, N`, a return and its slot.
 const FIRST: [u32; 3] = [0x24a5_0001, 0x03e0_0008, 0];
 const OTHER: [u32; 3] = [0x24a5_0002, 0x03e0_0008, 0];
@@ -44,17 +46,21 @@ impl Bench {
         for (index, word) in words.iter().enumerate() {
             self.ram[PHYSICAL + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
         }
-        self.begin(1 << (PHYSICAL / PAGE), 0);
+        self.begin(BIT, 0);
     }
 
+    /// With the bits of pages from the multiple of 64 before `PHYSICAL`.
     fn begin(&mut self, moved: u64, closed: u64) {
+        const AT: usize = PHYSICAL / PAGE / 64;
+        let (mut all_moved, mut guarded) = ([0; AT + 1], [(0, 0); AT + 1]);
+        (all_moved[AT], guarded[AT].0) = (moved, closed);
         let Self {
             ram,
             compiled,
             code,
             ..
         } = self;
-        compiled.begin(code, ram, &mut [moved], &[(closed, 0)]);
+        compiled.begin(code, ram, &mut all_moved, &guarded);
     }
 
     fn at(&mut self, pc: u64) -> Option<u32> {
@@ -109,7 +115,7 @@ fn a_changed_page_ends_what_is_known_of_its_code() {
     assert_eq!(bench.at(START), None);
     bench.load(&FIRST);
     assert_eq!(bench.at(START), Some(0));
-    bench.begin(0, 1 << (PHYSICAL / PAGE));
+    bench.begin(0, BIT);
     assert_ne!(bench.compiled.generation, known);
 }
 
@@ -134,7 +140,7 @@ fn code_under_deferred_output_waits() {
     assert_eq!(bench.at(START), Some(0));
     let page = 0x80000 + PHYSICAL / PAGE;
     bench.map[page] |= NO_READ;
-    bench.begin(0, 1 << (PHYSICAL / PAGE));
+    bench.begin(0, BIT);
     assert_eq!(bench.at(START), None);
     bench.map[page] &= !NO_READ;
     bench.begin(0, 0);

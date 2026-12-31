@@ -4,8 +4,8 @@
 //! point and divisions are the interpreter's.
 
 use super::{
-    Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED, Word,
-    page_of, require, sign,
+    Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED,
+    WRITE_BACK_IN_A_ROW, Word, page_of, require, sign,
 };
 use pinch64_native::cpu::{Code, Host, Layout, State, most_float_clocks};
 use std::mem::offset_of;
@@ -317,6 +317,19 @@ impl Burst<'_> {
         Ok(())
     }
 
+    fn cache_compiled(&mut self, address: u64, operation: u32) -> Done {
+        require(address & 3 == 0 && sign(address as u32) == address)?;
+        // No operation takes longer.
+        require(self.left + self.compiled.kept >= i64::from(WRITE_BACK_IN_A_ROW))?;
+        let entry = self.map_entry(address);
+        require(entry & NO_READ == 0)?;
+        self.cache_line(
+            operation as usize,
+            address,
+            entry & !0xfff | address as u32 & 0xfff,
+        )
+    }
+
     /// The physical address of a word of the running function.
     fn code_at(&self, pc: u32) -> u32 {
         if pc >> 30 == 2 {
@@ -369,5 +382,9 @@ impl<'a> Host<'a> for Burst<'a> {
 
     fn status(&mut self, word: u32, pc: u32) -> bool {
         self.status_compiled(Word(word), pc).is_ok()
+    }
+
+    fn cache(&mut self, address: u64, operation: u32) -> bool {
+        self.cache_compiled(address, operation).is_ok()
     }
 }

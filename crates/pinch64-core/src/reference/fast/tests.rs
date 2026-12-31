@@ -2805,6 +2805,43 @@ fn compiled_addresses_keep_all_their_bits() {
     }
 }
 
+/// The loop that writes back a range of the data cache, as games run it before
+/// every DMA.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn a_loop_of_cache_operations_is_compiled_whole() {
+    const LINES: u64 = 100;
+    let words = [
+        i(0x2f, 8, 1, 0),
+        r(0x2b, 8, 9, 1, 0),
+        i(5, 1, 0, -3i32 as u32),
+        i(ADDIU, 8, 8, 16),
+        2 << 26 | (CODE + 16) >> 2 & 0x03ff_ffff,
+        0,
+    ];
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &words);
+    probe.gpr[8] = DATA as i32 as u64;
+    probe.gpr[9] = probe.gpr[8] + 16 * (LINES - 1);
+    let mut compiled = Bench::new();
+    compiled.compile(&[(CODE, &words)]);
+    let mut ends = Vec::new();
+    for mut bench in [Bench::new(), compiled] {
+        // Every other line is changed.
+        for line in (0..LINES as usize).step_by(2) {
+            bench.data[(DATA as usize >> 4) % DATA_LINES + line] =
+                ((DATA & 0x1fff_ffff) >> 4) + line as u32 + 1 | CHANGED;
+        }
+        let mut probe = probe.clone();
+        let before = bench.load(&probe.ram);
+        let end = bench.burst(&mut probe, 10_000);
+        let ran = bench.load(&probe.ram) - before;
+        ends.push((end, probe.pc, probe.gpr, bench.data));
+        assert_eq!(ran, if ends.len() == 2 { 4 * LINES } else { 0 });
+    }
+    assert!(ends[0] == ends[1]);
+}
+
 #[test]
 fn snapshot_at_refused_dma_preserves_cmd_busy() {
     for first_dma in [true, false] {

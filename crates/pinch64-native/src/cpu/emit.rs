@@ -5,8 +5,8 @@
 //! that the code stays small.
 
 use super::function::{
-    Function, Kind, accesses, clocks, extended, immediate, kind, most_float_clocks, moves_status,
-    opcode, rd, rs, rt, waits,
+    Function, Kind, accesses, caches, clocks, extended, immediate, kind, most_float_clocks,
+    moves_status, opcode, rd, rs, rt, waits,
 };
 use super::{Helper, Layout, helper};
 use cranelift_codegen::ir::{
@@ -64,7 +64,10 @@ fn extent(function: &Function, first: usize, leads: &[bool]) -> (usize, bool) {
                         && (link == rs(slot)
                             || link == rt(slot)
                             || opcode(slot) == 0 && link == rd(slot));
-                    self::kind(slot) == Kind::Plain && opcode(slot) != 0x10 && !names_link
+                    self::kind(slot) == Kind::Plain
+                        && opcode(slot) != 0x10
+                        && !caches(slot)
+                        && !names_link
                 });
                 return (end, transfers && !function.idles(end));
             }
@@ -321,6 +324,13 @@ impl Emitter<'_, '_> {
                 _ => self.constant(i64::from(t)),
             };
             let done = self.call(helper::access(op), address, value);
+            return self.require(done, exit);
+        }
+        if caches(word) {
+            let base = self.get(s);
+            let address = self.b.ins().iadd_imm_s(base, immediate(word));
+            let operation = self.constant(i64::from(t));
+            let done = self.call(helper::CACHE, address, operation);
             return self.require(done, exit);
         }
         match op {
@@ -592,7 +602,8 @@ impl Emitter<'_, '_> {
             let (left, stalls) = from(index);
             let exit = self.exit(index, left, stalls);
             self.word(index, exit);
-            due |= pc.is_multiple_of(32);
+            // CACHE may have ended the record of its own line.
+            due |= pc.is_multiple_of(32) || caches(self.function.words[index]);
             if due && !moves_status(self.function.words[index]) {
                 due = false;
                 let (left, stalls) = from(index + 1);

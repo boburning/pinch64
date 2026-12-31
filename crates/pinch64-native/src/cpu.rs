@@ -86,6 +86,9 @@ pub trait Host<'a>: Sized {
 
     /// MFC0 or MTC0 of Status at an address, in the same way.
     fn status(&mut self, word: u32, pc: u32) -> bool;
+
+    /// A CACHE operation at a guest address, which takes its own waits.
+    fn cache(&mut self, address: u64, operation: u32) -> bool;
 }
 
 /// Panics unless the state lies where the host's layout says. Compiled code
@@ -138,7 +141,7 @@ type Helper = unsafe extern "C" fn(*mut c_void, u64, u64) -> u32;
 
 /// What compiled code calls: accesses by the primary opcode from 0x20, and
 /// then the other calls of a [`Host`].
-type Helpers = [Helper; 36];
+type Helpers = [Helper; 37];
 
 /// Places in [`Helpers`].
 mod helper {
@@ -146,6 +149,7 @@ mod helper {
     pub const FLOAT: usize = 33;
     pub const DIVIDE: usize = 34;
     pub const STATUS: usize = 35;
+    pub const CACHE: usize = 36;
 
     pub fn access(opcode: u32) -> usize {
         opcode as usize - 0x20
@@ -172,7 +176,7 @@ struct Calls<H>(std::marker::PhantomData<H>);
 
 impl<'a, H: Host<'a>> Calls<H> {
     const ALL: Helpers = {
-        let mut all = [Self::refuse as Helper; 36];
+        let mut all = [Self::refuse as Helper; 37];
         all[0x00] = Self::access::<0x20>;
         all[0x01] = Self::access::<0x21>;
         all[0x02] = Self::access::<0x22>;
@@ -196,6 +200,7 @@ impl<'a, H: Host<'a>> Calls<H> {
         all[helper::FLOAT] = Self::float;
         all[helper::DIVIDE] = Self::divide;
         all[helper::STATUS] = Self::status;
+        all[helper::CACHE] = Self::cache;
         all
     };
 
@@ -230,6 +235,11 @@ impl<'a, H: Host<'a>> Calls<H> {
     unsafe extern "C" fn status(host: *mut c_void, word: u64, pc: u64) -> u32 {
         // SAFETY: As above.
         unsafe { call(host, |host: &mut H| host.status(word as u32, pc as u32)) }
+    }
+
+    unsafe extern "C" fn cache(host: *mut c_void, address: u64, operation: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.cache(address, operation as u32)) }
     }
 }
 
