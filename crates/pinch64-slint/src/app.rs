@@ -1708,9 +1708,12 @@ impl Desktop {
             // restore the suspended picture through the same flash limiter.
             self.away = away::Away::default();
             self.menu.invalidate();
-            self.notice.take_if(|notice| {
-                notice.text == ui.global::<crate::PlayerMessages>().get_movie_refusal()
-            });
+            // The screen reader's last announcement outlives the timed notice.
+            let refusal = ui.global::<crate::PlayerMessages>().get_movie_refusal();
+            self.notice.take_if(|notice| notice.text == refusal);
+            if self.told.0 == refusal {
+                self.told.0 = SharedString::default();
+            }
             let saved = self.paused_picture.take();
             if next.phase == Phase::Paused
                 && matches!(next.frame, FrameUpdate::Unchanged)
@@ -2883,12 +2886,39 @@ fn movie_progress_shortcuts_explain_how_to_return_to_the_game() {
                 assert!(desktop.quick.is_none());
                 assert_eq!(ui.get_screen().notice, message);
                 assert!(
-                    ElementHandle::find_by_accessible_label(&ui, message)
-                        .next()
-                        .is_some()
+                    ElementHandle::find_by_accessible_label(&ui, message).any(|item| item
+                        .size()
+                        .width
+                        > 0.
+                        && item.size().height > 0.)
                 );
             }
         }
+    }
+    // Stop returns to a paused game, even if the visible notice already expired.
+    for expired in [false, true] {
+        let mut desktop = app.borrow_mut();
+        desktop.view.movie = MovieStatus::Watching;
+        desktop.request(&ui, Intent::QuickLoad);
+        if expired {
+            desktop.notice = None;
+        }
+        let mut stopped = desktop.player.observe(false);
+        stopped.phase = Phase::Paused;
+        stopped.movie = MovieStatus::Stopped;
+        desktop.assign_picture(&ui, &mut stopped, |since| since.elapsed());
+        desktop.view = stopped;
+        desktop.project(&ui);
+        assert!(ui.get_screen().notice.is_empty());
+        assert!(ui.get_screen().told.is_empty());
+        assert!(
+            ElementHandle::find_by_accessible_label(
+                &ui,
+                "Choose Stop movie to return to your game."
+            )
+            .next()
+            .is_none()
+        );
     }
     Desktop::finish(app).unwrap();
 }
