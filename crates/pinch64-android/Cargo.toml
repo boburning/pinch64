@@ -20,11 +20,14 @@ pinch64-host = { path = "../pinch64-host" }
 jni = "0.22.4"
 # Nonzero serials at first creation of a private game card.
 getrandom = { workspace = true, optional = true }
+# Touch cancellation uses the Android backend's internal event format.
+# Keep it in step with the Slint runtime already selected by the game.
+i-slint-core = { version = "=1.19.1", default-features = false, optional = true }
 
 [features]
 # Keep both the headless graph and the original diagnostic GPU-free.
 game = [
-    "dep:slint", "dep:skia-bindings", "dep:ndk", "dep:getrandom",
+    "dep:slint", "dep:i-slint-core", "dep:skia-bindings", "dep:ndk", "dep:getrandom",
     "dep:base64", "dep:sha2", "dep:rustix", "pinch64-host/android-storage32",
     "pinch64-host/native-rsp",
 ]

@@ -95,7 +95,7 @@
     {
       "description": "Keep the Slint toolkit, build tools and exact internal pins together.",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["slint", "slint-build", "i-slint-backend-selector", "i-slint-backend-testing", "i-slint-compiler"],
+      "matchPackageNames": ["slint", "slint-build", "i-slint-backend-selector", "i-slint-backend-testing", "i-slint-compiler", "i-slint-core"],
       "groupName": "Slint release family"
     },
     {

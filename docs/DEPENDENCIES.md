@@ -331,6 +331,18 @@ still uses the shared Vulkan renderer. RSP blocks compile through the
 so the activity interprets the RSP there. Keep the diagnostic build
 independent of this optional graph.
 
+Android [can omit a touch release](https://developer.android.com/reference/android/view/MotionEvent#consistency-guarantees).
+Slint 1.19.1's public pointer exit drops the grab but leaves the
+[gesture recognizer](https://docs.rs/i-slint-core/1.19.1/src/i_slint_core/input.rs.html#2476-2518)
+tracking the finger. A different ID on return can then revive the old
+press. The optional player uses the already linked `i-slint-core` directly
+to send the backend's internal touch cancellation for each
+[Android pointer ID](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/main/include/input/Input.h#201)
+while the worker ignores input. Only the [window adapter](../crates/pinch64-android/src/game/lifecycle.rs)
+and its tests need that event format. Keep the exact version aligned with
+Slint. On update, recheck the ID range, treatment of absent IDs and
+release ordering with the [window tests](../crates/pinch64-android/README.md#optional-cartridge-session).
+
 For a renderer or toolkit update, check the resolved features separately
 for both Android targets. Review the publisher's asset digests, the unpacked
 key, license and native inputs for each ABI. Update the pinned binding and
@@ -368,6 +380,7 @@ and lockfiles for routine version and feature changes.
 | `rustc_apfloat` | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status. | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` | `pinch64-native`, optional `pinch64-hybrid` | RSP blocks and opt-in research regions. Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder. | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/f2806c6e85233af950703a0b7df4a804458563ed/cranelift) |
 | `slint` | `pinch64-android` | Optional game UI and host window tests. No defaults. `std`, `compat-1-18`. The `game` feature selects `backend-android-activity-06` on Android and `renderer-software` on other hosts. | GPL-3.0-only selected | [Android](https://docs.rs/slint/1.19.1/slint/android/), [software renderer](https://docs.rs/slint/1.19.1/slint/platform/software_renderer/) |
+| `i-slint-core` | `pinch64-android` | [Touch cancellation](#android-cartridge-player) and host touch events. Optional with `game`, no extra runtime features. | GPL-3.0-only selected | [Slint core](https://github.com/slint-ui/slint/tree/v1.19.1/internal/core) |
 | `ndk` | `pinch64-android` | App trace sections in the optional game worker. Add tracing within the API 26 minimum. | MIT OR Apache-2.0 | [NDK tracing](https://docs.rs/ndk/0.9.0/ndk/trace/) |
 | `skia-bindings` | `pinch64-android` | Require Slint's Android Skia bindings from the verified local archives. No defaults. Unify `no-compile` with the renderer's features to prevent a fallback source build. | MIT | [rust-skia](https://github.com/rust-skia/rust-skia/tree/0.157.0/skia-bindings) |
 | `slint` | `pinch64-slint` | Desktop window, accessibility and presentation. Winit, FemtoVG/WGPU and software. Versioned unstable APIs need coordinated updates. | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |

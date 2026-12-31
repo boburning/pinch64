@@ -14,8 +14,9 @@ use pinch64_host::{Pacer, pace_for};
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -73,6 +74,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let (sender, requests) = mpsc::channel();
     let events = sender.clone();
     let lifecycle = Cell::new(Lifecycle::default());
+    // Install the listener before creating the window, without keeping it alive.
+    let view = Rc::new(OnceCell::new());
+    let listener_view = view.clone();
     let activity = Arc::downgrade(&platform);
     slint::android::init_with_event_listener(app, move |event| {
         let PollEvent::Main(event) = event else {
@@ -92,7 +96,9 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             _ => return,
         };
         let mut window = lifecycle.get();
-        let change = window.update(event);
+        window.dispatch(event, listener_view.get(), |active| {
+            Command::Active(active).post(&events);
+        });
         lifecycle.set(window);
         let Lifecycle {
             resumed,
@@ -100,12 +106,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             surface,
         } = window;
         eprintln!("Pinch64: resumed={resumed} focus={focused} surface={surface}");
-        if let Some(active) = change {
-            Command::Active(active).post(&events);
-        }
     })?;
 
     let ui = GameWindow::new()?;
+    view.get_or_init(|| ui.as_weak());
     let actions = sender.clone();
     let view = ui.as_weak();
     ui.on_open_game(move |shortcut| {

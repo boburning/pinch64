@@ -4125,6 +4125,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
+ "i-slint-core",
  "jni 0.22.5",
  "ndk 0.9.0",
  "pinch64-core",
