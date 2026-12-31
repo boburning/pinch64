@@ -539,6 +539,8 @@ pub struct GameCheats {
 
 pub struct Observation {
     pub movie: MovieStatus,
+    pub practicing: bool,
+    pub practice_failed: bool,
     /// Matched requests and total trace rows, including requests with no field.
     pub movie_position: Option<(u32, u32)>,
     pub revision: Revision,
@@ -852,6 +854,8 @@ pub enum Action {
     Restart,
     RecordMovie,
     WatchMovie(u32),
+    Practice,
+    ReturnToMovie,
     StopMovie,
     /// In a room, go on without the players whose link is cut, or who are silent
     /// at the host.
@@ -2602,7 +2606,12 @@ impl Player {
         if output.playback.is_some()
             && !matches!(
                 action,
-                Action::Pause | Action::Resume | Action::Advance | Action::StopMovie
+                Action::Pause
+                    | Action::Resume
+                    | Action::Advance
+                    | Action::StopMovie
+                    | Action::Practice
+                    | Action::ReturnToMovie
             )
         {
             return false;
@@ -2656,6 +2665,10 @@ impl Player {
             // Game input stays live and keeps its held controls. No other
             // request is reserved, so a pause still wins over a queued step.
             return output.phase == Phase::Playing
+                && output
+                    .playback
+                    .as_ref()
+                    .is_none_or(|m| m.practice.is_none())
                 && output.pending == Pending::None
                 && !output.pak_run
                 && self.requests.as_ref().unwrap().send(action).is_ok();
@@ -2751,6 +2764,22 @@ impl Player {
             {
                 Pending::ChangingPak
             }
+            (Action::Practice, Phase::Paused, Pending::None)
+                if output
+                    .playback
+                    .as_ref()
+                    .is_some_and(|m| m.matched > 0 && m.matched < m.total) =>
+            {
+                Pending::Resuming
+            }
+            (Action::ReturnToMovie, Phase::Paused, Pending::None)
+                if output
+                    .playback
+                    .as_ref()
+                    .is_some_and(|m| m.practice.is_some()) =>
+            {
+                Pending::Resuming
+            }
             (Action::WatchMovie(1..=9999), Phase::Paused, Pending::None)
                 if output.movie != MovieStatus::Recording =>
             {
@@ -2831,7 +2860,7 @@ impl Player {
         let entering_game = !importing
             && matches!(
                 &action,
-                Action::Resume | Action::ResumeForPaks | Action::Select { .. }
+                Action::Resume | Action::Practice | Action::ResumeForPaks | Action::Select { .. }
             );
         let starts_session = matches!(action, Action::Open(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
@@ -2926,11 +2955,27 @@ impl Player {
                     movie.keyboard_fast = false;
                     movie.pad_fast = false;
                 }
+                if let Some(input) = &mut movie.practice {
+                    input.keys = if active && input.keys_ready { keys } else { 0 };
+                    input.keys_ready = active && (input.keys_ready || keys == 0);
+                }
                 false
             }
             None => active,
         };
-        let keyboard = if active {
+        let keyboard = Self::keyboard(keys, active);
+        self.exchange
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_keyboard(keyboard, active);
+        if !active && let Some(io) = &mut self.sdl {
+            io.update_rumble(None);
+        }
+    }
+
+    fn keyboard(keys: u32, active: bool) -> ControllerState {
+        if active {
             let mut state = input::controller(|key| {
                 KEY_ORDER
                     .iter()
@@ -2944,14 +2989,6 @@ impl Player {
             state
         } else {
             ControllerState::default()
-        };
-        self.exchange
-            .input
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_keyboard(keyboard, active);
-        if !active && let Some(io) = &mut self.sdl {
-            io.update_rumble(None);
         }
     }
 
@@ -3046,7 +3083,7 @@ impl Player {
     /// loses its keys, and Back with the left trigger also holds it.
     /// Fast-forward takes precedence while both are on.
     pub fn set_slow_motion(&mut self, on: bool) {
-        self.keyboard_slow = on;
+        self.keyboard_slow = on && self.exchange.observation().playback.is_none();
         self.publish_holds();
     }
 
@@ -3055,7 +3092,7 @@ impl Player {
     /// let go. Like fast-forward, the event thread turns it off whenever the
     /// game loses its keys, and a Back shortcut also holds it.
     pub fn set_rewind(&mut self, on: bool) {
-        self.keyboard_rewind = on;
+        self.keyboard_rewind = on && self.exchange.observation().playback.is_none();
         self.publish_holds();
     }
 
@@ -3063,7 +3100,7 @@ impl Player {
     /// Like fast-forward, the event thread lets it go whenever the game
     /// loses its keys, and a Back shortcut also holds it.
     pub fn set_gameshark(&mut self, on: bool) {
-        self.keyboard_gameshark = on;
+        self.keyboard_gameshark = on && self.exchange.observation().playback.is_none();
         self.publish_holds();
     }
 
@@ -3429,6 +3466,11 @@ impl Player {
                         output.pictures.take(&self.exchange)
                     },
                     movie: output.movie,
+                    practicing: output
+                        .playback
+                        .as_ref()
+                        .is_some_and(|m| m.practice.is_some()),
+                    practice_failed: output.playback.as_ref().is_some_and(|m| m.failed),
                     movie_position: output.playback.as_ref().map(|m| (m.matched, m.total)),
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
@@ -3493,9 +3535,17 @@ impl Player {
             // Back with a speed or GameShark shortcut on the primary gamepad
             // acts for as long as both are held.
             // Movie shortcuts never arm the ordinary game's held controls.
+            if view.practicing
+                && let Some(io) = &self.sdl
+            {
+                io.map_gamepad(&mut ports, &self.buttons());
+            }
             if view.movie == MovieStatus::Watching
                 && let Some(movie) = &mut self.exchange.observation().playback
             {
+                if let Some(input) = &mut movie.practice {
+                    input.pads(ports, playing && self.input_active, self.sticks());
+                }
                 movie.pad_fast = playing
                     && self.input_active
                     && self.sdl.as_ref().is_some_and(|io| io.pad_holds().fast);
@@ -5902,6 +5952,7 @@ fn run(
                     wake,
                 );
             }
+            Action::Practice | Action::ReturnToMovie => unreachable!("movie loop only"),
             Action::StopMovie => {
                 exchange.observation().pending = Pending::None;
             }

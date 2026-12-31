@@ -119,6 +119,14 @@ pub(super) use playback::watch;
 pub(super) struct PlaybackOutput {
     #[cfg(test)]
     pub(super) step_gate: Option<(mpsc::Sender<()>, Receiver<()>)>,
+    #[cfg(test)]
+    pub(super) practice_start: Option<([u8; 32], u8)>,
+    #[cfg(test)]
+    pub(super) practice_poll: Option<(u8, u8)>,
+    #[cfg(test)]
+    pub(super) fail_attempt: bool,
+    pub(super) practice: Option<PracticeInput>,
+    pub(super) failed: bool,
     pub(super) matched: u32,
     pub(super) total: u32,
     pub(super) keyboard_fast: bool,
@@ -127,6 +135,33 @@ pub(super) struct PlaybackOutput {
     pub(super) fields: u64,
     pub(super) ticks: u64,
     pub(super) pictures: readback::Pictures,
+}
+
+// Keep menu holds and practice inputs out of the ordinary input sampler.
+// Require a neutral live sample per device after every transition.
+#[derive(Default)]
+pub(super) struct PracticeInput {
+    pub(super) keys: u32,
+    pub(super) keys_ready: bool,
+    pads_ready: [bool; 4],
+    ports: Ports,
+}
+
+impl PracticeInput {
+    pub(super) fn pads(&mut self, mut ports: Ports, active: bool, sticks: StickSettings) {
+        for (port, (ready, pad)) in self.pads_ready.iter_mut().zip(&mut ports).enumerate() {
+            *ready = active
+                && pad.is_some_and(|p| {
+                    *ready
+                        || sticks.gameplay(port, p, ControllerState::default())
+                            == ControllerState::default()
+                });
+            if !*ready && pad.is_some() {
+                *pad = Some(ControllerState::default());
+            }
+        }
+        self.ports = ports;
+    }
 }
 
 fn trace(
@@ -333,6 +368,26 @@ impl Active {
 mod tests {
     use super::*;
     use pinch64_host::{Accessory, GameBoyCartridge};
+
+    #[test]
+    fn movie_practice_needs_a_live_release_on_each_pad() {
+        let mut input = PracticeInput::default();
+        let down = Some(ControllerState {
+            buttons: 0x8000,
+            x: 80,
+            y: 0,
+        });
+        let up = Some(ControllerState::default());
+        let sample = |input: &mut PracticeInput, ports, active| {
+            input.pads(ports, active, StickSettings::default());
+            input.ports
+        };
+        assert_eq!(sample(&mut input, [down; 4], true), [up; 4]);
+        sample(&mut input, [up, down, None, None], true);
+        assert_eq!(sample(&mut input, [down; 4], true), [down, up, up, up]);
+        sample(&mut input, [up; 4], false);
+        assert_eq!(sample(&mut input, [down; 4], true), [up; 4]);
+    }
 
     #[test]
     fn unread_speech_never_publishes_an_unverifiable_movie() {

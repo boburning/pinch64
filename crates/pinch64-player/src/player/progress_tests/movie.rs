@@ -301,6 +301,23 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
 
     if number == 2 {
         let total = text.split_once("\ntrace\n").unwrap().1.lines().count() as u32;
+        // Take over before the recorded button change. Its picture, PCM
+        // and later input must still verify on return.
+        start_movie(player);
+        advance(player, 0);
+        advance(player, 1);
+        let at_request = command(player, Action::Pause);
+        assert!(at_request.movie_position.unwrap().0 < request);
+        assert!(command(player, Action::Practice).practicing);
+        wait_for(player, &|v| v.guest_ticks > at_request.guest_ticks);
+        command(player, Action::Pause);
+        command(player, Action::ReturnToMovie);
+        assert_eq!(
+            wait_for(player, &|v| v.movie != MovieStatus::Watching).movie,
+            MovieStatus::Complete
+        );
+        assert_eq!(fs::read_to_string(&movie).unwrap(), text);
+
         let speed = player.speed();
         let settings = fs::read(profile.join("speed.bin")).ok();
         let restored = |v: &Observation| {
@@ -394,6 +411,8 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
     start_movie(player);
     let diff = wait_for(player, &|v| v.movie != MovieStatus::Watching);
     assert_eq!(diff.movie, MovieStatus::Differs(request));
+    assert!(!player.request(Action::Practice));
+    assert_eq!(player.observe(false).movie, MovieStatus::Differs(request));
     eprintln!("Player matched picture and PCM, changed input first differed at {request}");
     let timing = text.lines().find(|line| line.starts_with("timing "));
     let other_engine = if let Some(line) = timing {
@@ -587,7 +606,9 @@ fn solo_movies_keep_transfer_pak_progress_separate() {
             command(player, Action::Resume);
             advance(player, 0);
             advance(player, 1);
-            advance(player, 2);
+            for step in 2..=6 {
+                advance(player, step);
+            }
             command(player, Action::Pause)
         };
         // Let the running clock pass its initial latch on port 1.
@@ -685,6 +706,13 @@ fn solo_movies_keep_transfer_pak_progress_separate() {
             "{compact}"
         );
         command(&mut player, Action::WatchMovie(1));
+        advance(&mut player, 0);
+        advance(&mut player, 1);
+        let anchor = command(&mut player, Action::Pause);
+        assert!(command(&mut player, Action::Practice).practicing);
+        wait_for(&mut player, &|v| v.guest_ticks > anchor.guest_ticks);
+        command(&mut player, Action::Pause);
+        command(&mut player, Action::ReturnToMovie);
         let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
         assert_eq!(done.movie, MovieStatus::Complete);
         assert_eq!(done.guest_ticks, paused.guest_ticks);
@@ -720,4 +748,173 @@ fn solo_movies_keep_transfer_pak_progress_separate() {
         );
         eprintln!("port {port} matched at {ticks} ticks into the second");
     }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn solo_movies_retry_from_the_checked_request_after_a_failed_attempt() {
+    let _lock = desktop_io_test();
+    let scratch = Scratch::new("practice");
+    let profile = &scratch.0;
+    let rom = profile.join("count.z64");
+    // Each lap changes the save and polls the actual Joybus controller.
+    let mut code = guest::vi_ntsc(guest::probe::FB);
+    let start = code.len();
+    code.extend(guest::count_sram(0x3000));
+    code.extend(guest::pif_exchange(
+        guest::probe::FRAMES,
+        guest::probe::REPLY,
+    ));
+    let back = start as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    code.resize(((guest::probe::FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(guest::pif_frame(0, &[1, 4, 1], 4));
+    fs::write(&rom, guest::rom(code)).unwrap();
+    crate::progress::create_card(profile, 421).unwrap();
+    let mut player = Player::new(|| {}).unwrap();
+    player.set_presence(0, Presence::Connected);
+    player.set_pak(0, PakPreference::Manual(PakChoice::Controller));
+    assert!(player.open(rom, profile.clone(), true, false));
+    wait_for(&mut player, &|v| v.pending == Pending::None);
+    assert_eq!(
+        command(&mut player, Action::RecordMovie).movie,
+        MovieStatus::Recording
+    );
+    command(&mut player, Action::Resume);
+    for step in 0..=10 {
+        advance(&mut player, step);
+    }
+    let original = command(&mut player, Action::Pause);
+    assert_eq!(
+        command(&mut player, Action::StopMovie).movie,
+        MovieStatus::Saved(1)
+    );
+
+    fn contents(path: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(path).unwrap() {
+            let file = entry.unwrap().path();
+            if file.is_dir() {
+                files.extend(contents(&file));
+            } else {
+                files.insert(file.clone(), fs::read(file).unwrap());
+            }
+        }
+        files
+    }
+    let before = contents(profile);
+    let text = fs::read_to_string(profile.join("movies/1/input.movie")).unwrap();
+    let trace = text.split_once("\ntrace\n").unwrap().1;
+    if let Ok(engine) = std::env::var("PINCH64_ENGINE") {
+        assert_eq!(text.contains("\ntiming fast "), engine == "fast");
+    }
+    let exchange = player.exchange.clone();
+    for stop in [false, true] {
+        command(&mut player, Action::WatchMovie(1));
+        assert!(!player.request(Action::Practice));
+        advance(&mut player, 0);
+        advance(&mut player, 1);
+        let moment = command(&mut player, Action::Pause);
+        let (matched, total) = moment.movie_position.unwrap();
+        assert!(matched > 0 && matched < total);
+        let digest = trace
+            .lines()
+            .nth(matched as usize - 1)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        for attempt in 0..3 {
+            player.set_keys(1 << 8, true, true);
+            let playing = command(&mut player, Action::Practice);
+            assert!(playing.practicing && !playing.practice_failed);
+            assert_eq!(playing.movie_position, moment.movie_position);
+            let (state, save) = exchange
+                .observation()
+                .playback
+                .as_ref()
+                .unwrap()
+                .practice_start
+                .unwrap();
+            assert_eq!(
+                state.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                digest
+            );
+            assert!(!player.request(Action::CaptureState));
+            assert!(!player.next_state_slot());
+            assert!(!player.request(Action::Advance));
+            player.set_rewind(true);
+            player.set_gameshark(true);
+            assert!(!exchange.rewind.load(Ordering::Relaxed));
+            assert!(!exchange.gameshark.load(Ordering::Relaxed));
+            player.set_keys(1 << 8, true, true);
+            let poll = || {
+                exchange
+                    .observation()
+                    .playback
+                    .as_ref()
+                    .unwrap()
+                    .practice_poll
+            };
+            wait_for(&mut player, &|v| {
+                v.guest_ticks > moment.guest_ticks && poll().is_some_and(|(_, b)| b != save)
+            });
+            assert_eq!(poll().unwrap().0, 0, "held A must not reach the guest");
+            player.set_rewind(false);
+            player.set_keys(0, true, true);
+            player.set_keys(1 << 8, true, true);
+            wait_for(&mut player, &|_| {
+                poll().is_some_and(|(buttons, _)| buttons == 0x80)
+            });
+            assert_eq!(player.audio_queue().queued_frames, 0);
+            if attempt == 0 {
+                exchange
+                    .observation()
+                    .playback
+                    .as_mut()
+                    .unwrap()
+                    .fail_attempt = true;
+                let failed = wait_for(&mut player, &|v| v.practice_failed);
+                assert_eq!(failed.phase, Phase::Paused);
+                assert_eq!(failed.guest_ticks, moment.guest_ticks);
+                assert_eq!(failed.movie_position, moment.movie_position);
+            } else {
+                let paused = command(&mut player, Action::Pause);
+                assert!(paused.practicing);
+                assert_eq!(paused.movie_position, moment.movie_position);
+                assert!(!player.request(Action::LoadState));
+                assert!(!player.request(Action::RecordMovie));
+                assert!(!player.change_cheats(vec![]));
+                assert!(!player.request(Action::GoOnAlone));
+                assert!(!player.change_speed(
+                    profile,
+                    SpeedSettings {
+                        fast_limit: 150,
+                        ..player.speed()
+                    }
+                ));
+                assert!(!player.request(Action::End { lose_place: false }));
+            }
+            assert!(before == contents(profile));
+        }
+        let done = if stop {
+            command(&mut player, Action::StopMovie)
+        } else {
+            command(&mut player, Action::ReturnToMovie);
+            wait_for(&mut player, &|v| v.movie != MovieStatus::Watching)
+        };
+        assert_eq!(
+            done.movie,
+            if stop {
+                MovieStatus::Stopped
+            } else {
+                MovieStatus::Complete
+            }
+        );
+        assert_eq!(done.phase, Phase::Paused);
+        assert_eq!(done.guest_ticks, original.guest_ticks);
+        assert_eq!(done.revision.field, original.revision.field);
+        assert!(before == contents(profile));
+    }
+    player.finish().unwrap();
 }

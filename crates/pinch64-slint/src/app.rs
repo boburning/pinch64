@@ -1215,8 +1215,14 @@ impl Desktop {
             let action = match intent {
                 Intent::Pause => Action::Pause,
                 Intent::Back | Intent::Resume => Action::Resume,
+                Intent::Practice => Action::Practice,
+                Intent::ReturnToMovie => Action::ReturnToMovie,
                 Intent::StopMovie => Action::StopMovie,
-                Intent::Advance => Action::Advance,
+                Intent::Advance if !self.view.practicing => Action::Advance,
+                _ if self.view.practicing => {
+                    self.show_notice(ui.global::<crate::PlayerMessages>().get_practice_refusal());
+                    return;
+                }
                 _ => return,
             };
             if self.player.request(action) {
@@ -2198,6 +2204,8 @@ impl Desktop {
                 MovieStatus::Storage => MovieState::Storage,
                 MovieStatus::Failed => MovieState::Failed,
             },
+            practicing: view.practicing,
+            practice_failed: view.practice_failed,
             movie_matched: view.movie_position.map_or(0, |(n, _)| n as i32),
             movie_total: view.movie_position.map_or(0, |(_, n)| n as i32),
             movie_number: match view.movie {

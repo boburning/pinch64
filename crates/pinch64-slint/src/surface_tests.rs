@@ -273,6 +273,10 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
     inside(&ui, "Stop movie");
     check_header("Movie paused");
     capture(&ui, "movie-paused");
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    settle();
+    inside(&ui, "Practice from here");
+    assert_eq!(log.get(), Intent::Practice);
     let help = ElementHandle::find_by_accessible_label(&ui,
         "Frame advance  F12 / Back + Bottom face button\nFast forward  F8 / Back + Right trigger\nSome requests draw nothing.")
         .next().unwrap();
@@ -290,6 +294,43 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
     assert!(help.absolute_position().y + help.size().height <= 390.);
     navigate(&ui, Phase::Paused, Pending::None, vec![Activate]);
     assert_eq!(log.get(), Intent::StopMovie);
+    ui.set_screen(Screen {
+        playing: true,
+        full: true,
+        practicing: true,
+        paused: false,
+        ..ui.get_screen()
+    });
+    ui.invoke_focus_game();
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Practice · Nothing is saved")
+            .next()
+            .is_some()
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "Offline · Saves, slots, rewind, cheats and recording are off"
+        )
+        .next()
+        .is_some()
+    );
+    ui.set_screen(Screen {
+        playing: false,
+        paused: true,
+        ..ui.get_screen()
+    });
+    settle();
+    inside(&ui, "Resume practice");
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    settle();
+    inside(&ui, "Try again");
+    assert_eq!(log.get(), Intent::Practice);
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    settle();
+    inside(&ui, "Return to movie");
+    assert_eq!(log.get(), Intent::ReturnToMovie);
     ui.set_screen(Screen {
         movie: MovieState::Differs,
         movie_number: 17999,
