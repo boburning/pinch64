@@ -658,6 +658,8 @@ impl Renderer {
         state.pending.clear();
         // Bound the pass height for each image configuration across the capture.
         let mut rows: HashMap<PassImages, usize> = HashMap::new();
+        // At each boundary the images, whether the next submission needs its
+        // own pass for a texture, and whether a draw of it can read color.
         let mut at_boundaries = Vec::with_capacity(capture.submission_boundaries.len());
         let mut boundaries = capture.submission_boundaries.iter().peekable();
         let mut drew = false;
@@ -671,7 +673,7 @@ impl Renderer {
         let mut earlier = Pages::new(rdram);
         for (index, command) in capture.commands.iter().enumerate() {
             while boundaries.next_if(|&&boundary| boundary == index).is_some() {
-                at_boundaries.push((state.images, false));
+                at_boundaries.push((state.images, false, false));
                 drew = false;
                 earlier.append(&mut own);
             }
@@ -691,6 +693,9 @@ impl Renderer {
                 drew = true;
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
+                if let Some((_, _, reads_color)) = at_boundaries.last_mut() {
+                    *reads_color |= !state.ignores_color;
+                }
             } else if matches!(opcode, 0x30 | 0x33 | 0x34)
                 && let Some(boundary) = at_boundaries.len().checked_sub(1)
             {
@@ -728,14 +733,14 @@ impl Renderer {
             at_boundaries[boundary].1 |= reads_pass;
         }
         // A boundary at the end of the capture splits nothing.
-        at_boundaries.resize(capture.submission_boundaries.len(), (None, false));
+        at_boundaries.resize(capture.submission_boundaries.len(), (None, false, false));
         at_boundaries
             .into_iter()
-            .map(|(images, feedback)| {
+            .map(|(images, feedback, reads_color)| {
                 feedback
                     || images.is_some_and(|images| {
                         rows.get(&images)
-                            .is_some_and(|&end| !images.merges_passes(end, rdram))
+                            .is_some_and(|&end| !images.merges_passes(end, reads_color, rdram))
                     })
             })
             .collect()
@@ -1112,26 +1117,32 @@ struct PassImages {
     depth: u32,
 }
 
-/// The color image formats whose pass-local state matches a reload.
+/// The color image formats, as upstream maps the size and format codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PassFormat {
     Rgba16,
     Rgba32,
-    /// I4, I8 and IA88, as upstream maps the size and format codes.
+    I8,
+    /// I4 and IA88, which always keep their boundaries.
     Other,
 }
 
 impl PassImages {
     /// Whether draws reaching `rows` lines in these images give the same
     /// RDRAM in one renderer pass as in passes separated at a submission.
-    fn merges_passes(self, rows: usize, rdram: usize) -> bool {
-        // Only RGBA16 and 32-bit color decode the same memory color from
-        // pass-local state as from a reload. Odd I8 pixels, for one, decode
-        // retained red within a pass and the stored green after a reload.
+    /// `reads_color` is whether a draw of the submission after the boundary
+    /// can read the color image.
+    fn merges_passes(self, rows: usize, reads_color: bool, rdram: usize) -> bool {
+        // RGBA16 and 32-bit color decode the same memory color from
+        // pass-local state as from a reload. Odd I8 pixels decode retained
+        // red within a pass and the stored green after a reload. That only
+        // matters to a submission that reads them: what a pass stores for a
+        // pixel is its last write either way.
         let bytes_per_pixel = match self.format {
             PassFormat::Rgba16 => 2,
             PassFormat::Rgba32 => 4,
-            PassFormat::Other => return false,
+            PassFormat::I8 if !reads_color => 1,
+            PassFormat::I8 | PassFormat::Other => return false,
         };
         // The pass keeps local color and depth, so their memory must not
         // meet, including through the RDRAM wrap. Equal raw bases select the
@@ -1156,6 +1167,7 @@ impl PassImages {
         let bytes_per_pixel = match self.format {
             PassFormat::Rgba16 => 2,
             PassFormat::Rgba32 => 4,
+            PassFormat::I8 => 1,
             PassFormat::Other => return true,
         };
         let color = (self.color as usize & !(bytes_per_pixel - 1)) % rdram;
@@ -1192,6 +1204,9 @@ struct WriteTargets {
     depth: usize,
     /// Set Other Modes has disabled both Z comparison and update.
     depth_disabled: bool,
+    /// Set Other Modes selects memory color for no input of the blender in
+    /// either cycle.
+    ignores_color: bool,
     /// The scissor's lower bound, in quarter lines. Upstream starts it at 0.
     scissor_ylo: usize,
     scissor_yhi: usize,
@@ -1223,6 +1238,7 @@ impl WriteTargets {
                     format: match (words[0] >> 19 & 3, words[0] >> 21 & 7) {
                         (2, 0) => PassFormat::Rgba16,
                         (3, _) => PassFormat::Rgba32,
+                        (1, _) => PassFormat::I8,
                         _ => PassFormat::Other,
                     },
                     depth: self.raw_depth,
@@ -1241,7 +1257,13 @@ impl WriteTargets {
             }
             // Match the machine's footprint. Keep the image binding for
             // pass alias checks and for a later draw that re-enables Z.
-            0x2f => self.depth_disabled = words[1] & 0x30 == 0,
+            0x2f => {
+                self.depth_disabled = words[1] & 0x30 == 0;
+                // P and M of both cycles, where 1 is memory color.
+                self.ignores_color = [30, 28, 22, 20]
+                    .iter()
+                    .all(|shift| words[1] >> shift & 3 != 1);
+            }
             _ => {
                 if let (Some((address, width, bytes_per_pixel)), Some((first_row, end_row))) =
                     (self.color, self.write_rows(words))
@@ -1929,7 +1951,7 @@ mod tests {
         const RECTANGLE: [u32; 2] = [0x3604_0040, 0x0002_0020];
 
         let first = [
-            [0x3f08_001f, BASE as u32], // I8, 32 pixels wide
+            I8,
             [0x2d00_0000, 0x0008_0080], // 32×32 scissor
             [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
             DEPTH,
@@ -2111,6 +2133,7 @@ mod tests {
 
     const RGBA16: [u32; 2] = [0x3f10_001f, 0x0010_0000];
     const RGBA32: [u32; 2] = [0x3f18_001f, 0x0010_0000];
+    const I8: [u32; 2] = [0x3f08_001f, 0x0010_0000];
     const SCISSOR: [u32; 2] = [0x2d00_0000, 0x0008_0080]; // 32×32
     const PRIMITIVE: [u32; 2] = [0x3cff_ffff, 0xfffd_f6fb]; // primitive color and alpha
     const Z_TEST: [u32; 2] = [0x2f00_00f0, 0x000f_0034]; // 1-cycle, primitive Z, compare and update
@@ -2241,6 +2264,40 @@ mod tests {
     }
 
     #[test]
+    fn intensity_draws_join_a_pass_unless_they_read_its_color() {
+        let depth = I8[1] + 32 * 32;
+        let [first, mut second] = fill_then_depth_tested(I8, depth);
+        second[3][1] = 0x0800_0000; // nearer than the first draw
+        second[4][1] = 0x4181_00ff; // odd pixels store green
+        let run = |second: &[[u32; 2]], mode| replay([0xff; 2], &first, second, mode);
+        let (split, _) = run(&second, Passes::Split);
+        // The first draw stores red, then green, and both leave Z.
+        assert_eq!(split[..2], [0xff, 0]);
+        assert_eq!(split[10 * 32 + 10..][..2], [0x41, 0x81]);
+        assert_ne!(split[32 * 32 + 2 * (10 * 32 + 10)..][..2], [0xff; 2]);
+        let (merged, flushes) = run(&second, Passes::Merged);
+        assert!(merged == split);
+        assert_eq!(flushes, [false]);
+
+        // Memory color as either color input of either cycle.
+        for shift in [30, 28, 22, 20] {
+            let mut second = second.clone();
+            second[2][1] |= 1 << shift;
+            let (split, _) = run(&second, Passes::Split);
+            let (merged, flushes) = run(&second, Passes::Merged);
+            assert!(merged == split);
+            assert_eq!(flushes, [true], "blender input at bit {shift}");
+        }
+        // A draw before the boundary may read: it saw no other submission's.
+        let mut first = first.clone();
+        first[3][1] |= 1 << 30;
+        let (split, _) = replay([0xff; 2], &first, &second, Passes::Split);
+        let (merged, flushes) = replay([0xff; 2], &first, &second, Passes::Merged);
+        assert!(merged == split);
+        assert_eq!(flushes, [false]);
+    }
+
+    #[test]
     fn adjacent_color_and_depth_match_a_reload_including_hidden_bits() {
         for (color, bytes) in [(RGBA16, 2), (RGBA32, 4)] {
             let depth = 32 * 32 * bytes;
@@ -2292,14 +2349,14 @@ mod tests {
     fn a_tall_earlier_draw_cannot_change_offset_texture_feedback() {
         const COLOR: u32 = 0x10_0000;
         const LOADED: usize = COLOR as usize + 8192;
-        let run = |depth, tile: u32, load, mode| {
+        let run = |(image, rows): (u32, u32), depth, tile: u32, load, mode| {
             let first = [
-                [0x3f10_007f, COLOR], // RGBA16, width 128
+                [image, COLOR],
                 [0x3e00_0000, depth],
-                [0x2d00_0000, 0x0020_0078], // 128×30
-                [0x2f30_0000, 0],           // Fill, Z disabled
+                [0x2d00_0000, 0x0020_0000 + 4 * rows],
+                [0x2f30_0000, 0], // Fill, Z disabled
                 [0x3700_0000, 0xfffc_fffc],
-                [0x361f_c074, 0],
+                [0x361f_c000 + 4 * (rows - 1), 0],
             ];
             let second = [
                 [0x2700_0000, 0],
@@ -2330,12 +2387,15 @@ mod tests {
         // base is inside that fill but outside the second draw. Keeping the
         // fill in the same pass forces a flush before the load, exposing the
         // new Z. Check both adjacent images and one row of separation.
-        for (row, tile, load) in [
-            (30, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
-            (31, 0, [0x3380_0000, 0x0080_3000]),     // Load Block, texels 2048..=2051
-            (31, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+        const RGBA16: (u32, u32) = (0x3f10_007f, 30); // width 128, rows
+        const I8: (u32, u32) = (0x3f08_007f, 64);
+        for (image, depth, tile, load) in [
+            (RGBA16, 30 * 256, 0, [0x3400_0040, 0x0000_c040]), // Load Tile, (0, 16)
+            (RGBA16, 31 * 256, 0, [0x3380_0000, 0x0080_3000]), // Load Block, texels 2048..=2051
+            (RGBA16, 31 * 256, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+            (I8, 64 * 128, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
         ] {
-            let draw = |mode| run(COLOR + row * 256, tile, load, mode);
+            let draw = |mode| run(image, COLOR + depth, tile, load, mode);
             let split = draw(Passes::Split);
             assert_ne!(split.0, [0xff; 8]);
             assert_eq!(split.1, [0xff; 8]);
@@ -2703,10 +2763,10 @@ mod tests {
 
     #[test]
     fn repeated_boundaries_all_take_effect() {
-        // I8 color needs every boundary, including a repeated one and the
+        // IA88 color needs every boundary, including a repeated one and the
         // one after it.
         let images = [
-            [0x3f08_001f, 0x0010_0000],
+            [0x3f70_001f, 0x0010_0000],
             [0x3e00_0000, 0x0020_0000],
             SCISSOR,
             PRIMITIVE,
