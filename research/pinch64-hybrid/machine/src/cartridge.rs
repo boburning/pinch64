@@ -78,7 +78,7 @@ fn compiled_merge(m: &mut Machine) -> bool {
         return false;
     }
     let map = m.fast_map.as_mut().unwrap();
-    map.update(m.dp.as_ref());
+    map.update(m.dp.as_mut());
     let Some(word) = map.word(&m.ram, m.cpu.pc.0) else {
         return false;
     };

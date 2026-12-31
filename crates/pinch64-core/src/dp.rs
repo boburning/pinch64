@@ -1295,15 +1295,19 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.blocks(range, access)
     }
 
-    /// Whether deferred output guards the pages that the last call of
-    /// [`Self::guarded_pages`] gave.
+    /// Whether deferred output guards the pages that it did at
+    /// [`Self::follow_guards`].
     pub(crate) fn guards_followed(&self) -> bool {
         self.stage == OutputStage::Deferred && self.guards_followed.0
     }
 
+    /// The page map holds [`Self::guarded_pages`] from now on.
+    pub(crate) fn follow_guards(&mut self) {
+        self.guards_followed.0 = true;
+    }
+
     /// Write the page bitmaps that deferred output guards to `words`.
-    pub(crate) fn guarded_pages(&mut self, words: &mut [(u64, u64)]) {
-        self.guards_followed.0 = self.stage == OutputStage::Deferred;
+    pub(crate) fn guarded_pages(&self, words: &mut [(u64, u64)]) {
         words.fill((0, 0));
         if self.stage == OutputStage::Deferred {
             self.footprint.add_guarded_pages(words);

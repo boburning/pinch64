@@ -487,7 +487,10 @@ impl PageMap {
         }
         self.any_guarded = deferred;
         match dp {
-            Some(dp) => dp.guarded_pages(&mut self.wanted),
+            Some(dp) => {
+                dp.guarded_pages(&mut self.wanted);
+                dp.follow_guards();
+            }
             None => self.wanted.fill((0, 0)),
         }
         self.follow_wanted();
