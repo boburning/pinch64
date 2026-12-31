@@ -68,7 +68,7 @@ fn read(path: PathBuf, limit: usize) -> Result<Vec<u8>, MovieStatus> {
     Ok(bytes)
 }
 
-fn parse(text: &str) -> Result<Movie, MovieStatus> {
+fn parse(text: &str, timing: &Timing) -> Result<Movie, MovieStatus> {
     if !text.starts_with("pinch64-movie ") || !text.ends_with('\n') {
         return Err(Damaged);
     }
@@ -93,6 +93,11 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
         }
     }
     let movie = Movie::parse(text).map_err(|_| Damaged)?;
+    // A timing change also changes the core fingerprint. Report the
+    // engine requirement first, while still requiring an exact core.
+    if movie.timing() != timing {
+        return Err(WrongEngine);
+    }
     let schema: String = pinch64_core::snapshot_schema()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -159,13 +164,10 @@ impl Playback {
             return Err(Mouse);
         }
         let bytes = read(dir.join("input.movie"), MAX_BYTES)?;
-        let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?)?;
+        let timing = Timing::of(&game.requested_engine().timing_profile());
+        let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?, &timing)?;
         let image = game.machine().cartridge_image().ok_or(WrongGame)?;
         let board = movie.cartridge();
-        let timing = Timing::of(&game.requested_engine().timing_profile());
-        if movie.timing() != &timing {
-            return Err(WrongEngine);
-        }
         let scale = game.render_scale().ok_or(MovieStatus::Renderer)?;
         if movie.render() != Render::Scale(scale.factor()) {
             return Err(WrongHardware);
@@ -567,6 +569,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_movie_from_an_older_fast_build_explains_the_timing_mismatch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut game =
+            CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
+        game.set_engine(Engine::Fast);
+        let mut movie = super::super::Recording::capture(&game, root.path(), Render::Off).unwrap();
+        movie.timing.version -= 1;
+        movie.record(&game, [None; 4], None, &[], None);
+        assert_eq!(movie.finish(), Ok(Saved(1)));
+        let path = root.path().join("1/input.movie");
+        let text = fs::read_to_string(&path).unwrap();
+        let core = text.lines().nth(1).unwrap();
+        fs::write(
+            &path,
+            text.replace(core, &format!("core {}", "0".repeat(64))),
+        )
+        .unwrap();
+        assert_eq!(
+            Playback::open(&game, root.path(), 1).err(),
+            Some(WrongEngine)
+        );
+    }
+
+    #[test]
     fn movie_speed_changes_only_the_host_wait() {
         let exchange = Exchange::default();
         let mut clock = Clock::normal();
@@ -612,8 +638,11 @@ mod tests {
         assert_eq!(read(path.clone(), 4).unwrap(), b"test");
         assert_eq!(read(path, 3), Err(TooLarge));
         let rows = format!("pinch64-movie 2\ntrace\n{}", "\n".repeat(REQUESTS + 1));
-        assert_eq!(parse(&rows).err(), Some(TooLarge));
-        assert_eq!(parse("pinch64-movie 2\n").err(), Some(Damaged));
+        assert_eq!(parse(&rows, &Timing::default()).err(), Some(TooLarge));
+        assert_eq!(
+            parse("pinch64-movie 2\n", &Timing::default()).err(),
+            Some(Damaged)
+        );
     }
 
     #[cfg(unix)]

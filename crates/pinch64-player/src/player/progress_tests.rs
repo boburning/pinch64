@@ -2215,7 +2215,7 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
 }
 
 /// The file as a core with another digest at `at` in its snapshot's header
-/// writes it: of the sources at 20, or of the layout at 52.
+/// writes it: of the sources at 20, of the layout at 52, or of the cartridge at 85.
 fn from_another_core(file: &[u8], at: usize) -> Vec<u8> {
     let mut file = file.to_vec();
     let find = |file: &[u8], tag: &[u8]| {
@@ -3973,6 +3973,15 @@ fn a_switch_checks_the_remembered_game_and_offered_point_without_opening_progres
         ),
         Err(SwitchRefusal::LeftOff)
     );
+    // A readable layout alone cannot promise a usable continuation.
+    // Keep all three checksums valid but bind the snapshot to another game.
+    let incompatible = from_another_core(&original, 85);
+    fs::write(&end, &incompatible).unwrap();
+    assert!(crate::can_go_on(&scratch.0, &digest, false));
+    assert_eq!(check(Some(digest)), Err(SwitchRefusal::LeftOff));
+    assert_eq!(check(None), Ok(identity));
+    assert_eq!(fs::read(&end).unwrap(), incompatible);
+    fs::write(&end, &original).unwrap();
     // Ordinary progress newer than the offered point is refused. Create
     // an authored save path if the otherwise idle guest never wrote one.
     let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
