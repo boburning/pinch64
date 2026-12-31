@@ -345,6 +345,8 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_register_thread();
     pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp, submit: u8) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
+    pub(crate) fn p64_rdp_mark_host_write(rdp: *mut Rdp, offset: usize, size: usize) -> i32;
+    pub(crate) fn p64_rdp_mirror_uploads(rdp: *const Rdp, pages: *mut u64) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_read_hidden_rdram(
         rdp: *mut Rdp,

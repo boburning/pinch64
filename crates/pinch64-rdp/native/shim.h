@@ -286,6 +286,11 @@ void p64_rdp_register_thread(void);
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.
 int p64_rdp_begin_host_access(p64_rdp *rdp);
+// Reports bytes stored during host access. Mirrored RDRAM uploads only
+// reported pages.
+int p64_rdp_mark_host_write(p64_rdp *rdp, size_t offset, size_t size);
+// 1 KiB pages copied into mirrored RDRAM since creation.
+int p64_rdp_mirror_uploads(const p64_rdp *rdp, uint64_t *pages);
 // Publishes host RDRAM writes before further commands. Retire the renderer
 // if this fails. Host access stays active to block later commands.
 int p64_rdp_end_host_access(p64_rdp *rdp);

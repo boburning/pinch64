@@ -1,0 +1,110 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -899,6 +899,8 @@
+ 		incoherent.page_to_direct_copy.resize(packed_pages);
+ 		incoherent.page_to_masked_copy.resize(packed_pages);
+ 		incoherent.page_to_pending_readback.resize(packed_pages);
++		// The GPU has seen nothing yet.
++		incoherent.page_written_by_host.assign(packed_pages, ~0u);
+ 		incoherent.pending_writes_for_page.reset(new std::atomic_uint32_t[incoherent.num_pages]);
+ 		for (unsigned i = 0; i < incoherent.num_pages; i++)
+ 			incoherent.pending_writes_for_page[i].store(0);
+@@ -2833,19 +2835,32 @@
+ 	uint32_t page = (base_addr / page_size) & (incoherent.num_pages - 1);
+ 	for (unsigned i = 0; i < count; i++)
+ 	{
++		// The host reports every store, so the GPU already holds other pages.
++		// Its own writes there can be newer than the host's copy. Bits left in
++		// their write mask only read bytes back that the host has.
++		bool host_wrote = (incoherent.page_written_by_host[page / 32] & (1u << (page & 31))) != 0;
+ 		bool pending_writes = (incoherent.page_to_pending_readback[page / 32] & (1u << (page & 31))) != 0 ||
+ 		                      incoherent.pending_writes_for_page[page].load(std::memory_order_relaxed) != 0;
+ 
+ 		// We'll do an acquire memory barrier later before we start memcpy-ing from host memory.
+-		if (pending_writes)
++		if (host_wrote && pending_writes)
+ 			incoherent.page_to_masked_copy[page / 32] |= 1u << (page & 31);
+-		else
++		else if (host_wrote)
+ 			incoherent.page_to_direct_copy[page / 32] |= 1u << (page & 31);
+ 
+ 		page = (page + 1) & (incoherent.num_pages - 1);
+ 	}
+ }
+ 
++void Renderer::mark_host_write(size_t offset, size_t size)
++{
++	if (is_host_coherent || size == 0)
++		return;
++	constexpr size_t page_size = ImplementationConstants::IncoherentPageSize;
++	for (size_t page = offset / page_size; page <= (offset + size - 1) / page_size; page++)
++		incoherent.page_written_by_host[page / 32] |= 1u << (page & 31);
++}
++
+ void Renderer::lock_pages_for_gpu_write(uint32_t base_addr, uint32_t byte_count)
+ {
+ 	if (byte_count == 0)
+@@ -3054,6 +3069,7 @@
+ 	// has ended since. Clearing the mask from here would let it write that.
+ 	{
+ 		auto *mapped_rdram = static_cast<uint8_t *>(device->map_host_buffer(*incoherent.staging_rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT));
++		uint64_t copied_pages = 0;
+ 
+ 		size_t num_packed_pages = incoherent.page_to_masked_copy.size();
+ 		for (size_t i = 0; i < num_packed_pages; i++)
+@@ -3080,11 +3096,14 @@
+ 				       ImplementationConstants::IncoherentPageSize);
+ 			});
+ 
++			incoherent.page_written_by_host[i] &= ~tmp;
+ 			incoherent.page_to_masked_copy[i] = 0;
+ 			incoherent.page_to_direct_copy[i] = 0;
++			copied_pages += Util::popcount32(tmp);
+ 		}
+ 
+ 		device->unmap_host_buffer(*incoherent.staging_rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT);
++		uploaded_pages.fetch_add(copied_pages, std::memory_order_relaxed);
+ 	}
+ 
+ 	if (!masked_page_copies.empty())
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -203,6 +203,8 @@
+ 	int resolve_shader_define(const char *name, const char *define) const;
+ 
+ 	void resolve_coherency_external(unsigned offset, unsigned length, Vulkan::Fence *upload);
++	// The host stored bytes while the renderer was idle.
++	void mark_host_write(size_t offset, size_t size);
+ 	void submit_update_upscaled_domain_external(Vulkan::CommandBuffer &cmd,
+ 	                                            unsigned addr, unsigned pixels, unsigned pixel_size_log2);
+ 	unsigned get_scaling_factor() const;
+@@ -222,6 +224,7 @@
+ 	std::atomic<uint64_t> budget_rotations{0};
+ 	std::atomic<uint64_t> render_pass_budget{0};
+ 	std::atomic<uint64_t> passes_in_frame_context{0};
++	std::atomic<uint64_t> uploaded_pages{0};
+ 	void count_render_pass();
+ 	friend class CommandProcessor;
+ 
+@@ -245,6 +248,7 @@
+ 		std::vector<uint32_t> page_to_direct_copy;
+ 		std::vector<uint32_t> page_to_masked_copy;
+ 		std::vector<uint32_t> page_to_pending_readback;
++		std::vector<uint32_t> page_written_by_host;
+ 		unsigned num_pages = 0;
+ 		unsigned staging_readback_pages = 0;
+ 		unsigned staging_readback_index = 0; // Ringbuffer the readbacks.
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -222,6 +222,11 @@
+ 	uint64_t copied_host_blocks() const { return renderer.copied_host_blocks(); }
+ 	bool host_tile_probe_capable() const { return renderer.host_tile_probe_capable(); }
+ 	uint64_t copied_host_tiles() const { return renderer.copied_host_tiles(); }
++	// Reports a host store into mirrored RDRAM. The caller has waited for the
++	// timeline and enqueues nothing until this returns.
++	void mark_host_write(size_t offset, size_t size) { renderer.mark_host_write(offset, size); }
++	// 1 KiB pages copied into mirrored RDRAM so far.
++	uint64_t get_uploaded_pages() const { return renderer.uploaded_pages.load(std::memory_order_relaxed); }
+ 
+ 	// Sets VI register
+ 	void set_vi_register(VIRegister reg, uint32_t value);

@@ -1258,6 +1258,18 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   "$work/masked-copy"
   ```
 
+- **Mirrored RDRAM host writes.** With mirrored RDRAM, the pinned renderer
+  uploads every page that a pass may read or draw to, changed or not. The
+  [host write patch](../crates/pinch64-rdp/native/mirror-host-writes.patch)
+  uploads a page only after a host store. This needs every store into the
+  renderer's RDRAM to be reported before the next command.
+  `RdramAccess::write` is the only place that stores there, and it reports.
+  Upstream's interface hands out a raw pointer, so it cannot know.
+  The [upload test](../crates/pinch64-rdp/tests/mirror_uploads.rs) counts
+  the copied pages and compares random stores, draws and texture loads with
+  a plain array. On pin changes, recheck that a pass marks its images for
+  upload before it locks them for writing. Remove the patch when upstream
+  takes reported host writes.
 - **Mirrored RDRAM upload order.** Where the host can map the renderer's
   RDRAM but not import its own, the pinned renderer copies a page without
   outstanding GPU writes on the CPU at once and clears its write mask. A
