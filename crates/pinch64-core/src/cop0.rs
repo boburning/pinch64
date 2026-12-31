@@ -36,14 +36,14 @@ impl Cop0Move {
 
 /// A data watch that matched while EXL was set. Its access took effect;
 /// the exception waits for the first instruction boundary with EXL clear.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingWatch {
     pub(crate) address: VirtualAddress,
     pub(crate) store: bool,
 }
 
 /// COP0 register subset for the 32-bit kernel test profile.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cop0 {
     pub(crate) bad_vaddr: VirtualAddress,
     pub(crate) status: u32,

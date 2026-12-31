@@ -1087,6 +1087,40 @@ fn mask_store_cannot_hide_a_syncfull_already_due_in_this_slice() {
     }
 }
 
+/// Running these rounds would take hours.
+#[test]
+fn a_thread_that_yields_to_itself_passes_its_rounds() {
+    let status = CU1 | FR | EXL;
+    let mut machine = at_a_word(0, status);
+    machine.cop0.as_mut().unwrap().cause = 0;
+    machine.engine = Engine::Fast;
+    let round = [
+        MTC0_STATUS | 8 << 16,
+        0x4089_7000, // mtc0 t1, epc
+        i(0x2b, 12, 9, 0),
+        i(0x23, 11, 13, 12),
+        i(0x2b, 11, 10, 12),
+        0x4200_0018,
+    ];
+    write(&mut machine.ram, CODE, &round);
+    machine.cpu.gpr[8] = status.into();
+    machine.cpu.gpr[9] = CODE as i32 as u64;
+    machine.cpu.gpr[10] = 0x555;
+    machine.cpu.gpr[11] = 0xffff_ffff_a430_0000;
+    machine.cpu.gpr[12] = DATA as i32 as u64;
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1 << 40,
+        event_at: None,
+    };
+    let (exit, retired) = machine.run_fast(&request, 0);
+    assert_eq!(exit, Some(ExecutionExit::BudgetExhausted));
+    assert_eq!(retired, 1 << 40);
+    // The host still learns which page the rounds wrote.
+    let (_, written) = machine.hidden_rdram.as_mut().unwrap().values_and_pages();
+    assert_eq!(written[0], 1 << (DATA as usize % RAM / 4096));
+}
+
 /// A burst runs moves of Status as the exact step does.
 #[test]
 fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
@@ -1125,7 +1159,10 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
             let mut burst = machine();
             let progress = burst.burst_fast(&request, 0);
             if word & MTC0_STATUS == MTC0_STATUS && !possible {
-                assert!(matches!(progress, Progress::Step { local: true }), "{name}");
+                assert!(
+                    matches!(progress, Progress::Step { local: true, .. }),
+                    "{name}"
+                );
                 assert_eq!(burst.state_digest(), machine().state_digest(), "{name}");
                 continue;
             }
