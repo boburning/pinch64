@@ -6204,3 +6204,82 @@ fn continue_requires_an_empty_transfer_pak_on_the_same_port() {
     assert!(!offered(&ports));
     assert!(!offered(&Default::default()));
 }
+
+fn write_auto_upgrade_profile(root: &Path) {
+    let mut game = waiting_game(root);
+    let mut recording = super::movie::Recording::capture(
+        &game.session,
+        &game.movies,
+        pinch64_host::movie::Render::Off,
+    )
+    .unwrap();
+    step(&mut game);
+    recording.record(&game.session, [None; 4], None, &[], None);
+    recording.finish().unwrap();
+    assert_eq!(game.capture_state(0), StateResult::Captured);
+    assert!(game.keep_end());
+    game.state_files.finish();
+}
+
+#[test]
+fn auto_upgrade_keeps_recorded_ports() {
+    let scratch = Scratch::new("auto-upgrade");
+    let root = std::env::var_os("PINCH64_UPGRADE_TEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            write_auto_upgrade_profile(&scratch.0);
+            scratch.0.clone()
+        });
+    let bytes = fs::read(root.join("wait.z64")).unwrap();
+    for auto in [
+        Some((3, PakChoice::Voice)),
+        Some((1, PakChoice::Mouse)),
+        Some((0, PakChoice::Transfer)),
+        None,
+    ] {
+        let mut paks = [PakChoice::NoPak; 4];
+        if let Some((p, choice)) = auto {
+            paks[p] = choice;
+        }
+        let mut game = boot_with(
+            &root,
+            "wait.z64",
+            bytes.clone(),
+            Fitted {
+                paks,
+                ..Default::default()
+            },
+        );
+        assert_eq!(PakChoice::installed(&game.session), paks);
+        if auto.is_some() {
+            assert_eq!(game.load_state(0), StateResult::DifferentPaks);
+        }
+        super::movie::check_upgrade(&game.session, &game.movies, auto);
+        let ports = LaunchPorts::resolve(
+            [Presence::Auto; 4],
+            0,
+            [PakPreference::Auto; 4],
+            0,
+            Some(GamePorts {
+                presence: [None; 4],
+                paks: [None; 4],
+            }),
+            paks,
+        );
+        assert_eq!(ports.auto_device, auto);
+        game.progress.auto_device = ports.auto_device;
+        super::room::check_upgrade(bytes.clone());
+        game.left_off = game
+            .state_files
+            .left_off(&game.session, Mounted::new(&game.session, &game.progress))
+            .ok();
+        assert_eq!(game.load_state(0), StateResult::Loaded);
+        assert_eq!(PakChoice::installed(&game.session), [PakChoice::NoPak; 4]);
+        assert_eq!(game.undo_load(), StateResult::Undone);
+        assert_eq!(PakChoice::installed(&game.session), paks);
+        assert_eq!(game.continue_game(), StateResult::Loaded);
+        assert_eq!(PakChoice::installed(&game.session), [PakChoice::NoPak; 4]);
+        game.restart(&Exchange::default());
+        assert_eq!(PakChoice::installed(&game.session), paks);
+    }
+}

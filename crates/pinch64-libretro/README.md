@@ -229,8 +229,8 @@ A frontend that explicitly assigns a controller or None before load
 reserves that port against automatic voice or mouse selection. Close and
 reload after changing the device. Pointer capture belongs to the frontend.
 
-Auto can also select an empty Transfer Pak on controller 1 for the two
-[qualified revisions](../../docs/HARDWARE_RESEARCH.md#special-devices).
+Auto can also select an empty Transfer Pak on controller 1 for the
+[qualified revision of game 3](../../docs/HARDWARE_RESEARCH.md#special-devices).
 Choose `none` for the previous empty slot. The subsystem remains the only
 way to supply a Game Boy cartridge.
 

@@ -2437,7 +2437,18 @@ impl CartridgeSession {
     /// the current machine, media and last frame are retained. If the
     /// current renderer also cannot be rebuilt, guest execution halts.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
-        self.prepare_restore(snapshot)?;
+        self.restore_recorded(snapshot, None)
+    }
+
+    /// Restore a player checkpoint. Only an Auto-owned, media-free device
+    /// may differ from the live session. Check the actual snapshot against
+    /// the requested alternative before touching the live machine.
+    pub fn restore_recorded(
+        &mut self,
+        snapshot: &CartridgeSnapshot,
+        change: Option<(usize, crate::SpecialDevice)>,
+    ) -> Result<(), RestoreError> {
+        self.prepare_restore(snapshot, change)?;
         self.machine.restore(&snapshot.machine);
         self.cheats_started = snapshot.header.cheats_started;
         Ok(())
@@ -2446,15 +2457,73 @@ impl CartridgeSession {
     /// Apply the same checks and recovery as [`Self::restore`], consuming a
     /// one-use checkpoint so its RAM can become the machine's RAM directly.
     pub fn restore_owned(&mut self, snapshot: CartridgeSnapshot) -> Result<(), RestoreError> {
-        self.prepare_restore(&snapshot)?;
+        self.prepare_restore(&snapshot, None)?;
         self.cheats_started = snapshot.header.cheats_started;
         self.machine.restore_owned(snapshot.machine);
         Ok(())
     }
 
+    // Reconstruct only the proposed hardware, using the shared cartridge
+    // and copies of the existing accessories. No renderer or writable files.
+    fn matches_alternate(
+        &self,
+        snapshot: &CartridgeSnapshot,
+        port: usize,
+        device: crate::SpecialDevice,
+    ) -> bool {
+        use crate::SpecialDevice::*;
+        let mut first = self.pak_copy();
+        let extras = self.extra_copies();
+        let mut voice = self.machine.voice_unit_port();
+        let mut mouse = self.machine.mouse_port();
+        let toggle = |current: Option<usize>| match current {
+            Some(p) if p == port => Some(None),
+            None => Some(Some(port)),
+            _ => None,
+        };
+        match device {
+            EmptyTransfer if port == 0 && mouse != Some(0) => {
+                first = match first {
+                    None => Some(Accessory::TransferPak(None)),
+                    Some(Accessory::TransferPak(None)) => None,
+                    _ => return false,
+                }
+            }
+            RequiredVoice | OptionalMouse
+                if (1..4).contains(&port) && extras[port - 1].is_none() =>
+            {
+                let slot = if device == RequiredVoice {
+                    &mut voice
+                } else {
+                    &mut mouse
+                };
+                let Some(next) = toggle(*slot) else {
+                    return false;
+                };
+                *slot = next;
+            }
+            _ => return false,
+        }
+        let Ok(mut probe) = Self::start(self.media(), None, self.hardware, first, Boot::Any) else {
+            return false;
+        };
+        for (index, pak) in (1..).zip(extras) {
+            if pak.is_some() && !probe.set_extra_pak(index, pak.map(Into::into)) {
+                return false;
+            }
+        }
+        voice.is_none_or(|p| probe.attach_voice_unit(p))
+            && mouse.is_none_or(|p| probe.attach_mouse(p))
+            && snapshot.machine.matches_cartridge_paks(&probe)
+    }
+
     // Finish all fallible work, including replacing the renderer. On success
     // the caller must immediately install the corresponding machine state.
-    fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+    fn prepare_restore(
+        &mut self,
+        snapshot: &CartridgeSnapshot,
+        change: Option<(usize, crate::SpecialDevice)>,
+    ) -> Result<(), RestoreError> {
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
         #[cfg(feature = "rdp")]
@@ -2469,6 +2538,7 @@ impl CartridgeSession {
         }
         self.prepare_restore_with(
             snapshot,
+            change,
             #[cfg(feature = "rdp")]
             |retired, bytes, state, continuation| {
                 let device = device.as_ref().ok_or(RenderError::Detached)?;
@@ -2480,6 +2550,7 @@ impl CartridgeSession {
     pub(crate) fn prepare_restore_with(
         &mut self,
         snapshot: &CartridgeSnapshot,
+        change: Option<(usize, crate::SpecialDevice)>,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
             Option<Renderer>,
             usize,
@@ -2498,7 +2569,11 @@ impl CartridgeSession {
         {
             return Err(RestoreError::OtherHardware);
         }
-        if !snapshot.machine.matches_cartridge_paks(&self.machine) {
+        let matches = match change {
+            Some((port, device)) => self.matches_alternate(snapshot, port, device),
+            None => snapshot.machine.matches_cartridge_paks(&self.machine),
+        };
+        if !matches {
             return Err(RestoreError::OtherAccessories);
         }
         snapshot.check_cheats(self)?;

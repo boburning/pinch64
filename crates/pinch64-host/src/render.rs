@@ -3133,14 +3133,15 @@ mod tests {
             session.run_field(ControllerState::default());
             assert_eq!(session.machine().rdp_output_sent(), pending);
             let mut attempts = 0;
-            let failed = session.prepare_restore_with(&snapshot, |retired, bytes, state, at| {
-                attempts += 1;
-                if attempts == 1 {
-                    return Err(RenderError::Detached);
-                }
-                let (device, scale) = (&RdpDevice::Own, RenderScale::Native);
-                Renderer::rebuild_after(retired, device, bytes, scale, state, at)
-            });
+            let failed =
+                session.prepare_restore_with(&snapshot, None, |retired, bytes, state, at| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        return Err(RenderError::Detached);
+                    }
+                    let (device, scale) = (&RdpDevice::Own, RenderScale::Native);
+                    Renderer::rebuild_after(retired, device, bytes, scale, state, at)
+                });
             assert!(matches!(failed, Err(RestoreError::Renderer { .. })));
             let digest = session.machine().state_digest();
             session.run_field(ControllerState::default());

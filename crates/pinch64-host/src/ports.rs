@@ -53,7 +53,9 @@ impl crate::AutoPak {
         let (port, device) = match id {
             "0283" => (3, RequiredVoice),
             "0165" => (1, OptionalMouse),
-            "0576" | "0583" => (0, EmptyTransfer),
+            "0576" => (0, EmptyTransfer),
+            // An empty Pak can trigger a connector warning in game 4.
+            "0583" => return None,
             _ => unreachable!(),
         };
         (available[port] && Self::at_launch(game)[port] == Self::Empty).then_some((port, device))
@@ -64,10 +66,10 @@ impl crate::AutoPak {
 fn specials_never_move_to_another_port_or_follow_modified_bytes() {
     use SpecialDevice::*;
     for ((_, image), expected) in IMAGES.into_iter().zip([
-        (3, RequiredVoice),
-        (1, OptionalMouse),
-        (0, EmptyTransfer),
-        (0, EmptyTransfer),
+        Some((3, RequiredVoice)),
+        Some((1, OptionalMouse)),
+        Some((0, EmptyTransfer)),
+        None,
     ]) {
         let resolve = |sha256, free| {
             crate::AutoPak::special_device(
@@ -78,6 +80,10 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                 },
                 free,
             )
+        };
+        let Some(expected) = expected else {
+            assert_eq!(resolve(image, [true; 4]), None);
+            continue;
         };
         if expected.0 == 0 {
             let needs_card = crate::AutoPakGame {

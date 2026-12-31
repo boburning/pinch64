@@ -64,7 +64,7 @@ const LIMIT: usize = 256 << 20;
 /// What a state needs in the controllers: each port's Pak and card, and the
 /// SHA-256 of each Transfer Pak's cartridge, or zeros.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Mounted([u8; MOUNTED]);
+pub(crate) struct Mounted([u8; MOUNTED], pub(crate) Option<(usize, PakChoice)>);
 
 const MOUNTED: usize = PORTS * (1 + 1 + 32);
 
@@ -77,7 +77,10 @@ impl Mounted {
                 .map_or([0; 32], |cartridge| *cartridge.rom_sha256())
         });
         let parts = [&paks[..], &progress.cards(), game_boys.as_flattened()];
-        Self(parts.concat().try_into().expect("one of each for a port"))
+        Self(
+            parts.concat().try_into().expect("one of each for a port"),
+            progress.auto_device,
+        )
     }
 
     /// Expected mounted identity from the same resolved launch choices used
@@ -102,7 +105,7 @@ impl Mounted {
             mounted[port] = device as u8;
             mounted[PORTS + port] = card as u8;
         }
-        Some(Self(mounted))
+        Some(Self(mounted, None))
     }
 
     /// A recent launch knows the contents of its Transfer Paks in advance.
@@ -129,17 +132,39 @@ impl Mounted {
         Some(mounted)
     }
 
+    // The second field is runtime authority only. The on-disk bytes and
+    // every card and cartridge binding remain exact, including this port.
+    pub(crate) fn change(self, now: Self) -> Option<(usize, pinch64_host::SpecialDevice)> {
+        use pinch64_host::SpecialDevice::*;
+        let (port, choice) = now.1?;
+        let device = match choice {
+            PakChoice::Mouse => OptionalMouse,
+            PakChoice::Voice => RequiredVoice,
+            PakChoice::Transfer => EmptyTransfer,
+            _ => return None,
+        };
+        let mut expected = now.0;
+        expected[port] = if expected[port] == choice as u8 {
+            PakChoice::NoPak as u8
+        } else if expected[port] == PakChoice::NoPak as u8 {
+            choice as u8
+        } else {
+            return None;
+        };
+        (self.0 == expected).then_some((port, device))
+    }
+
     /// Whether a state that needs these can load with `now` in the
     /// controllers, or why not.
     pub(crate) fn fits(self, now: Self) -> Result<(), StateResult> {
-        if self == now {
+        if self.0 == now.0 || self.change(now).is_some() {
             return Ok(());
         }
         // Port 1's Pak and card. A Transfer Pak can't come out during play.
         let mut emptied = now;
         (emptied.0[0], emptied.0[PORTS]) = (PakChoice::NoPak as u8, 0);
         Err(
-            if self == emptied
+            if self.0 == emptied.0
                 && now.0[0] != PakChoice::Transfer as u8
                 && now.0[0] != PakChoice::Mouse as u8
             {
@@ -215,7 +240,7 @@ impl State {
         let (saved, rest) = rest.split_first_chunk::<MOUNTED>().ok_or(damaged)?;
         // Before the snapshot, which reports a missing Game Boy cartridge
         // as it does another build.
-        let saved = Mounted(*saved);
+        let saved = Mounted(*saved, None);
         match saved.fits(mounted) {
             Ok(()) => {}
             Err(StateResult::TakePakOut) if offer => {}
@@ -1084,7 +1109,7 @@ fn go_on_reader(
     // A switch must not retire the live game merely to discover that the
     // destination requires a different card or an accessory to be removed.
     // The ordinary Home or Pause continuation can still offer TakePakOut.
-    if expected.is_some_and(|(_, expected)| expected != Mounted(mounted)) {
+    if expected.is_some_and(|(_, expected)| Mounted(mounted, None).fits(expected).is_err()) {
         return Ok(false);
     }
     let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);

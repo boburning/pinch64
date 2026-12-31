@@ -404,7 +404,8 @@ third-party accessory table or save is included.
   [baseline runs](https://github.com/boburning/pinch64/issues/398#issuecomment-7646419061),
   [cartridge checks](https://github.com/boburning/pinch64/issues/398#issuecomment-7890423237)
   and [replay](https://github.com/boburning/pinch64/issues/421#issuecomment-8259607169).
-  Auto supplies no Game Boy cartridge. Game 4 can show a
+  Auto fits an empty Pak only for game 3. Game 4 keeps the usual setup
+  because an empty Pak can cause a
   [connector warning](https://github.com/boburning/pinch64/issues/398#issuecomment-7891318802)
   in the cartridge mode with an empty Pak. Use an explicitly selected
   compatible cartridge for that mode. The earlier results are mode evidence,

@@ -667,6 +667,8 @@ pub struct Observation {
     pub space: [Option<PakSpace>; gamepad::PORTS],
     pub notes: [[PakNote; 16]; gamepad::PORTS],
     pub voice: Option<VoiceFeedback>,
+    /// An automatic device yielded to a recorded setup.
+    pub recorded_layout: bool,
     pub installed_paks: [PakChoice; gamepad::PORTS],
     pub gamepad_revision: u32,
     /// A bit for each port whose left stick is tilted at least half way, on
@@ -1117,6 +1119,7 @@ impl OpenGame {
 /// The effective next launch in this window. Live swaps and the
 /// running session's controller presence do not affect these choices.
 struct LaunchPorts {
+    auto_device: Option<(usize, PakChoice)>,
     presence: [Presence; gamepad::PORTS],
     paks: [PakChoice; gamepad::PORTS],
     assigned: [Option<usize>; gamepad::PORTS],
@@ -1164,6 +1167,7 @@ impl LaunchPorts {
                 home_presence[port],
             )
         });
+        let mut auto_device = None;
         let mut assigned = [None; gamepad::PORTS];
         // Retain the setup choice without locking a card for a port
         // explicitly disabled for the whole session.
@@ -1200,12 +1204,19 @@ impl LaunchPorts {
                     {
                         return PakChoice::NoPak;
                     }
+                    if matches!(
+                        device,
+                        PakChoice::Voice | PakChoice::Mouse | PakChoice::Transfer
+                    ) {
+                        auto_device = Some((port, device));
+                    }
                     device
                 }
                 PakPreference::Manual(choice) => choice,
             }
         });
         Self {
+            auto_device,
             presence,
             paks,
             assigned,
@@ -1429,6 +1440,7 @@ struct Output {
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
+    recorded_layout: bool,
     installed_paks: [PakChoice; gamepad::PORTS],
     transfers: Transfers,
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
@@ -1512,6 +1524,12 @@ const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
 pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
 impl Output {
+    fn publish_ports(&mut self, session: &CartridgeSession, auto: Option<(usize, PakChoice)>) {
+        self.installed_paks = PakChoice::installed(session);
+        self.recorded_layout =
+            auto.is_some_and(|(p, _)| self.installed_paks[p] == PakChoice::NoPak);
+    }
+
     fn picture(&self) -> Picture {
         if self.pictured {
             Picture::Shown
@@ -3666,6 +3684,7 @@ impl Player {
                     cards: output.cards,
                     space: output.space,
                     notes: output.notes,
+                    recorded_layout: output.recorded_layout,
                     installed_paks: output.installed_paks,
                     voice: output.voice.feedback.clone(),
                     gamepad_revision: 0,
@@ -5110,7 +5129,8 @@ impl Active {
                 request.game_boys.each_ref().map(Option::is_some),
                 &request.remembered,
             )
-            .is_some_and(|mounted| {
+            .is_some_and(|mut mounted| {
+                mounted.1 = ports.auto_device;
                 crate::states::launch_left_off(
                     &request.profile,
                     &expected,
@@ -5123,11 +5143,14 @@ impl Active {
             }
         }
         let LaunchPorts {
+            auto_device,
             presence,
             paks,
             assigned,
         } = ports;
-        let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
+        let (mut session, mut progress, cheats) =
+            Self::boot(image, request, hardware, paks, assigned)?;
+        progress.auto_device = auto_device;
         let engine = EngineChoice::at_launch();
         session.set_engine(engine.engine());
         let double = game_display.in_use(request.display).double_resolution;
@@ -5326,7 +5349,25 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         *exchange.mouse.lock().unwrap() = Default::default();
-        self.session.reset();
+        // Restart is a fresh launch. Recording already captured the live ports.
+        let restore_auto = self.progress.auto_device.filter(|(p, _)| {
+            self.movie.is_none() && PakChoice::installed(&self.session)[*p] == PakChoice::NoPak
+        });
+        if restore_auto == Some((0, PakChoice::Transfer)) {
+            self.session
+                .reset_with_accessory(Some(pinch64_host::Accessory::TransferPak(None)));
+        } else {
+            self.session.reset();
+            match restore_auto {
+                Some((port, PakChoice::Voice)) => {
+                    self.session.attach_voice_unit(port);
+                }
+                Some((port, PakChoice::Mouse)) => {
+                    self.session.attach_mouse(port);
+                }
+                _ => {}
+            }
+        }
         self.settled();
         self.progress.restarted();
         self.rewind.clear();
@@ -5660,6 +5701,9 @@ impl Active {
 
     /// Continue from a state that [`Self::refusal`] has nothing against.
     fn go_to(&mut self, state: &State) -> Result<(), StateResult> {
+        let change = state
+            .mounted
+            .change(Mounted::new(&self.session, &self.progress));
         let State {
             snapshot: state,
             cheats,
@@ -5672,7 +5716,7 @@ impl Active {
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
-        let restored = self.session.restore(state);
+        let restored = self.session.restore_recorded(state, change);
         self.session.set_cheats(chosen);
         match restored {
             Ok(()) => {
@@ -6205,6 +6249,7 @@ fn run(
                     &game.session,
                     &game.movies,
                     number,
+                    game.progress.auto_device,
                     exchange,
                     requests,
                     wake,
@@ -6461,7 +6506,7 @@ fn run(
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.auto_pak_game = auto_pak_game;
-                        output.installed_paks = PakChoice::installed(&session.session);
+                        output.publish_ports(&session.session, session.progress.auto_device);
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         output.game_boy_saves = session.progress.game_boy_saves();
@@ -6643,11 +6688,16 @@ fn run(
                         .progress
                         .change_pak(&mut active.session, port, choice, card);
                 }
+                if matches!(result, PakResult::Inserted | PakResult::Removed)
+                    && active.progress.auto_device.is_some_and(|(p, _)| p == port)
+                {
+                    active.progress.auto_device = None;
+                }
                 let mut output = exchange.output.lock().unwrap();
                 output.save_blocked = active.save_blocked;
                 output.conflicts = active.conflicts;
                 output.writes = active.writes;
-                output.installed_paks = PakChoice::installed(&active.session);
+                output.publish_ports(&active.session, active.progress.auto_device);
                 output.cards = active.progress.cards();
                 output.left_off = active.continues_from();
                 let inserted = (result == PakResult::Inserted).then_some(port);
@@ -6697,6 +6747,7 @@ fn run(
                 }
                 active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
+                output.publish_ports(&active.session, active.progress.auto_device);
                 output.vulkan = VulkanDevice::attached(&active.session);
                 if active.movie.is_some() {
                     if active.session.halted().is_some() {
@@ -6806,6 +6857,7 @@ fn run(
                         output.states[slot] = active.state_files.saved(slot);
                     }
                     if result.moved() {
+                        output.publish_ports(&active.session, active.progress.auto_device);
                         // Unread guest motion came from the snapshot. Host
                         // motion queued before the load belongs to the old run.
                         *exchange.mouse.lock().unwrap() = Default::default();
@@ -7104,7 +7156,7 @@ fn check_switch(
         {
             return Err(SwitchRefusal::LeftOff);
         }
-        let Some(mounted) = Mounted::for_recent(
+        let Some(mut mounted) = Mounted::for_recent(
             ports.paks,
             ports.assigned,
             settings.game_boys,
@@ -7112,6 +7164,7 @@ fn check_switch(
         ) else {
             return Err(SwitchRefusal::LeftOff);
         };
+        mounted.1 = ports.auto_device;
         if !crate::states::preflight_left_off(profile, image, cheats, hardware, mounted, cartridges)
         {
             return Err(SwitchRefusal::LeftOff);

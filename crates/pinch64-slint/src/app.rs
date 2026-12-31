@@ -1931,8 +1931,14 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        let recorded = next.recorded_layout
+            && (!self.view.recorded_layout
+                || next.movie == MovieStatus::Watching && self.view.movie != MovieStatus::Watching);
         let voice_changed = next.voice != self.view.voice;
         let before = std::mem::replace(&mut self.view, next).phase;
+        if recorded {
+            self.tell(ui.global::<crate::PlayerMessages>().get_recorded_layout());
+        }
         self.voice_notice(ui, voice_changed, before != Phase::Playing);
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);

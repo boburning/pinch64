@@ -134,19 +134,6 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     let cartridge = Cartridge::of(&image);
     let (script, _) =
         super::load_script(&args.input, false).inspect_err(|_| fail(StartupStage::Input))?;
-    if let Some((port, device)) = pinch64_host::AutoPak::special_device((&image).into(), [true; 4])
-    {
-        fail(StartupStage::Input);
-        let name = match device {
-            pinch64_host::SpecialDevice::RequiredVoice => "the Voice Recognition Unit",
-            pinch64_host::SpecialDevice::OptionalMouse => "the N64 Mouse",
-            pinch64_host::SpecialDevice::EmptyTransfer => "a Transfer Pak",
-        };
-        return Err(format!(
-            "rooms cannot synchronize {name} on port {}. Use cartridge run for solo play",
-            port + 1
-        ));
-    }
     let accessory = super::paks::verified_rumble(image.sha256(), script.start());
     let mut session = CartridgeSession::boot_image(image, save, hardware, accessory)
         .inspect_err(|_| fail(StartupStage::Boot))
