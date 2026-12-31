@@ -473,7 +473,9 @@ impl Burst<'_> {
                         spent += 1;
                         let before = pc;
                         pc = target;
-                        if open && before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
+                        // Which code waits for deferred output cannot change
+                        // within a burst, so what ran once can run again.
+                        if before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
                             spent = self.pass_laps(before, pc, link, at, spent);
                         }
                         if pc == self.rounds.pc || self.left - spent <= self.rounds.due {

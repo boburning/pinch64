@@ -1655,7 +1655,7 @@ fn check_loop(words: &[u32], first: &Probe, times: impl IntoIterator<Item = i64>
 }
 
 fn check_loop_from(
-    bench: fn() -> Bench,
+    bench: impl Fn() -> Bench,
     words: &[u32],
     first: &Probe,
     times: impl IntoIterator<Item = i64>,
@@ -1693,6 +1693,14 @@ fn check_loop_from(
         assert_eq!(whole.written, steps.written);
     }
     last
+}
+
+/// The page of `CODE` has deferred output, in the doubleword of an address.
+fn beside_output(address: u32) -> Bench {
+    let mut bench = Bench::new();
+    bench.map[CODE as usize >> 12] |= NO_READ | GUARD_READ;
+    bench.deferred = (address & 0x1fff_ffff) as usize;
+    bench
 }
 
 /// Loops that wait and loops that only look as if they did.
@@ -1881,7 +1889,12 @@ fn passed_laps_leave_what_running_them_leaves() {
         first.gpr[9] = u64::from(i(LW, 1, 5, 0));
         first.gpr[5] = u64::from(rng.below(2));
         first.gpr[6] = u64::from(rng.below(2));
-        check_loop(&words, &first, times.map(|time| i64::from(time) + 1));
+        let times = times.map(|time| i64::from(time) + 1);
+        check_loop(&words, &first, times);
+        // The same with deferred output in the page, perhaps under the loop.
+        let word = rng.below(3 * words.len() as u32);
+        let bench = || beside_output(CODE + 4 * word);
+        check_loop_from(bench, &words, &first, times);
     }
 }
 
@@ -1922,7 +1935,12 @@ fn laps_that_add_to_what_the_rsp_has_not_reached_all_run() {
 /// Running these laps would take hours.
 #[test]
 fn a_wait_for_a_flag_passes_its_laps() {
-    let mut bench = Bench::new();
+    for bench in [Bench::new(), beside_output(CODE + 0x100)] {
+        passes_a_wait_for_a_flag(bench);
+    }
+}
+
+fn passes_a_wait_for_a_flag(mut bench: Bench) {
     let mut probe = blank(CODE);
     // LW, a tick for the branch that waits for it, BEQ and an empty slot.
     write(
