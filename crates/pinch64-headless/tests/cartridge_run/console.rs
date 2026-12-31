@@ -217,3 +217,24 @@ fn manual_save_files_bind_the_chip_even_at_equal_capacity() {
         }
     }
 }
+
+#[test]
+fn raw_manual_desktop_saves_cannot_be_used_as_auto_sram() {
+    let scratch = Scratch::new("console-profile");
+    let mut bytes = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    bytes[0x3c..0x40].copy_from_slice(b"EDE\x60");
+    let rom = scratch.file("linear.z64", &bytes);
+    let original = vec![0x42; 131072];
+    for suffix in ["flashram", "cheats-flash-mx", "linear-sram"] {
+        let file = scratch.file(&format!("{}-{suffix}.sav", sha256_hex(&bytes)), &original);
+        for flag in ["--save", "--save-out"] {
+            assert!(
+                !run_json(&rom, &["--fields", "1", flag, file.to_str().unwrap()])
+                    .0
+                    .status
+                    .success()
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+        }
+    }
+}

@@ -238,7 +238,8 @@ struct InputArgs {
 #[derive(clap::Args, Clone, Copy)]
 struct ConsoleArgs {
     /// Cartridge save chip: auto, eeprom4k, eeprom16k, sram, banked-sram,
-    /// linear-sram, flashram or flash-mx.
+    /// linear-sram, flashram or flash-mx. Manual chips use tagged --save files
+    /// from that same chip and require a fresh --save-out destination.
     #[arg(long, default_value = "auto")]
     save_chip: SaveChip,
     /// Console television system: auto, ntsc, pal or mpal.

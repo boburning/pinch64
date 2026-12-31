@@ -45,7 +45,9 @@ pinch64 cartridge run --movie input.movie --render --fast --expansion-pak \
 
 Follow the movie header. Omit `--fast` for Exact, add `--render-scale 2`
 for `render 2` and use `--expansion-pak` and `--buffered-eeprom` only when
-named on the start line. Omit absent media. Use `--port-controller-pak 2=port2.mpk`
+named on the start line. For `console CHIP TV`, add `--save-chip CHIP --tv TV`.
+A manual chip’s movie copy includes a chip tag. Leave it in place and use
+the movie’s own file. Omit absent media. Use `--port-controller-pak 2=port2.mpk`
 for a card on port 2, likewise for 3 and 4. Use `--rumble-pak` for port 1
 or `--port-rumble-pak 4` for port 4. No output save options are needed.
 Check for `movie.result` equal to `complete` and a matching final digest.

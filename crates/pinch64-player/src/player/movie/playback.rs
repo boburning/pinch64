@@ -245,7 +245,17 @@ impl Playback {
             Ok(bytes.into_boxed_slice())
         };
         let save = match (image.save_capacity(), save) {
-            (Some(len), Some(hash)) => Some(media("start.sav", len, hash)?),
+            (Some(len), Some(hash)) => {
+                use pinch64_host::save_file;
+                let chip = hardware.console.save;
+                let file = read(dir.join("start.sav"), len + save_file::overhead(chip))
+                    .map_err(|_| Media)?;
+                let bytes = save_file::decode(chip, &file).ok_or(Media)?;
+                if bytes.len() != len || sha256_hex(bytes) != *hash {
+                    return Err(Media);
+                }
+                Some(Box::<[u8]>::from(bytes))
+            }
             (None, None) => None,
             _ => return Err(Media),
         };

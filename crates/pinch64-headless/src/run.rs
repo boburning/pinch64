@@ -3283,47 +3283,39 @@ fn write_code_entries(
     out.flush()
 }
 
-// Raw saves cannot distinguish linear SRAM from either FlashRAM model.
-// Use a tagged, deliberately non-board-sized file only for manual boards.
-const CHIP_TAG: &[u8] = b"pinch64/save/v1\0";
+fn check_save_path(path: &Path) -> Result<(), String> {
+    use pinch64_host::save_file::manual_profile_save;
+    if manual_profile_save(path) || path.canonicalize().is_ok_and(|p| manual_profile_save(&p)) {
+        return Err("use the desktop player for manual profile saves".into());
+    }
+    Ok(())
+}
 
 fn read_save(path: &Path, chip: pinch64_core::SaveChip) -> Result<Box<[u8]>, String> {
-    let manual = chip != pinch64_core::SaveChip::Auto;
-    let limit = SAVE_READ_LIMIT + if manual { CHIP_TAG.len() as u64 + 1 } else { 0 };
+    use pinch64_host::save_file;
+    check_save_path(path)?;
+    let limit = SAVE_READ_LIMIT + save_file::overhead(chip) as u64;
     let data = crate::case::read_bounded(path, limit, "save file").map_err(|e| e.to_string())?;
-    if !manual {
-        return Ok(data.into_boxed_slice());
-    }
-    let bytes = data
-        .strip_prefix(CHIP_TAG)
-        .and_then(|d| d.strip_prefix(&[chip as u8]))
+    save_file::decode(chip, &data)
+        .map(Box::from)
         .ok_or_else(|| {
             format!(
                 "--save requires a save written with --save-chip {}",
                 chip.as_str()
             )
-        })?;
-    Ok(bytes.into())
+        })
 }
 
 fn write_save(path: &Path, bytes: &[u8], chip: pinch64_core::SaveChip) -> Result<(), String> {
+    use pinch64_host::save_file;
+    check_save_path(path)?;
     if chip == pinch64_core::SaveChip::Auto {
-        // Keep existing raw output behavior, but never overwrite a tagged save.
-        if path
-            .metadata()
-            .is_ok_and(|m| m.len() % 512 == (CHIP_TAG.len() + 1) as u64)
-            && crate::case::read_bounded(
-                path,
-                SAVE_READ_LIMIT + CHIP_TAG.len() as u64 + 1,
-                "save file",
-            )
-            .is_ok_and(|data| data.starts_with(CHIP_TAG))
-        {
-            return Err("--save-out would replace a manual chip save".into());
+        if save_file::is_tagged(path).map_err(|e| format!("--save-out: {e}"))? {
+            return Err("--save-out would replace a possible manual chip save".into());
         }
         pinch64_host::write_state(path, bytes)
     } else {
-        pinch64_host::create_owned_state(path, &[CHIP_TAG, &[chip as u8], bytes].concat())
+        pinch64_host::create_owned_state(path, &save_file::encode(chip, bytes))
     }
     .map_err(|error| format!("--save-out {}: {error}", path.display()))
 }

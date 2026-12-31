@@ -5366,6 +5366,7 @@ fn console_mismatch_withdraws_continue_and_refuses_a_switch() {
     let profile = &scratch.0;
     let mut active = waiting_game(profile);
     let digest = active.session.cartridge_sha256();
+    let settings = switch_settings(Some(active.session.hardware().expansion_pak));
     step(&mut active);
     assert!(active.prepare_return(false));
     assert!(active.keep_end());
@@ -5373,6 +5374,16 @@ fn console_mismatch_withdraws_continue_and_refuses_a_switch() {
     let game = Played::new(profile.join("wait.z64"), None);
     let auto = ConsoleChoices::default();
     assert!(crate::can_go_on(profile, &digest, false));
+    assert!(
+        check_switch(
+            &game,
+            profile,
+            Some(digest),
+            &settings,
+            &AtomicBool::new(false)
+        )
+        .is_ok()
+    );
     for next in [
         ConsoleChoices {
             tv: crate::TvChoice::Pal,
@@ -5390,7 +5401,7 @@ fn console_mismatch_withdraws_continue_and_refuses_a_switch() {
                 &game,
                 profile,
                 Some(digest),
-                &switch_settings(None),
+                &settings,
                 &AtomicBool::new(false)
             ),
             Err(SwitchRefusal::LeftOff)

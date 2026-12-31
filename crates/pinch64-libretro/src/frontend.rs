@@ -4064,6 +4064,7 @@ fn load(
         // Retail 64DD consoles shipped with the Expansion Pak.
         let mut hardware = plan.map_or(
             LaunchHardware {
+                console: Default::default(),
                 expansion_pak: requested.unwrap_or(true),
                 is_viewer: false,
                 eeprom_mode: pinch64_core::EepromMode::Timed,
