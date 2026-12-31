@@ -521,9 +521,6 @@ impl Compiled {
     /// Ask for the function around an address, or else for the code from there.
     /// Returns whether the compiler has it to do.
     fn choose(&mut self, pc: u32, ram: &[u8], map: &[u32; PAGES]) -> bool {
-        if self.worker.failed() {
-            return false;
-        }
         let live = |pc: u32| {
             let entry = map[pc as usize / PAGE];
             if entry & NO_READ != 0 {
@@ -568,7 +565,8 @@ impl Compiled {
             }
             // Only if the interpreter doesn't have to run the word at PC.
             let index = (pc - span.start) as usize / 4;
-            if versions.len() >= VERSIONS
+            if self.worker.failed()
+                || versions.len() >= VERSIONS
                 || pinch64_native::cpu::entries(&function)
                     .binary_search(&index)
                     .is_err()

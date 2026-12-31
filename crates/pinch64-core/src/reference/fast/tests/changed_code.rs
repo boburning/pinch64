@@ -155,12 +155,17 @@ fn code_that_something_else_replaces_is_not_run_again() {
 }
 
 #[test]
-fn compiled_code_starts_over_for_more_rdram() {
-    let image = include_bytes!("../../../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
-    let image = crate::CartridgeImage::from_bytes(image).unwrap();
-    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+fn more_rdram_after_a_run_starts_the_tables_over() {
+    let mut machine = console_with(Engine::Fast, vec![0; 4096]);
+    write(&mut machine.ram, CODE, &program(Way::Store));
+    write(&mut machine.ram, FUNCTION, &FIRST);
     machine.set_cpu_compilation(CpuCompilation::Check);
+    let start = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    run(&mut machine);
+    machine.restore(&start);
     machine.install_expansion_pak().unwrap();
+    run(&mut machine);
+    assert_eq!(machine.observe_cpu().register(5), Some(1800));
     let last = machine.ram.len() as u32 - 4;
     let (compiled, _) = machine.compiled_cpu.as_deref().unwrap();
     assert!(!compiled.holds(last));

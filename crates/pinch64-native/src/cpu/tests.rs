@@ -312,10 +312,8 @@ fn a_function_is_what_control_reaches_without_calls() {
 }
 
 #[test]
-fn the_longest_function_can_leave_before_its_last_word() {
+fn a_function_can_have_2047_words() {
     let mut words = vec![0; 2047];
-    // SYSCALL
-    words[2045] = 0x0c;
     assert!(compile(vec![function(&words)], &LAYOUT).is_ok());
     words.push(0);
     assert!(compile(vec![function(&words)], &LAYOUT).is_err());

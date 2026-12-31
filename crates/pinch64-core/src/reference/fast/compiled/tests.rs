@@ -20,11 +20,15 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        Self::in_mode(CpuCompilation::Check)
+    }
+
+    fn in_mode(mode: CpuCompilation) -> Self {
         let mut map = vec![NO_READ; PAGES];
         for page in 0..RAM / PAGE {
             map[0x80000 + page] = (page * PAGE) as u32;
         }
-        let (compiled, code) = *Compiled::new(CpuCompilation::Check, RAM).unwrap();
+        let (compiled, code) = *Compiled::new(mode, RAM).unwrap();
         let mut bench = Self {
             ram: vec![0; RAM],
             map: map.try_into().unwrap(),
@@ -63,6 +67,8 @@ impl Bench {
         for _ in 0..BUSY {
             self.compiled.reached(pc, true, &self.ram, &self.map);
         }
+        let made = self.compiled.take(&mut self.code, true);
+        self.compiled.generation += u32::from(made);
         self.begin(0, 0);
     }
 }
@@ -83,6 +89,28 @@ fn a_busy_function_is_compiled_and_used_while_its_words_are_there() {
     bench.load(&FIRST);
     assert_eq!(bench.at(START), Some(0));
     assert_eq!(bench.compiled.stats.functions, 2);
+}
+
+/// Without the comparisons in every burst that [`CpuCompilation::Check`] makes.
+#[test]
+fn a_changed_page_ends_what_is_known_of_its_code() {
+    let mut bench = Bench::in_mode(CpuCompilation::On);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    let known = bench.compiled.generation;
+    bench.begin(0, 0);
+    bench.load(&FIRST);
+    // The page holds the same code.
+    assert_eq!(
+        (bench.at(START), bench.compiled.generation),
+        (Some(0), known)
+    );
+    bench.load(&OTHER);
+    assert_eq!(bench.at(START), None);
+    bench.load(&FIRST);
+    assert_eq!(bench.at(START), Some(0));
+    bench.begin(0, 1 << (PHYSICAL / PAGE));
+    assert_ne!(bench.compiled.generation, known);
 }
 
 #[test]

@@ -580,16 +580,17 @@ impl Machine {
     pub(crate) fn fast_restored(&mut self, ram_bytes: usize) {
         self.engine_since = self.cpu.time;
         if self.ram.len() != ram_bytes {
-            self.fast_map = None;
-            #[cfg(feature = "compiled-cpu")]
-            self.renew_compiled_cpu(ram_bytes);
+            self.forget_fast_ram(ram_bytes);
         }
         self.fast_mapping_changed();
     }
 
-    /// Begin again without compiled CPU functions, for RDRAM of another size.
-    #[cfg(feature = "compiled-cpu")]
-    pub(crate) fn renew_compiled_cpu(&mut self, ram_bytes: usize) {
+    /// Drop what is derived from RDRAM, which gets another size.
+    pub(crate) fn forget_fast_ram(&mut self, ram_bytes: usize) {
+        self.fast_map = None;
+        #[cfg(not(feature = "compiled-cpu"))]
+        let _ = ram_bytes;
+        #[cfg(feature = "compiled-cpu")]
         if let Some(code) = self.compiled_cpu.take() {
             self.compiled_cpu = compiled::Compiled::new(code.0.mode(), ram_bytes);
         }
