@@ -207,9 +207,10 @@ impl Compiled {
     }
 
     /// Before a burst. `moved`: a bit for each page of RDRAM that anything but
-    /// a burst wrote since this cleared it. It leaves the bits of pages far
-    /// from where a function was looked for. `guarded`: the same bits for the
-    /// pages that must not be read now, and for those that must not be written.
+    /// a burst has written since this last cleared the bit, which it does only
+    /// near pages where a function was looked for. `guarded`: the same bits for
+    /// the pages that must not be read now, and for those that must not be
+    /// written.
     pub fn begin(
         &mut self,
         code: &mut Code,

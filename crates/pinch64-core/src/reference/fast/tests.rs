@@ -2883,6 +2883,36 @@ fn compiled_cache_operations_match_the_interpreter_at_every_kind_of_address() {
     }
 }
 
+/// The words after an operation have taken their time already, so it must know
+/// to the clock whether its own is left.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn a_compiled_cache_operation_ends_the_burst_where_the_interpreter_does() {
+    let count = i(ADDIU, 2, 2, 1);
+    for operation in [0x01, 0x19] {
+        let next = 2 << 26 | (CODE + 16) >> 2 & 0x03ff_ffff;
+        let words = [count, i(0x2f, 1, operation, 0), count, count, next, 0];
+        let mut first = blank(CODE);
+        write(&mut first.ram, CODE, &words);
+        first.gpr[1] = DATA as i32 as u64;
+        for time in 1..300 {
+            let (mut compiled, mut interpreted) = (Bench::new(), Bench::new());
+            compiled.compile(&[(CODE, &words)]);
+            let [with, without] = [&mut compiled, &mut interpreted].map(|bench| {
+                // Both lines are there, and the data was changed.
+                let (code, data) = (CODE & 0x1fff_ffff, DATA & 0x1fff_ffff);
+                bench.fetched[(code >> 5) as usize % FETCH_LINES] = (code >> 5) + 1;
+                bench.data[(data >> 4) as usize % DATA_LINES] = ((data >> 4) + 1) | CHANGED;
+                let mut probe = first.clone();
+                bench.load(&probe.ram);
+                let end = bench.burst(&mut probe, time);
+                (end, probe.pc, probe.gpr, bench.fetched, bench.data)
+            });
+            assert!(with == without, "{operation:x} for {time}");
+        }
+    }
+}
+
 /// The loop that writes back a range of the data cache, as games run it before
 /// every DMA.
 #[cfg(feature = "compiled-cpu")]

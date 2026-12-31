@@ -2,8 +2,8 @@
 
 //! Compiles whole CPU functions. The code works directly on the registers that
 //! a [`Host`] lends it, and calls the host for memory accesses, CACHE
-//! operations, floating point and divisions. It leaves a word that needs more to the host's interpreter,
-//! before that word has any effect.
+//! operations, floating point and divisions. It leaves a word that needs more
+//! to the host's interpreter, before that word has any effect.
 
 mod emit;
 mod function;
