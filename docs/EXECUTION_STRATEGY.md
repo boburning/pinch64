@@ -255,6 +255,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   and entry pipeline must still match, its code must be ready and its
   entire clock cost must fit. Otherwise the local clock loop resumes
   with the exact PC and pipeline at the last block boundary.
+  The fast engine has no pipeline to match. It keeps a table of block starts
+  by PC for each of the last 32 IMEM contents it ran and compares the content
+  only when the generation changes. A chain then takes each next block from
+  the table. When a content is new, a start first looks for compiled code
+  whose words it holds, because some programs load with changing unused words.
   Pipeline variants share code. The exact engine compiles it the first time
   a block fits in a window. The fast engine leaves a block's first 1,024
   starts to the interpreter, because new microcode can bring over a hundred

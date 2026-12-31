@@ -139,6 +139,11 @@ impl SpLocalMemory {
             .expect("DMEM bank")
     }
 
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn imem(&self) -> &[u8; BANK_BYTES] {
+        (&self.banks[BANK_BYTES..]).try_into().expect("IMEM bank")
+    }
+
     /// One or more consecutive eight-byte beats within one bank.
     pub(crate) fn dma_bytes(&mut self, address: u16, bytes: usize) -> &mut [u8] {
         let offset = usize::from(address);
