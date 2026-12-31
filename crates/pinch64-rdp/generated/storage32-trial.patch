@@ -1,0 +1,133 @@
+--- a/parallel-rdp/shaders/perspective.h
++++ b/parallel-rdp/shaders/perspective.h
+@@ -24,33 +24,20 @@
+ #ifndef PERSPECTIVE_H_
+ #define PERSPECTIVE_H_
+ 
+-const i16x2 perspective_table[64] = i16x2[](
+-	i16x2(0x4000, -252 * 4), i16x2(0x3f04, -244 * 4), i16x2(0x3e10, -238 * 4), i16x2(0x3d22, -230 * 4),
+-	i16x2(0x3c3c, -223 * 4), i16x2(0x3b5d, -218 * 4), i16x2(0x3a83, -210 * 4), i16x2(0x39b1, -205 * 4),
+-	i16x2(0x38e4, -200 * 4), i16x2(0x381c, -194 * 4), i16x2(0x375a, -189 * 4), i16x2(0x369d, -184 * 4),
+-	i16x2(0x35e5, -179 * 4), i16x2(0x3532, -175 * 4), i16x2(0x3483, -170 * 4), i16x2(0x33d9, -166 * 4),
+-	i16x2(0x3333, -162 * 4), i16x2(0x3291, -157 * 4), i16x2(0x31f4, -155 * 4), i16x2(0x3159, -150 * 4),
+-	i16x2(0x30c3, -147 * 4), i16x2(0x3030, -143 * 4), i16x2(0x2fa1, -140 * 4), i16x2(0x2f15, -137 * 4),
+-	i16x2(0x2e8c, -134 * 4), i16x2(0x2e06, -131 * 4), i16x2(0x2d83, -128 * 4), i16x2(0x2d03, -125 * 4),
+-	i16x2(0x2c86, -123 * 4), i16x2(0x2c0b, -120 * 4), i16x2(0x2b93, -117 * 4), i16x2(0x2b1e, -115 * 4),
+-	i16x2(0x2aab, -113 * 4), i16x2(0x2a3a, -110 * 4), i16x2(0x29cc, -108 * 4), i16x2(0x2960, -106 * 4),
+-	i16x2(0x28f6, -104 * 4), i16x2(0x288e, -102 * 4), i16x2(0x2828, -100 * 4), i16x2(0x27c4, -98 * 4),
+-	i16x2(0x2762, -96 * 4),  i16x2(0x2702, -94 * 4),  i16x2(0x26a4, -92 * 4),  i16x2(0x2648, -91 * 4),
+-	i16x2(0x25ed, -89 * 4),  i16x2(0x2594, -87 * 4),  i16x2(0x253d, -86 * 4),  i16x2(0x24e7, -85 * 4),
+-	i16x2(0x2492, -83 * 4),  i16x2(0x243f, -81 * 4),  i16x2(0x23ee, -80 * 4),  i16x2(0x239e, -79 * 4),
+-	i16x2(0x234f, -77 * 4),  i16x2(0x2302, -76 * 4),  i16x2(0x22b6, -74 * 4),  i16x2(0x226c, -74 * 4),
+-	i16x2(0x2222, -72 * 4),  i16x2(0x21da, -71 * 4),  i16x2(0x2193, -70 * 4),  i16x2(0x214d, -69 * 4),
+-	i16x2(0x2108, -67 * 4),  i16x2(0x20c5, -67 * 4),  i16x2(0x2082, -65 * 4),  i16x2(0x2041, -65 * 4)
+-);
++uint perspective_entry(uint n)
++{
++	// Match the pinned table. Only entry 70 truncates instead of rounding.
++	return (1048576u + (n == 70u ? 0u : n >> 1u)) / n;
++}
+ 
+ ivec2 perspective_get_lut(int w)
+ {
+ 	int shift = min(14 - findMSB(w), 14);
+-	int normout = (w << shift) & 0x3fff;
+-	int wnorm = normout & 0xff;
+-	ivec2 table = ivec2(perspective_table[normout >> 8]);
+-	int rcp = ((table.y * wnorm) >> 10) + table.x;
+-	return ivec2(rcp, shift);
++	uint normout = uint(w << shift) & 0x3fffu;
++	uint n = 64u + (normout >> 8u);
++	uint part = normout & 255u;
++	uint rcp = (perspective_entry(n) * (256u - part) + perspective_entry(n + 1u) * part) >> 8u;
++	return ivec2(int(rcp), shift);
+ }
+ 
+ ivec2 no_perspective_divide(ivec3 stw)
+--- a/parallel-rdp/shaders/tmem_update.comp
++++ b/parallel-rdp/shaders/tmem_update.comp
+@@ -32,7 +32,7 @@
+ // RDRAM bytes out of the 32-bit view (byte_index is the swizzled index).
+ #define vram_load_u8(i) load_u8_from_u32(vram32.data, i)
+ 
+-// TMEM and its instances keep their 16-bit layout, written a lane at a time.
++// TMEM and its instances keep their 16-bit layout, written a word at a time.
+ layout(set = 0, binding = 1, std430) buffer TMEM16Buffer
+ {
+     uint data[1024];
+@@ -48,12 +48,6 @@
+     TileInstance instances[];
+ } tile_instances;
+ #define vram16_load(i) load_u16_from_u32(vram32.data, i)
+-// Read mutable TMEM atomically too. The other lane can be updated
+-// concurrently (Joey64 116f35d2, Adreno texture corruption).
+-#define tmem_load(i) atomic_load_u16(tmem16.data, i)
+-#define tmem_store(i, v) store_u16_to_u32(tmem16.data, i, v)
+-#define instance_store(n, i, v) store_u16_to_u32(tile_instances.instances[n].data, i, v)
+-
+ layout(push_constant, std430) uniform Registers
+ {
+     int num_uploads;
+@@ -547,33 +541,37 @@
+ 
+ void main()
+ {
++    uint w = gl_GlobalInvocationID.x;
++    if (w >= 1024u)
++        return;
++
++    // One invocation owns both halves of a word in every instance.
+     tmem_dirty = false;
+-    current_tmem_value = tmem_load(gl_GlobalInvocationID.x);
+-    int tmem16_index = int(gl_GlobalInvocationID.x) ^ 1;
+-    bool upper_tmem = tmem16_index >= 0x400;
+-
+-    instance_store(0, gl_GlobalInvocationID.x, current_tmem_value);
+-
+-    int num_uploads = registers.num_uploads;
+-    for (int i = 0; i < num_uploads; i++)
++    uint data = tmem16.data[w];
++    tile_instances.instances[0].data[w] = data;
++    for (int i = 0; i < registers.num_uploads; i++)
+     {
+         UploadInfo info = upload_info[i];
+-        if (info.mode == UPLOAD_MODE_TLUT)
+-        {
+-            update_tmem_lut(info, tmem16_index);
+-        }
+-        else
+-        {
+-            bool yuv = info.tmem_fmt == TEXTURE_FMT_YUV;
+-            if (info.tmem_size == 3 || yuv)
+-                update_tmem_32(info, tmem16_index & 0x3ff, upper_tmem, yuv);
++        for (int lane = 0; lane < 2; lane++)
++        {
++            int tmem16_index = (2 * int(w) + lane) ^ 1;
++            current_tmem_value = bitfieldExtract(data, lane * 16, 16);
++            if (info.mode == UPLOAD_MODE_TLUT)
++            {
++                update_tmem_lut(info, tmem16_index);
++            }
+             else
+-                update_tmem_16(info, tmem16_index);
+-        }
+-
+-        instance_store(i + 1, gl_GlobalInvocationID.x, current_tmem_value);
+-    }
+-
++            {
++                bool yuv = info.tmem_fmt == TEXTURE_FMT_YUV;
++                if (info.tmem_size == 3 || yuv)
++                    update_tmem_32(info, tmem16_index & 0x3ff, tmem16_index >= 0x400, yuv);
++                else
++                    update_tmem_16(info, tmem16_index);
++            }
++            data = bitfieldInsert(data, current_tmem_value, lane * 16, 16);
++        }
++        tile_instances.instances[i + 1].data[w] = data;
++    }
+     if (tmem_dirty)
+-        tmem_store(gl_GlobalInvocationID.x, current_tmem_value);
++        tmem16.data[w] = data;
+ }
+\ No newline at end of file

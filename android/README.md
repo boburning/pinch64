@@ -441,6 +441,11 @@ the digest after close and the final selection. Keep logs and URIs private.
 
 ### Reading a run
 
+For the [developer shader comparison](../crates/pinch64-rdp/generated/README.md#android-developer-comparison),
+prefix the game Gradle command with `PINCH64_ANDROID_SHADER_TRIAL=1`.
+Record the bank SHA-256 at open. Unset the variable and rebuild to
+return to the usual bank.
+
 In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
