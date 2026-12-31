@@ -36,7 +36,7 @@ const IPL2_IMEM_RESIDUE: [u32; 8] = [
 ///
 /// IPL2 hashes the cartridge IPL3 with the CIC's seed and compares the
 /// six-byte result with the checksum the CIC reports. NTSC and PAL chips
-/// of one family share both values, except 6101 and 7102. Region still
+/// of one family share both values, except 6101, 7102 and 5167. Region still
 /// comes from the cartridge header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeCic {
@@ -111,7 +111,7 @@ impl CartridgeCic {
     }
 
     fn identify_with(mut checksum: impl FnMut(u8) -> [u8; 6]) -> Option<Self> {
-        let mut computed: Vec<(u8, [u8; 6])> = Vec::with_capacity(4);
+        let mut computed: Vec<(u8, [u8; 6])> = Vec::with_capacity(5);
         Self::ALL.into_iter().find(|cic| {
             let seed = cic.seed();
             let value = match computed.iter().find(|(known, _)| *known == seed) {
@@ -4498,6 +4498,27 @@ mod tests {
             CartridgeCic::identify(&cartridge),
             Some(CartridgeCic::Nus6102)
         );
+    }
+
+    #[test]
+    fn a_5167_boots_as_a_cartridge_with_the_64dd_seed() {
+        // ares gives 5167 the cartridge type and the seed of the 8303 disk
+        // drive, whose handoff has s3 = 1. Only the X105 answers a challenge.
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let cartridge = Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap());
+        let machine = Machine::start_ipl3_as(
+            cartridge,
+            CartridgeCic::Nus5167,
+            crate::Television::Ntsc,
+            None,
+            EepromMode::Timed,
+        )
+        .unwrap();
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        for (register, expected) in [(19, 0), (20, 1), (21, 0), (22, 0xdd), (23, 1)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
     }
 
     #[test]

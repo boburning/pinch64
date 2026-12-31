@@ -1505,7 +1505,7 @@ address order.
 ### Cartridge IPL3 handoff
 
 The cartridge core implements the cold IPL2 handoff for the retail
-cartridge CIC families. IPL2 computes a six-byte checksum over normalized
+cartridge CIC families and 5167. IPL2 computes a six-byte checksum over normalized
 ROM bytes `0x40` through `0xfff` with the CIC's seed and compares it with
 the value the CIC reports. `start_cartridge_ipl3` tries each supported
 family before constructing a machine and passes the matching seed to IPL3
@@ -1687,12 +1687,12 @@ never count as retail boot compatibility.
 | Area | Supported | Not supported or not qualified |
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
-| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge), 6106/7106 and 5167 (64DD conversion cartridges), identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
+| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge), 6106/7106 and 5167 (64DD conversion cartridges), identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. 5167 is tested with two private translation patches, not with a console capture. Live serial CIC exchanges and the boot watchdog are not modeled. Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. The standalone player alone [makes an exception](#changed-boot-code). |
 | Region | NTSC, PAL or Brazilian PAL-M by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | Analog video encoding. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
-| Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; an unlisted `C` ID, for a cartridge that a 64DD disk can expand, uses the board of the same `N` ID; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
+| Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. An unlisted `C` ID (a cartridge that a 64DD disk can expand) stands for the `N` ID of the same game, which is Pinch64's own inference and not in ares. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
 | Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are approximate published figures (upper bounds for Matsushita), not measurements. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
 

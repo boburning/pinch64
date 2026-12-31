@@ -75,10 +75,6 @@ const BOARDS: [([u8; 3], SaveConfiguration); 176] = [
 
 /// The save chip of the retail board with this header ID, region code
 /// (0x3e) and revision (0x3f), or `None` for unknown IDs and boards without one.
-///
-/// The first character is the medium: `N` for a cartridge and `C` for one that
-/// a 64DD disk can expand. Hacks change it to `C` for disk or 5167 boot code
-/// and keep the game's save chip, so an unlisted `C` ID uses its `N` board.
 pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveConfiguration> {
     let japan = region == b'J';
     match &id {
@@ -88,13 +84,30 @@ pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveC
         b"N3H" if japan => Some(S32),
         b"ND3" | b"ND4" if japan => Some(E16),
         b"NDK" | b"NWT" if japan => Some(E4),
-        _ => match (BOARDS.binary_search_by_key(&id, |&(board, _)| board), id) {
-            (Ok(index), _) => Some(BOARDS[index].1),
-            (Err(_), [b'C', title @ ..]) => {
-                retail_save([b'N', title[0], title[1]], region, revision)
-            }
-            _ => None,
-        },
+        _ => BOARDS
+            .binary_search_by_key(&id, |&(board, _)| board)
+            .ok()
+            .map(|index| BOARDS[index].1),
+    }
+}
+
+/// The game ID that names the board of a cartridge with this header ID.
+///
+/// The first character is the medium: `N` for a cartridge and `C` for one that
+/// a 64DD disk can expand. Some patches change a game's `N` to `C`, and the
+/// game still expects its own board. So a `C` ID without a board of its own
+/// stands for the `N` ID, if that one has a board. This is Pinch64's own rule:
+/// ares gives such an ID no save.
+pub(crate) fn board_id(id: [u8; 3], region: u8, revision: u8) -> [u8; 3] {
+    let [medium, title @ ..] = id;
+    let cartridge = [b'N', title[0], title[1]];
+    if medium == b'C'
+        && retail_save(id, region, revision).is_none()
+        && retail_save(cartridge, region, revision).is_some()
+    {
+        cartridge
+    } else {
+        id
     }
 }
 
@@ -129,17 +142,25 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_expandable_cartridge_uses_its_cartridge_board() {
-        // Unlisted: the N board, also where it depends on region or revision.
-        assert_eq!(retail_save(*b"CPY", b'E', 1), Some(E4));
-        assert_eq!(retail_save(*b"CD6", b'Z', 0), Some(E16));
-        assert_eq!(retail_save(*b"CK4", b'J', 0), Some(S32));
-        assert_eq!(retail_save(*b"CK4", b'E', 0), Some(E16));
-        // Listed: its own board, although NP2 is another game.
-        assert_eq!(retail_save(*b"CP2", b'J', 0), Some(F));
-        assert_eq!(retail_save(*b"NP2", b'J', 0), Some(E4));
-        // Neither ID is known, or the medium is another one.
-        assert_eq!(retail_save(*b"C00", b'E', 0), None);
-        assert_eq!(retail_save(*b"DPY", b'E', 0), None);
+    fn an_unlisted_expandable_cartridge_stands_for_its_cartridge() {
+        for (id, region, expected) in [
+            (b"CPY", b'E', b"NPY"),
+            (b"CD6", b'Z', b"ND6"),
+            (b"CK4", b'J', b"NK4"),
+            // Only the Japanese release has a save.
+            (b"C3H", b'J', b"N3H"),
+            (b"C3H", b'E', b"C3H"),
+            // Listed. NP2 and NPS are other games.
+            (b"CP2", b'J', b"CP2"),
+            (b"CPS", b'J', b"CPS"),
+            // The Randnet modem has no save under either medium.
+            (b"CMD", b'J', b"CMD"),
+            (b"C00", b'E', b"C00"),
+            // Another medium.
+            (b"DPY", b'E', b"DPY"),
+            (b"NPY", b'E', b"NPY"),
+        ] {
+            assert_eq!(board_id(*id, region, 0), *expected, "{id:?}");
+        }
     }
 }

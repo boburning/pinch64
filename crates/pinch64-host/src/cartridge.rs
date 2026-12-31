@@ -314,7 +314,8 @@ pub struct AutoPakGame {
 impl From<&CartridgeImage> for AutoPakGame {
     fn from(image: &CartridgeImage) -> Self {
         let header = image.header();
-        let [id @ .., region] = header.game_code;
+        let region = header.game_code[3];
+        let id = image.board_id();
         Self {
             sha256: image.sha256(),
             has_save: image.save_capacity().is_some() && !PROGRESS_ON_PAK.contains(&id),
@@ -3206,6 +3207,11 @@ mod tests {
         };
         let first = |image: &CartridgeImage| AutoPak::at_launch(AutoPakGame::from(image))[0];
         assert_eq!(first(&image(*b"CZL")), OptionalRumble);
+        // A patch that changed the medium of NPY and NRA to C. CPS is another
+        // game than NPS, and no rumble is known for it.
+        assert_eq!(first(&image(*b"CPY")), OptionalRumble);
+        assert_eq!(first(&image(*b"CRA")), PossibleSave);
+        assert_eq!(first(&image(*b"CPS")), Empty);
         // A save, but no known rumble.
         assert_eq!(first(&image(*b"NBC")), Empty);
         // An ID with no known save.
