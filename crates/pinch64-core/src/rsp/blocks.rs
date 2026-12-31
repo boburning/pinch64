@@ -254,10 +254,12 @@ struct Timed {
 /// Where a segment leads, indexed by the generated condition. Only conditional
 /// branches distinguish the outcomes. Register jumps supply their PC at run
 /// time.
-type Targets = [Option<u16>; 2];
+type Targets = Option<[u16; 2]>;
 
 fn target(targets: &Targets, outcome: Outcome) -> u16 {
-    targets[usize::from(outcome.taken)].unwrap_or(outcome.target as u16 & Rsp::PC_MASK)
+    targets.map_or(outcome.target as u16 & Rsp::PC_MASK, |pcs| {
+        pcs[usize::from(outcome.taken)]
+    })
 }
 
 /// The straight-line words at a PC.
@@ -426,6 +428,8 @@ struct Plan {
 /// The words from a block's entry to the end of one segment.
 #[derive(Clone, Copy, Default)]
 struct Work {
+    /// Fast exits live beside the word count so a return needs one lookup.
+    targets: Targets,
     runs: u64,
     words: u8,
     // One guest word can emit several operations, or none.
@@ -563,8 +567,17 @@ impl Code {
         self.until_promotion == 0
     }
 
+    /// Bind on publication, since a prepared plan can run at a different PC.
+    /// Timed blocks supply their own pipeline-specific exits.
+    fn bind(&self, plan: &mut Plan) {
+        for (work, &targets) in plan.segments.iter_mut().zip(&self.targets) {
+            work.targets = targets;
+        }
+    }
+
     /// Run this first plan from now on.
-    fn start_with(&mut self, plan: Plan) {
+    fn start_with(&mut self, mut plan: Plan) {
+        self.bind(&mut plan);
         let improves = |&call: &Call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
@@ -579,9 +592,9 @@ impl Code {
 
     // Try just once. A refusal keeps the original callable plan.
     fn promote(&mut self, plan: Option<Plan>, stats: &mut RspBlockStats) {
-        if let Stage::Ready(first) = &mut self.stage
-            && let Some(plan) = plan
-        {
+        let Some(mut plan) = plan else { return };
+        self.bind(&mut plan);
+        if let Stage::Ready(first) = &mut self.stage {
             first.add_work(stats);
             *first = plan;
             stats.compiled += 1;
@@ -1395,9 +1408,9 @@ fn span(rsp: &Rsp, onward: bool) -> Span {
                 covered = words.len();
                 let after = sequential(slot_pc);
                 let (targets, next) = match exit {
-                    Exit::Branch(target) => ([Some(after), Some(target)], Some(after)),
-                    Exit::Jump(target) => ([Some(target); 2], Some(target)),
-                    Exit::Register => ([None; 2], None),
+                    Exit::Branch(target) => (Some([after, target]), Some(after)),
+                    Exit::Jump(target) => (Some([target; 2]), Some(target)),
+                    Exit::Register => (None, None),
                 };
                 segments.push(Segment {
                     words: covered,
@@ -1420,7 +1433,7 @@ fn span(rsp: &Rsp, onward: bool) -> Span {
     if covered > segments.last().map_or(0, |last| last.words) {
         segments.push(Segment {
             words: covered,
-            targets: [Some(pc); 2],
+            targets: Some([pc; 2]),
             controlled: false,
             unconditional: false,
         });
@@ -1459,7 +1472,7 @@ fn time(pc: u16, words: &[u32], segment: &Segment, pipeline: &Pipeline) -> Timed
             // Leave both to the interpreter, which issues them in
             // one clock.
             exit_pipeline = before;
-            (covered, targets) = (index, [Some(word_pc); 2]);
+            (covered, targets) = (index, Some([word_pc; 2]));
             break;
         }
         clocks += cost;
@@ -1671,7 +1684,7 @@ impl Rsp {
             if let Some(tracking) = &mut blocks.tracking {
                 tracking.record(work, 0);
             }
-            pc = target(&code.targets[segment], outcome);
+            pc = target(&work.targets, outcome);
         }
         let ran = u64::from(words - left);
         self.leave_blocks(blocks, pc, Pipeline::default(), ran);

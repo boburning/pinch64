@@ -538,6 +538,7 @@ fn short_slices_resume_inside_a_hot_loop() {
 fn a_stopped_rsp_runs_no_untimed_word() {
     let mut rsp = program(&mut Random(1));
     let mut blocks = enabled();
+    rsp.halted = false;
     rsp.single_step = true;
     assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
     (rsp.single_step, rsp.halted) = (false, true);
@@ -2701,5 +2702,35 @@ fn local_windows_stop_before_device_words_at_entry_and_after_a_block() {
             compile_all(&mut blocks);
         }
         assert_eq!(blocks.stats().block_words, 2);
+    }
+}
+
+#[test]
+fn prepared_fast_exits_use_the_loaded_pc_and_the_live_register_target() {
+    // Prepared at zero. At 0x100 the branch falls through to BREAK or
+    // reaches JR at 0x110. Its slot overwrites the register after the read.
+    let branch = [0x2421_0001, 0x1422_0002, 0x2463_0001];
+    let jump = [0x0080_0008, 0x2404_0000];
+    let mut program = vec![BREAK; 0x100 / 4];
+    program.extend(branch);
+    program.push(BREAK);
+    program.extend(jump);
+    program.extend([BREAK, BREAK]);
+    let start = loaded(&program, 0x100);
+    let mut blocks = enabled();
+    blocks.prepare([Box::<[u32]>::from(branch), Box::from(jump)]);
+    let mut warm = start.clone();
+    warm.registers[4] = 0x118;
+    assert_eq!(warm.run_untimed(5, true, &mut blocks), 5);
+    compile_all(&mut blocks);
+    assert_eq!(blocks.prepared().used, 2);
+    for (r2, room, ran, pc) in [(1, 5, 3, 0x10c), (0, 4, 3, 0x110), (0, 5, 5, 0x11c)] {
+        let mut rsp = start.clone();
+        rsp.registers[2] = r2;
+        rsp.registers[4] = 0x111f;
+        assert_eq!(rsp.try_untimed_block(&mut blocks, room), Some(ran));
+        assert_eq!(rsp.pc, pc);
+        assert_eq!(rsp.registers[3], 1);
+        assert_eq!(rsp.registers[4], if ran == 5 { 0 } else { 0x111f });
     }
 }
