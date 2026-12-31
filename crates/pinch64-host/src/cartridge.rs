@@ -184,6 +184,7 @@ impl LaunchPlan {
 
     pub fn television_description(self) -> &'static str {
         match self.television {
+            BootTelevision::MpalDestination => "PAL-M (header destination)",
             BootTelevision::PalDestination => "PAL (header destination)",
             BootTelevision::NtscRegionFree => "NTSC (region-free ED declaration)",
             BootTelevision::NtscDefault => "NTSC (default)",

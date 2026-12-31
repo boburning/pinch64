@@ -393,6 +393,7 @@ impl Editor {
                 Some(true) => Choice::Expansion,
             };
             panel.expanded = next.expansion_active;
+            panel.television = next.television.map_or("", |tv| tv.label()).into();
             panel.memory_conflict = next.expansion_conflict;
             panel.missing = next.missing_save_card.unwrap_or_default() as i32;
             if panel.live && panel.page != Page::Cheats {
@@ -744,7 +745,9 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
     i_slint_backend_testing::init_no_event_loop();
     let folder = tempfile::tempdir().unwrap();
     let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
-    let rom = guest::rom(guest::vi_ntsc(0x10_0000));
+    let mut rom = guest::rom(guest::vi_ntsc(0x10_0000));
+    // Report the console even when the guest programs an NTSC raster.
+    rom[0x3e] = b'B';
     let digest = Sha256::digest(&rom);
     let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     std::fs::write(&game, rom).unwrap();
@@ -780,6 +783,7 @@ fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
 
     let page = || (ui.get_setup().page, ui.get_setup().focus);
     press(&ui, "Game setup…");
+    assert_eq!(ui.get_setup().television.as_str(), "PAL-M");
     press(&ui, "Repair this game’s setup…");
     assert_eq!(page(), (Page::Repair, Action::AskRepair));
     press(&ui, "Cancel");

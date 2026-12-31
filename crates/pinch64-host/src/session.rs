@@ -11,7 +11,7 @@
 //! renderer none|SHA256
 //! timing NAME VERSION
 //! rsp reference|native
-//! cartridge save KIND television ntsc|pal clock no|yes
+//! cartridge save KIND television ntsc|pal|mpal clock no|yes
 //! program SHA256
 //! patches none|SHA256...
 //! cheats none|CODE[, CODE...]
@@ -401,7 +401,7 @@ mod tests {
             native_rsp: false,
             cartridge: Cartridge {
                 save: None,
-                pal: false,
+                television: pinch64_core::Television::Ntsc,
                 clock: false,
             },
             program: &"cd".repeat(32),
