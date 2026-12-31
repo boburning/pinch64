@@ -32,6 +32,38 @@ pub fn slint() -> Result<()> {
     )
 }
 
+/// Generated CPU code, and code that the guest replaces after it ran. Other
+/// platforms also run the slow tests of passed wait loops.
+pub fn cpu() -> Result<()> {
+    check(
+        &[
+            "-p",
+            "pinch64-core",
+            "-p",
+            "pinch64-native",
+            "--features",
+            "pinch64-core/native-rsp,pinch64-core/compiled-cpu",
+            "--lib",
+        ],
+        &[
+            "cpu::tests::",
+            "fast::compiled::",
+            "fast::tests::compiled_",
+            "matches_the_exact_step",
+            "changed_code::",
+        ],
+        &[
+            "cpu::tests::a_float_reaches_the_call_of_its_format_and_function",
+            "reference::fast::compiled::tests::a_busy_function_is_compiled_and_used_while_its_words_are_there",
+            "reference::fast::tests::changed_code::code_that_something_else_replaces_is_not_run_again",
+            "reference::fast::tests::compiled_words_match_the_exact_step_at_edge_operands",
+            "reference::fast::tests::floating_point_matches_the_exact_step",
+            "reference::fast::tests::integer_code_matches_the_exact_step",
+        ],
+    )?;
+    super::native::compiled()
+}
+
 pub fn bench() -> Result<()> {
     // Only a dedicated Windows runner should take the real global mutex.
     // The ordinary tests use a distinct kernel object even on Windows.

@@ -786,13 +786,17 @@ fn fast_profile() -> Value {
     })
 }
 
-/// Also across a snapshot, which holds nothing of the compiled code.
+/// A guest that is always busy, for long enough that functions from the
+/// compiling thread do most of the work. Also across a snapshot, which holds
+/// nothing of the compiled code.
 #[cfg(feature = "compiled-cpu")]
 #[test]
 fn compile_cpu_changes_nothing_but_its_report() {
     let scratch = Scratch::new("compile-cpu");
-    let rom = scratch.file("green.z64", &green_image());
-    let run = ["--fast", "--fields", "6", "--roundtrip-after", "1"];
+    let again = [0x1000_fff6, 0]; // beq zero, zero, the fill
+    let code = [video(), cpu_fill_green(), again.to_vec()].concat();
+    let rom = scratch.file("busy.z64", &image(&code, &[]));
+    let run = ["--fast", "--fields", "60", "--roundtrip-after", "1"];
     let (output, interpreted) = run_json(&rom, &run);
     assert!(output.status.success(), "{interpreted}");
     assert!(interpreted.get("cpu_compilation").is_none());
@@ -806,8 +810,7 @@ fn compile_cpu_changes_nothing_but_its_report() {
             .remove("cpu_compilation")
             .unwrap();
         assert_eq!(stats["failure"], Value::Null);
-        // With `on` this run mostly ends before a function is ready.
-        assert!(mode == "on" || stats["instructions"].as_u64() > Some(100_000));
+        assert!(stats["instructions"].as_u64() > Some(100_000), "{stats}");
         assert_eq!(compiled, interpreted);
     }
 }

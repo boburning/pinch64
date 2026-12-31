@@ -43,6 +43,25 @@ pub fn interpreter() -> Result<()> {
     )
 }
 
+/// Generated CPU code in a whole run, compiled on another thread as in play.
+pub fn compiled() -> Result<()> {
+    let case = "compile_cpu_changes_nothing_but_its_report";
+    passed(
+        test(&[
+            "-p",
+            "pinch64-headless",
+            "--features",
+            "native-rsp,compiled-cpu",
+            "--test",
+            "cartridge_run",
+            "--",
+            "--exact",
+            case,
+        ]),
+        &[case],
+    )
+}
+
 pub fn hybrid() -> Result<()> {
     run(&mut cargo(
         "run",
