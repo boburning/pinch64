@@ -1233,6 +1233,24 @@ fn explorer<'a>(image: &'a Path, work: &'a Path) -> Explorer<'a> {
     }
 }
 
+/// Use a work directory again. A process that another test starts at the same
+/// moment holds a copy of every file open here, the last run's lock among them,
+/// until it runs its program.
+fn once_unlocked<T, E: std::fmt::Display>(mut run: impl FnMut() -> Result<T, E>) -> T {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match run() {
+            Ok(value) => return value,
+            Err(error) => assert!(
+                error.to_string() == "another run is using the work directory"
+                    && std::time::Instant::now() < limit,
+                "{error}"
+            ),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// The explorer on the exact machine. The control guest does all of its
 /// work by request 8 whatever the controller holds and then idles, so the
 /// start segment retires everything and no later segment adds a pair.
@@ -1302,7 +1320,7 @@ fn the_explorer_replays_from_its_seed_and_from_boot() {
 
     // The derived image is the cartridge and guest memory after the
     // start segment. A run from boot reports the same digest for it.
-    let (image, layout) = explorer(&rom, &first_work).image(40, 10).unwrap();
+    let (image, layout) = once_unlocked(|| explorer(&rom, &first_work).image(40, 10));
     let parts = layout["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 1, "{layout}");
     assert_eq!(parts[0]["node"], 0);
@@ -1375,7 +1393,7 @@ fn kept_segments_from_snapshots_replay_from_boot() {
             .any(|node| parent(node).and_then(parent).is_some()),
         "{manifest}"
     );
-    explorer.image(0, 10).unwrap();
+    once_unlocked(|| explorer.image(0, 10));
     for node in nodes {
         let id = number(&node["id"]);
         let folder = work.join(format!("nodes/{id:04}"));
@@ -1471,5 +1489,5 @@ fn exploration_from_a_checkpoint_replays_the_absolute_retire_span() {
         std::fs::read(folder.join("retire.json")).unwrap()
     );
     options.resume = true;
-    assert_eq!(search.run(&options).unwrap(), manifest);
+    assert_eq!(once_unlocked(|| search.run(&options)), manifest);
 }
