@@ -991,6 +991,61 @@ mod tests {
     }
 
     #[test]
+    fn missing_ack_survives_reads_and_restore_until_any_error_write() {
+        // N64brew RDRAM Interface r5302, RI_ERROR and RI_CURRENT_LOAD.
+        // Even a zero write clears Ack. Reading the complete error word
+        // would also need UnexpectedNAck and OverRangeError.
+        for engine in [crate::Engine::Exact, crate::Engine::Fast] {
+            for clear in [0xad20_0018u32, 0xad22_0018] {
+                // sw zero/v0, RI_ERROR(t1)
+                let program = [
+                    0x3c08_a040,
+                    0x8d03_0000, // probe absent slot
+                    0x3c09_a470,
+                    0x8d22_0008, // read CURRENT_LOAD
+                    0x8d23_0028, // read again via mirror
+                    clear,
+                    0x8d24_0008,
+                    0x8d25_0018, // lw a1, RI_ERROR(t1)
+                ];
+                let mut machine = handoff_with_probe(&[]);
+                // Run above the exception vectors so Fast can take over.
+                machine.cpu.pc = VirtualAddress(CACHED_CODE + 0x1000);
+                for (word, bytes) in program
+                    .iter()
+                    .zip(machine.ram[0x1000..].as_chunks_mut::<4>().0)
+                {
+                    bytes.copy_from_slice(&word.to_be_bytes());
+                }
+                machine.set_engine(engine);
+                assert_eq!(run_probe(&mut machine, 4).retired, 4);
+                assert_eq!(machine.engine(), engine);
+                let snapshot = machine.snapshot();
+                let mut end = None;
+                for _ in 0..2 {
+                    assert_eq!(
+                        run_probe(&mut machine, 4),
+                        RunReport {
+                            retired: 3,
+                            exit: ExecutionExit::UnsupportedAddress {
+                                address: VirtualAddress(0xffff_ffff_a470_0018),
+                                access: Access::Load,
+                            },
+                        }
+                    );
+                    let cpu = machine.observe_cpu();
+                    assert_eq!(cpu.register(2), Some(0x1f));
+                    assert_eq!(cpu.register(3), Some(0x1f));
+                    assert_eq!(cpu.register(4), Some(0x1e));
+                    let result = (machine.cpu.time, machine.state_digest());
+                    assert_eq!(*end.get_or_insert(result), result);
+                    machine.restore(&snapshot);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cold_unanswered_access_boundaries_stay_explicit() {
         const ABSENT: u32 = 0x3c08_a040; // t0 = uncached physical 0x0040_0000
         const LOAD: u32 = 0x8d03_0004; // lw v1, 4(t0)
@@ -1002,24 +1057,44 @@ mod tests {
             access,
         };
 
-        // The missing-ACK report is not modeled: once an access went
-        // unanswered, reading it stops instead of reporting no error.
+        // https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302
+        // RI_CURRENT_LOAD mirrors STOP_R and TSEL[0] (both set in this
+        // probe), two high bits at 2:1 and RI_ERROR.MissingAck at bit 0.
         let mut machine = handoff_with_probe(&[RI, CURRENT_LOAD]);
         assert_eq!(
             run_probe(&mut machine, 2).exit,
             ExecutionExit::BudgetExhausted
         );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1e));
         // lb v1, 4(t0) and lwl v1, 4(t0) take the narrow and merge paths.
         for access in [LOAD, STORE, 0x8103_0004, 0x8903_0004] {
             let mut machine = handoff_with_probe(&[ABSENT, access, RI, CURRENT_LOAD]);
             assert_eq!(
                 run_probe(&mut machine, 4),
                 RunReport {
-                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
-                    retired: 3,
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 4,
                 }
             );
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1f));
         }
+        // The same aligned RI word supplies the low byte and a full LWR.
+        // A byte store also drives a word and clears Ack regardless of data.
+        let mut machine = handoff_with_probe(&[
+            ABSENT,
+            LOAD,
+            RI,
+            0x9124_000b, // lbu a0, 11(t1)
+            0x9925_000b, // lwr a1, 11(t1)
+            0xa120_001b, // sb zero, 27(t1)
+            CURRENT_LOAD,
+        ]);
+        assert_eq!(run_probe(&mut machine, 7).retired, 7);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(0x1f));
+        assert_eq!(cpu.register(5), Some(0x1f));
+        assert_eq!(cpu.register(2), Some(0x1e));
+
         // Recording the unanswered access is part of the guest state. The
         // same zero byte load differs only by it once t0 is overwritten.
         // Use LB here because an installed word and a missing word now
@@ -1066,10 +1141,11 @@ mod tests {
             assert_eq!(
                 run_probe(&mut machine, length),
                 RunReport {
-                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
-                    retired: length - 1,
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: length,
                 }
             );
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1f));
         }
         // Without the move, the same writeback is answered.
         let mut answered = writeback;
@@ -1079,6 +1155,7 @@ mod tests {
             run_probe(&mut machine, answered.len() as u64).exit,
             ExecutionExit::BudgetExhausted
         );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1e));
 
         // MI Repeat and Upper modes do not extend to unanswered space.
         for mode in [0x010f, 0x2000] {
