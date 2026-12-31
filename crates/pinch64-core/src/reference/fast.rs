@@ -102,8 +102,13 @@ pub enum Engine {
 }
 
 /// Names the timing below, which a snapshot continues under. Any change to it
-/// needs a new number.
+/// needs a new number, and a new look at [`CONTINUES`].
 const PROFILE: u8 = 7;
+/// The earliest version whose states this one goes on from, under its own
+/// timing. Versions 5 to 7 changed when the RSP and the devices catch up, not
+/// what [`FastState`] or other stored state means. Set this to [`PROFILE`] if
+/// a change to the timing does change that.
+const CONTINUES: u8 = 4;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -198,9 +203,15 @@ impl FastState {
         }
     }
 
-    /// Whether this version's timing can continue a restored state.
-    pub(crate) fn known_profile(&self) -> bool {
-        self.profile == PROFILE
+    /// Go on from a restored state under this version's timing. Returns
+    /// false, with no change, for a version that this one can't continue.
+    #[must_use]
+    pub(crate) fn adopt(&mut self) -> bool {
+        let known = (CONTINUES..=PROFILE).contains(&self.profile);
+        if known {
+            self.profile = PROFILE;
+        }
+        known
     }
 
     /// Whether a restored state is one that a machine can reach at `now`.

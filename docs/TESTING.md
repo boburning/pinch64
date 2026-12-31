@@ -2290,8 +2290,9 @@ or ERET change whether the CPU can take them. Fast 7 synchronizes there only
 if the RSP owes a word that the CPU or a device could notice or that depends on
 one, other than a DPC_CURRENT read. Fast 5 added synchronization before a CPU
 write to MI_INTR_MASK.
-The fixed costs are unchanged. Older Fast states and movies need their original
-profile. Exact remains at version 1.
+The fixed costs are unchanged. Movies and headless states need the build's own
+profile. A player's own states can [go on from an earlier
+one](ARCHITECTURE.md#fast-engine). Exact remains at version 1.
 
 Each entry in `effective` gives an `event`, zero-based `request`, guest
 `ticks` and the `profile` in effect from that point. The first request
