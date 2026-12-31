@@ -77,6 +77,7 @@ pub(super) fn start(
                 &program,
                 &Start::Boot {
                     expansion_pak: launch.expansion_pak,
+                    console: Default::default(),
                     eeprom_mode: EepromMode::Timed,
                     save: save_sha256,
                     clock: None,

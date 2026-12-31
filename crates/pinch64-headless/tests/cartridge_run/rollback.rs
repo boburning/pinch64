@@ -1358,6 +1358,10 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         assert_eq!(stderr.matches("\n- ").count(), reasons.len(), "{stderr}");
     };
     refused(&["--expansion-pak"], &["other boot hardware or media"]);
+    // The header already selects SRAM and NTSC. The explicit request
+    // still differs from the peer's Auto start.
+    refused(&["--save-chip", "sram"], &["start boot console sram auto"]);
+    refused(&["--tv", "ntsc"], &["start boot console auto ntsc"]);
     refused(&["--port-rumble-pak", "3"], &["`start boot port 3 rumble`"]);
     refused(&["--save", &path(&save)], &["`start boot save "]);
     refused(

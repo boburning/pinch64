@@ -87,6 +87,7 @@ impl Snapshot {
                 "source": match board.source {
                     SaveSource::Homebrew => "homebrew",
                     SaveSource::HeaderHint => "header_hint",
+                    SaveSource::Manual => "manual",
                 },
             });
         }

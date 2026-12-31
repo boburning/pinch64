@@ -17,11 +17,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::SaveChip;
 use crate::player::{PakChoice, PakResult, Problem, StateResult};
 
 pub(crate) use cheats::SaveHome;
 pub use game_card::game_card_title;
 pub(crate) mod cheats;
+pub(crate) mod console;
 mod game_card;
 mod receipt;
 pub(crate) mod together;
@@ -332,7 +334,9 @@ impl crate::Observation {
         };
         let cartridge = || SavePaths::by_digest(profile, self.save_digest);
         match medium {
-            SaveMedium::Cartridge => cartridge().data,
+            SaveMedium::Cartridge => {
+                SavePaths::for_chip(profile, self.save_digest, self.active_console.save).data
+            }
             SaveMedium::Clock => cartridge().data.with_extension("rtc"),
             SaveMedium::Card(number) => SavePaths::numbered(profile, number).data,
             SaveMedium::GameCard => SavePaths::card_for_save(profile, cartridge()).data,
@@ -2040,20 +2044,37 @@ fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
     card_bytes(session, port).map(|bytes| bytes.as_slice())
 }
 
+// TV changes leave cartridge data intact. Auto keeps the original basename.
+fn chip_suffix(chip: SaveChip) -> String {
+    match chip {
+        SaveChip::Auto => String::new(),
+        _ => format!("-{}", chip.as_str()),
+    }
+}
+
 impl SavePaths {
     fn cartridge(profile: &Path, image: &CartridgeImage) -> Self {
-        Self::by_digest(profile, image.sha256())
+        Self::for_chip(profile, image.sha256(), image.console().save)
     }
 
     fn by_digest(profile: &Path, digest: [u8; 32]) -> Self {
+        Self::for_chip(profile, digest, SaveChip::Auto)
+    }
+
+    fn for_chip(profile: &Path, digest: [u8; 32], chip: SaveChip) -> Self {
         let stem: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        Self::new(profile.join("saves").join(format!("{stem}.sav")))
+        let suffix = chip_suffix(chip);
+        Self::new(profile.join("saves").join(format!("{stem}{suffix}.sav")))
     }
 
     /// The cartridge clock's file beside the cartridge save, with a lock of
     /// its own.
     fn clock(profile: &Path, image: &CartridgeImage) -> Self {
-        Self::clock_at(Self::cartridge(profile, image).data.with_extension("rtc"))
+        Self::clock_at(
+            Self::by_digest(profile, image.sha256())
+                .data
+                .with_extension("rtc"),
+        )
     }
 
     fn clock_at(data: PathBuf) -> Self {
@@ -2118,13 +2139,14 @@ pub(crate) fn written_since(
     time: SystemTime,
     profile: &Path,
     game: [u8; 32],
+    chip: SaveChip,
     cards: &[u8],
     game_boys: &[u8],
 ) -> io::Result<bool> {
-    let save = || SavePaths::by_digest(profile, game);
+    let save = SavePaths::for_chip(profile, game, chip);
     let cards = cards.iter().filter(|&&card| card != 0).map(|&card| {
         if usize::from(card) == GAME_CARD_INDEX + 1 {
-            SavePaths::card_for_save(profile, save())
+            SavePaths::card_for_save(profile, SavePaths::by_digest(profile, game))
         } else {
             SavePaths::numbered(profile, card.into())
         }
@@ -2138,7 +2160,7 @@ pub(crate) fn written_since(
             let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
             SavePaths::game_boy(profile, &digest)
         });
-    for paths in std::iter::once(save()).chain(cards).chain(cartridges) {
+    for paths in std::iter::once(save).chain(cards).chain(cartridges) {
         match fs::metadata(&paths.data) {
             Ok(file) if file.modified()? > time => return Ok(true),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -2553,15 +2575,17 @@ mod tests {
         let scratch = scratch("card-or-sram");
         let profile = scratch.0.join("profile");
         let bytes = [0x43; CONTROLLER_PAK_BYTES];
-        let active = scratch.0.join(format!("{}.sav", "ab".repeat(32)));
-        let history = active.with_added_extension("previous");
-        fs::create_dir(&history).unwrap();
-        let retained = history.join(pinch64_host::previous_save_name(&bytes));
-        for file in [&retained, &active] {
-            fs::write(file, bytes).unwrap();
-            assert_eq!(import_card(&profile, file), Err(ImportError::Cartridge));
-            assert_eq!(fs::read(file).unwrap(), bytes);
-            assert!(!profile.exists());
+        for suffix in ["", "-sram", "-cheats-sram"] {
+            let active = scratch.0.join(format!("{}{suffix}.sav", "ab".repeat(32)));
+            let history = active.with_added_extension("previous");
+            fs::create_dir(&history).unwrap();
+            let retained = history.join(pinch64_host::previous_save_name(&bytes));
+            for file in [&retained, &active] {
+                fs::write(file, bytes).unwrap();
+                assert_eq!(import_card(&profile, file), Err(ImportError::Cartridge));
+                assert_eq!(fs::read(file).unwrap(), bytes);
+                assert!(!profile.exists());
+            }
         }
         let raw = scratch.0.join("my-card.sav");
         fs::write(&raw, bytes).unwrap();
@@ -2724,6 +2748,75 @@ mod tests {
         assert_eq!(fs::read(&first.data).unwrap(), b"preserve this card");
         assert_eq!(fs::read(&second.lock).unwrap(), b"preserve this card");
         assert!(!second.data.exists());
+    }
+
+    #[test]
+    fn console_saves_isolate_equal_capacity_chips_and_share_across_tv_choices() {
+        use crate::{ConsoleChoices, TvChoice};
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let game = profile.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x50)).unwrap();
+        let image = |save, tv| {
+            let mut image = open_image(&game);
+            image.set_console(ConsoleChoices { save, tv });
+            image
+        };
+        let open = |image: CartridgeImage| {
+            let hardware = LaunchHardware::for_play(&image, None, false).hardware;
+            Progress::boot(
+                image,
+                &game,
+                profile,
+                hardware,
+                NO_PAKS,
+                [None; PORTS],
+                42,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        for (i, chip) in [SaveChip::Auto, SaveChip::FlashRam, SaveChip::FlashMx]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut session, mut owner) = open(image(chip, TvChoice::Auto));
+            session
+                .reset_with_save(vec![i as u8; 128 * 1024].into_boxed_slice())
+                .unwrap();
+            owner.sync_closing(&session).unwrap();
+            if chip == SaveChip::FlashRam {
+                owner.copy_saves(&session, profile).unwrap();
+            }
+        }
+        for (i, chip) in [SaveChip::Auto, SaveChip::FlashRam, SaveChip::FlashMx]
+            .into_iter()
+            .enumerate()
+        {
+            let (session, _) = open(image(chip, TvChoice::Pal));
+            assert_eq!(session.save().unwrap(), vec![i as u8; 128 * 1024]);
+        }
+        let manual = image(SaveChip::FlashRam, TvChoice::Auto);
+        let name = SavePaths::cartridge(profile, &manual).data;
+        let copy = profile
+            .join("Pinch64-copy-1")
+            .join(name.file_name().unwrap());
+        let restored = profile.join("restored");
+        assert!(
+            recover_cartridge(
+                &restored,
+                &game,
+                &image(SaveChip::FlashMx, TvChoice::Auto),
+                &copy,
+                None
+            )
+            .is_err()
+        );
+        recover_cartridge(&restored, &game, &manual, &copy, None).unwrap();
+        assert_eq!(
+            fs::read(SavePaths::cartridge(&restored, &manual).data).unwrap(),
+            vec![1; 128 * 1024]
+        );
     }
 
     #[test]

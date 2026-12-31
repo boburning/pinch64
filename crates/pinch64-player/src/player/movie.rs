@@ -282,11 +282,17 @@ impl Recording {
         }
         let [pak, ports @ ..] = paks;
         let start = Boot::Boot {
+            console: session.hardware().console,
             expansion_pak: session.hardware().expansion_pak,
             eeprom_mode: session.hardware().eeprom_mode,
             save: session
                 .save()
-                .map(|bytes| copy("start.sav", bytes))
+                .map(|bytes| -> io::Result<String> {
+                    let file =
+                        pinch64_host::save_file::encode(session.hardware().console.save, bytes);
+                    write_new(&directory.join("start.sav"), &file)?;
+                    Ok(sha256_hex(bytes))
+                })
                 .transpose()?,
             clock: session.cartridge_clock().map(Box::new),
             pak,

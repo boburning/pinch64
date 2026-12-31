@@ -144,6 +144,7 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
         }
     }
 
+    pinch64_host::save_file::check_external_path(request.source)?;
     let bytes = crate::case::read_bounded(request.source, SOURCE_MAX_BYTES, "source save")
         .map_err(|error| error.to_string())?;
     let file = migration::identify(request.profile, extension, bytes.len())
@@ -314,6 +315,7 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
 
 /// A Pinch64 save or card to write back. A save must fill the image's board.
 fn read_exact(path: &Path, bytes: usize, option: &str) -> Result<Vec<u8>, String> {
+    pinch64_host::save_file::check_external_path(path)?;
     let data = crate::case::read_bounded(path, bytes as u64, option).map_err(|e| e.to_string())?;
     if data.len() != bytes {
         return Err(format!(

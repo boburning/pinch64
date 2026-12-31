@@ -1220,6 +1220,42 @@ fn eeprom_mode_is_part_of_reset_and_snapshot_identity() {
 }
 
 #[test]
+fn console_choices_bind_snapshot_and_reset_even_for_equal_capacity() {
+    use pinch64_core::{ConsoleChoices, SaveChip, TvChoice};
+    let image = expansion_and_viewer_guest().image();
+    let boot = |save, tv| {
+        CartridgeSession::boot_with_hardware(
+            image.clone(),
+            None,
+            LaunchHardware {
+                console: ConsoleChoices { save, tv },
+                ..LaunchHardware::default()
+            },
+        )
+        .unwrap()
+    };
+    let mut session = boot(SaveChip::LinearSram, TvChoice::Mpal);
+    let expected = session.hardware();
+    let state = session.snapshot().unwrap().to_bytes();
+    assert_eq!(CartridgeSnapshot::written_by(&state).unwrap().1, expected);
+    session.reset();
+    assert_eq!(session.hardware(), expected);
+    assert_eq!(session.save().unwrap().len(), 131072);
+    let decoded = CartridgeSnapshot::from_bytes(&state, &session).unwrap();
+    session.restore_owned(decoded).unwrap();
+    for (save, tv) in [
+        (SaveChip::FlashRam, TvChoice::Mpal),
+        (SaveChip::LinearSram, TvChoice::Auto),
+        (SaveChip::LinearSram, TvChoice::Pal),
+    ] {
+        assert!(matches!(
+            CartridgeSnapshot::from_bytes(&state, &boot(save, tv)),
+            Err(RestoreError::OtherHardware)
+        ));
+    }
+}
+
+#[test]
 fn snapshots_restore_only_with_the_same_launch_hardware() {
     let image = expansion_and_viewer_guest().image();
     let expanded = LaunchHardware {
@@ -3980,6 +4016,7 @@ fn a_reset_keeps_the_time_a_cartridge_clock_counted() {
     use pinch64_host::script::{Script, Start};
     let start = Start::Boot {
         expansion_pak: session.hardware().expansion_pak,
+        console: session.hardware().console,
         eeprom_mode: session.hardware().eeprom_mode,
         save: None,
         clock: session.cartridge_clock().map(Box::new),

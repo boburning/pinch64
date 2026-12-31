@@ -262,7 +262,7 @@ pub struct RoomView {
 
 pub(super) struct Request {
     pub(super) plan: RoomPlan,
-    /// Only for the gamepad buttons and picture settings of this player.
+    /// For this player's console, gamepad buttons and picture settings.
     pub(super) profile: PathBuf,
     /// Always, except in tests on computers without Vulkan.
     pub(super) rendered: bool,
@@ -425,6 +425,7 @@ impl Machine {
     fn contract(&self, connected: [bool; gamepad::PORTS], delay: u32) -> Contract {
         let hex = |digest: [u8; 32]| digest.map(|byte| format!("{byte:02x}")).concat();
         let start = Boot::Boot {
+            console: self.hardware.console,
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
             save: self.starts[0].clone(),
@@ -852,6 +853,8 @@ fn play_in(
             source_digest: session.cartridge_sha256(),
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
+            console: session.hardware().console,
+            active_console: session.hardware().console,
             television: Some(session.machine().television()),
             expansion_active: session.hardware().expansion_pak,
             changed_boot_code: session.has_changed_boot_code(),
@@ -1585,6 +1588,28 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn console_choices_must_match_even_for_identical_game_bytes() {
+        let contract = |tv| {
+            let mut image =
+                CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+            image.set_console(ConsoleChoices {
+                save: crate::SaveChip::Sram,
+                tv,
+            });
+            let machine = Machine::boot((image, None), None, None, false).unwrap();
+            machine.contract([true; gamepad::PORTS], 0)
+        };
+        let host = contract(crate::TvChoice::Ntsc);
+        let terms = Contract::parse(&host.to_text()).unwrap();
+        assert!(host.differences(&terms).is_empty());
+        assert!(
+            !contract(crate::TvChoice::Auto)
+                .differences(&terms)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn a_guest_takes_only_cheats_that_it_can_use() {

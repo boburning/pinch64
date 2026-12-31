@@ -1293,7 +1293,8 @@ including games passed on the command line. **Use built-in setup** selects
 Auto memory, connections and accessories and turns off pause on disconnect.
 Save those choices to make them permanent.
 
-Open a memory, connection or Pak choice to check the **Selected** line.
+Open a memory, save chip, console region, connection or Pak choice to check
+the **Selected** line.
 A checkmark stays with the matching option as you move focus. If you
 chose a specific card or cartridge, its name or number appears above the
 options. Use **Back** to leave the choice unchanged.
@@ -1381,15 +1382,33 @@ to move between cheats.
   To remove a remembered Pak, choose **No Pak** before opening the game. See the [player service](../pinch64-player/README.md#writes-copies-and-recovery)
   for when the save is written.
 
-To save choices for one game, pause it and choose **Game setup…**. Check
-the next-launch choices. **Use profile** clears a game choice. End and
+To save choices for one game, pause it and choose **Game setup…**. If an
+unfinished game stays dark, choose **Open paused…** in Game setup on Home
+first. The details show the active memory, TV standard and cartridge save.
+The buttons below show what you chose for the next launch of that game.
+
+- **Save chip** defaults to **Auto**, which checks the cartridge header.
+  If the game expects a chip that Auto misses, choose EEPROM (4 or 16 Kbit),
+  SRAM (32 KiB, banked 96 KiB or linear 128 KiB) or FlashRAM (Matsushita or
+  MX29L1100). Each manual choice keeps a separate cartridge save. Use
+  **Copy saves…** before changing chips. Changing the chip can also change
+  which Pak Auto connects.
+- **TV region** defaults to **Auto**, which uses the destination in the
+  cartridge header. Choose **NTSC**, **PAL** or **PAL-M** if the game checks
+  for a different TV standard at startup. The game file stays unchanged.
+
+Choose **Auto** on either row to restore automatic selection for that setting.
+End the game and reopen it to apply the choices. **Restart** keeps the running
+hardware. A saved point made with different choices may no longer load.
+
+For connections and Paks, **Use profile** clears a game choice. End and
 reopen the game to apply changes. Explicit choices made on Home take
 priority in this window. **Clear port overrides** discards unsaved port
 choices and restores game preferences with the profile as fallback. Memory
 and pause on disconnect stay as set.
 
-If a game's saved choices are damaged, or a newer version of Pinch64 saved them,
-they can't be changed. The game may also not start, because the choices could
+If a game's saved connections and Paks are damaged, or a newer version of
+Pinch64 saved them, they can't be changed. The game may also not start, because the choices could
 name another card than the one it would get. Then choose the Pak for that
 controller in **Game setup…** on Home and open the game. Pause it, open **Game
 setup…** and choose **Repair this game's setup…**, which asks first. The game
@@ -1710,7 +1729,8 @@ Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same voice unit, mouse, cards, Paks and Game Boy cartridges on the same
-controllers, the same console memory, and **Open buffered…** if you used it. If
+controllers, the same console memory, save chip and region, and **Open
+buffered…** if you used it. If
 controller 1 had no Pak at that point, [remove its
 Pak](#change-a-pak-during-play), load again and then put it back. A refused
 state stays in its slot until you save another one there. A game opened with a cheat file has its own states. For games with a cartridge clock,

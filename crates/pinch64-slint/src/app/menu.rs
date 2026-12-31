@@ -143,6 +143,8 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                     ui.get_setup().page,
                     SetupPage::Overview
                         | SetupPage::Memory
+                        | SetupPage::SaveChip
+                        | SetupPage::Region
                         | SetupPage::Connection
                         | SetupPage::Accessory
                         | SetupPage::Cards

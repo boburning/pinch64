@@ -47,6 +47,18 @@ pub(super) fn is_digest(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
 
+fn cartridge_stem(stem: &str) -> bool {
+    match stem.split_once('-') {
+        None => is_digest(stem),
+        Some((digest, chip)) => {
+            is_digest(digest)
+                && chip
+                    .parse::<crate::SaveChip>()
+                    .is_ok_and(|save| save != crate::SaveChip::Auto)
+        }
+    }
+}
+
 fn card_name(name: &str) -> bool {
     name.strip_suffix(".mpk").is_some_and(is_digest)
         || matches!(
@@ -64,7 +76,7 @@ fn matches_copy(text: &str, source: &Path, bytes: &[u8]) -> Option<()> {
     let mut selected = None;
     for entry in entries.split('\n') {
         let (digest, name) = entry.split_once("  ")?;
-        let cartridge = names.is_empty() && name.strip_suffix(".sav").is_some_and(is_digest);
+        let cartridge = names.is_empty() && name.strip_suffix(".sav").is_some_and(cartridge_stem);
         if !(cartridge || card_name(name)) || !is_digest(digest) || names.contains(&name) {
             return None;
         }
@@ -147,11 +159,14 @@ fn check_card_path(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
         .unwrap_or_default();
     // 32 KiB SRAM has the same length as a card. Only reserve the
     // player's digest-based names, never infer a type from raw bytes.
-    if folder.strip_suffix(".sav.previous").is_some_and(is_digest)
+    if pinch64_host::save_file::check_external_path(source).is_err()
+        || folder
+            .strip_suffix(".sav.previous")
+            .is_some_and(cartridge_stem)
         || name
             .to_ascii_lowercase()
             .strip_suffix(".sav")
-            .is_some_and(is_digest)
+            .is_some_and(cartridge_stem)
     {
         return Err(ImportError::Cartridge);
     }

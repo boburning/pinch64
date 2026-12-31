@@ -1210,6 +1210,31 @@ mod tests {
     }
 
     #[test]
+    fn movie_preserves_manual_console_alongside_effective_board() {
+        let input = script(2).replace("expansion-pak", "expansion-pak console eeprom4k ntsc");
+        let movie = Movie::new(
+            &[0; 32],
+            Render::Off,
+            CART,
+            &Timing::default(),
+            &input,
+            DriveParts::default(),
+            &Devices::default(),
+            None,
+            &[],
+            CheatParts::default(),
+            None,
+            &rows(2),
+        )
+        .unwrap();
+        let text = movie.to_text();
+        assert!(text.contains(&input));
+        let replay = Movie::parse(&text).unwrap();
+        assert_eq!(replay.cartridge(), CART);
+        assert_eq!(replay.to_text(), text);
+    }
+
+    #[test]
     fn only_extended_transfer_starts_require_the_marker() {
         for (pak, header) in [
             (format!("transfer {DIGEST} gbsave {DIGEST}"), HEADER),

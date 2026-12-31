@@ -969,7 +969,8 @@ pub fn can_resume_recent(
     transfers: Option<&Transfers>,
 ) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
-    let offered = go_on_from(&folder, &end, *game, None, transfers);
+    let offered = progress::console::load(profile, *game)
+        .and_then(|console| go_on_from(&folder, &end, *game, console, None, transfers));
     offered.unwrap_or_else(|error| {
         if !matches!(
             error.kind(),
@@ -1017,6 +1018,7 @@ pub(crate) fn preflight_left_off(
             time,
             &folder,
             game,
+            hardware.console,
             Some((hardware, mounted)),
             None,
         )? {
@@ -1053,13 +1055,22 @@ pub(crate) fn launch_left_off(
     mounted: Mounted,
 ) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
-    go_on_from(&folder, &end, *game, Some((hardware, mounted)), None).unwrap_or(false)
+    go_on_from(
+        &folder,
+        &end,
+        *game,
+        hardware.console,
+        Some((hardware, mounted)),
+        None,
+    )
+    .unwrap_or(false)
 }
 
 fn go_on_from(
     folder: &Path,
     end: &Path,
     game: [u8; 32],
+    console: crate::ConsoleChoices,
     expected: Option<(LaunchHardware, Mounted)>,
     transfers: Option<&Transfers>,
 ) -> io::Result<bool> {
@@ -1073,6 +1084,7 @@ fn go_on_from(
         kept.modified()?,
         folder,
         game,
+        console,
         expected,
         transfers,
     )
@@ -1083,6 +1095,7 @@ fn go_on_reader(
     time: SystemTime,
     folder: &Path,
     game: [u8; 32],
+    console: crate::ConsoleChoices,
     expected: Option<(LaunchHardware, Mounted)>,
     transfers: Option<&Transfers>,
 ) -> io::Result<bool> {
@@ -1101,7 +1114,8 @@ fn go_on_reader(
     file.take(CartridgeSnapshot::HEAD_BYTES as u64)
         .read_to_end(&mut head)?;
     if !CartridgeSnapshot::written_by(&head).is_some_and(|(_, hardware)| {
-        hardware.eeprom_mode == EepromMode::Timed
+        hardware.console == console
+            && hardware.eeprom_mode == EepromMode::Timed
             && expected.is_none_or(|(expected, _)| hardware == expected)
     }) {
         return Ok(false);
@@ -1138,7 +1152,7 @@ fn go_on_reader(
         }
     }
     // An end is kept after everything else is written.
-    progress::written_since(time, folder, game, cards, game_boys).map(|since| !since)
+    progress::written_since(time, folder, game, console.save, cards, game_boys).map(|since| !since)
 }
 
 fn end_picture(end: &Path) -> Option<StatePicture> {

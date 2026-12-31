@@ -38,6 +38,7 @@ mod ports;
 #[cfg(feature = "rdp")]
 mod render;
 mod rumble_games;
+pub mod save_file;
 pub mod save_migration;
 pub mod script;
 pub mod session;

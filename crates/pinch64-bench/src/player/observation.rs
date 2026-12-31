@@ -210,7 +210,10 @@ fn identity(report: &Value) -> Result<Value> {
     if let Some(board) = session.get("save_board") {
         ensure!(
             matches!(text(board, "device")?, "eeprom" | "sram" | "flashram")
-                && matches!(text(board, "source")?, "header_hint" | "homebrew"),
+                && matches!(
+                    text(board, "source")?,
+                    "header_hint" | "homebrew" | "manual"
+                ),
             "invalid save board"
         );
         counter(board, "bytes")?;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod choices;
 use crate::flash::Model;
+pub use choices::{ConsoleChoices, SaveChip, TvChoice};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -24,6 +26,7 @@ pub enum BootTelevision {
     MpalDestination,
     NtscDefault,
     NtscRegionFree,
+    Manual(Television),
 }
 
 /// Effective console, independent of the reason for choosing it.
@@ -64,6 +67,7 @@ impl Television {
 impl BootTelevision {
     pub fn console(self) -> Television {
         match self {
+            Self::Manual(tv) => tv,
             Self::PalDestination => Television::Pal,
             Self::MpalDestination => Television::Mpal,
             Self::NtscDefault | Self::NtscRegionFree => Television::Ntsc,
@@ -71,7 +75,7 @@ impl BootTelevision {
     }
 
     pub fn is_pal(self) -> bool {
-        self == Self::PalDestination
+        self.console() == Television::Pal
     }
 }
 
@@ -106,6 +110,7 @@ pub enum EepromMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSource {
+    Manual,
     /// An ED declaration in the normalized cartridge header.
     Homebrew,
     /// The legacy game code and revision lookup, not exact image identity.
@@ -169,6 +174,7 @@ pub struct CartridgeImage {
     rom: Vec<u8>,
     image_len: usize,
     sha256: [u8; 32],
+    console: ConsoleChoices,
 }
 
 /// End of the 1 MiB that IPL3 sums and compares with the header.
@@ -236,6 +242,7 @@ impl CartridgeImage {
             rom: bytes,
             image_len,
             sha256,
+            console: ConsoleChoices::default(),
         })
     }
 
@@ -308,8 +315,24 @@ impl CartridgeImage {
         self.sha256
     }
 
-    /// The same header rule used for the IPL3 handoff and video clock.
+    /// Set the launch configuration before sharing the image with a machine.
+    /// No cartridge bytes or identity fields are modified.
+    pub fn set_console(&mut self, choices: ConsoleChoices) {
+        self.console = choices;
+    }
+
+    pub fn console(&self) -> ConsoleChoices {
+        self.console
+    }
+
+    /// The same rule used for the IPL3 handoff and video clock.
     pub fn boot_television(&self) -> BootTelevision {
+        match self.console.tv {
+            TvChoice::Auto => {}
+            TvChoice::Pal => return BootTelevision::Manual(Television::Pal),
+            TvChoice::Ntsc => return BootTelevision::Manual(Television::Ntsc),
+            TvChoice::Mpal => return BootTelevision::Manual(Television::Mpal),
+        }
         let header = self.header();
         if header.game_code[1..3] == *b"ED" && header.version & 2 != 0 {
             return BootTelevision::NtscRegionFree;
@@ -326,7 +349,12 @@ impl CartridgeImage {
     /// Report the save hardware selected for normal boot.
     /// This does not authenticate the boot code or validate existing media.
     pub fn save_board(&self) -> Option<SaveBoard> {
-        self.resolve_save().map(|(config, source)| SaveBoard {
+        self.save_board_for(self.console.save)
+    }
+
+    /// Preview a different chip without changing a running machine.
+    pub fn save_board_for(&self, chip: SaveChip) -> Option<SaveBoard> {
+        self.resolve_save(chip).map(|(config, source)| SaveBoard {
             device: match config {
                 SaveConfiguration::Eeprom(_) => SaveDevice::Eeprom,
                 SaveConfiguration::Sram(_) => SaveDevice::Sram,
@@ -346,7 +374,7 @@ impl CartridgeImage {
     /// launch. Neither the declaration nor a header hint opts into it.
     pub fn supports_buffered_eeprom(&self) -> bool {
         matches!(
-            self.resolve_save(),
+            self.resolve_save(self.console.save),
             Some((SaveConfiguration::Eeprom(_), SaveSource::Homebrew))
         )
     }
@@ -372,10 +400,24 @@ impl CartridgeImage {
     }
 
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
-        self.resolve_save().map(|(config, _)| config)
+        self.resolve_save(self.console.save)
+            .map(|(config, _)| config)
     }
 
-    fn resolve_save(&self) -> Option<(SaveConfiguration, SaveSource)> {
+    fn resolve_save(&self, chip: SaveChip) -> Option<(SaveConfiguration, SaveSource)> {
+        let manual = match chip {
+            SaveChip::Auto => None,
+            SaveChip::Eeprom4k => Some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES)),
+            SaveChip::Eeprom16k => Some(SaveConfiguration::Eeprom(EEPROM_16K_BYTES)),
+            SaveChip::Sram => Some(SaveConfiguration::Sram(SRAM_BYTES)),
+            SaveChip::BankedSram => Some(SaveConfiguration::Sram(BANKED_SRAM_BYTES)),
+            SaveChip::LinearSram => Some(SaveConfiguration::Sram(LINEAR_SRAM_BYTES)),
+            SaveChip::FlashRam => Some(SaveConfiguration::Flash(Model::Matsushita)),
+            SaveChip::FlashMx => Some(SaveConfiguration::Flash(Model::Mx29l1100)),
+        };
+        if let Some(config) = manual {
+            return Some((config, SaveSource::Manual));
+        }
         if self.rom[0x3c..0x3e] == *b"ED" {
             return match self.rom[0x3f] >> 4 {
                 1 => Some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES)),
@@ -416,6 +458,57 @@ impl CartridgeImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_choices_preserve_the_file_and_auto_rules() {
+        let mut bytes = vec![0; CARTRIDGE_ROM_MIN_BYTES];
+        bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+        bytes[0x3e] = b'P';
+        let mut image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let header = image.header();
+        let digest = image.sha256();
+        let checksum = image.ipl2_checksum(0x3f);
+        assert_eq!(image.save_board(), None);
+        for (save, device, capacity) in [
+            (SaveChip::Eeprom4k, SaveDevice::Eeprom, 512),
+            (SaveChip::Eeprom16k, SaveDevice::Eeprom, 2048),
+            (SaveChip::Sram, SaveDevice::Sram, 32768),
+            (SaveChip::BankedSram, SaveDevice::Sram, 98304),
+            (SaveChip::LinearSram, SaveDevice::Sram, 131072),
+            (
+                SaveChip::FlashRam,
+                SaveDevice::FlashRam(Model::Matsushita),
+                131072,
+            ),
+            (
+                SaveChip::FlashMx,
+                SaveDevice::FlashRam(Model::Mx29l1100),
+                131072,
+            ),
+        ] {
+            image.set_console(ConsoleChoices {
+                save,
+                tv: TvChoice::Ntsc,
+            });
+            assert_eq!(
+                image.save_board(),
+                Some(SaveBoard {
+                    device,
+                    bytes: capacity,
+                    source: SaveSource::Manual
+                })
+            );
+            assert_eq!(image.boot_television().console(), Television::Ntsc);
+            assert!(!image.supports_buffered_eeprom());
+            assert_eq!(image.header(), header);
+            assert_eq!(image.bytes(), bytes);
+            assert_eq!(image.sha256(), digest);
+            assert_eq!(image.ipl2_checksum(0x3f), checksum);
+        }
+        image.set_console(ConsoleChoices::default());
+        assert_eq!(image.boot_television(), BootTelevision::PalDestination);
+        assert_eq!(image.save_board(), None);
+    }
 
     #[test]
     fn declared_board_follows_the_normalized_image_not_just_capacity() {

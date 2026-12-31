@@ -16,8 +16,8 @@ mod viewer;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ExecutionExit, Machine, RunReport,
-    RunRequest, VirtualAddress,
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ConsoleChoices, ExecutionExit, Machine,
+    RunReport, RunRequest, SaveChip, TvChoice, VirtualAddress,
 };
 use result::Budgets;
 use std::path::{Path, PathBuf};
@@ -178,7 +178,8 @@ struct InputArgs {
     verify_trace: Option<PathBuf>,
     /// Replay and verify a --movie-out movie: its request count, controller
     /// script and trace rows. Supply the same image, save, controller
-    /// accessories, memory choices, timing and rendering, a --pak-change for each
+    /// accessories, --save-chip, --tv, memory choices, timing and rendering,
+    /// a --pak-change for each
     /// of the movie's `pak` lines at its request, the same 64DD IPL and
     /// boot --disk, and a --disk-change for each `disk` line at its request.
     /// The movie supplies its mouse and Bio Sensors, so no option may put a
@@ -234,6 +235,46 @@ struct InputArgs {
     gameshark_presses: Vec<u32>,
 }
 
+#[derive(clap::Args, Clone, Copy)]
+struct ConsoleArgs {
+    /// Cartridge save chip: auto, eeprom4k, eeprom16k, sram, banked-sram,
+    /// linear-sram, flashram or flash-mx. Manual chips use tagged --save files
+    /// from that same chip and require a fresh --save-out destination.
+    #[arg(long, default_value = "auto")]
+    save_chip: SaveChip,
+    /// Console television system: auto, ntsc, pal or mpal.
+    #[arg(long, default_value = "auto")]
+    tv: TvChoice,
+}
+
+impl From<ConsoleArgs> for ConsoleChoices {
+    fn from(args: ConsoleArgs) -> Self {
+        Self {
+            save: args.save_chip,
+            tv: args.tv,
+        }
+    }
+}
+
+fn print_console(console: ConsoleChoices) {
+    if console != ConsoleChoices::default() {
+        println!(
+            "Console --save-chip {} --tv {}",
+            console.save.as_str(),
+            console.tv.as_str()
+        );
+    }
+}
+
+fn report_console(report: &mut serde_json::Value, console: ConsoleChoices) {
+    if console != ConsoleChoices::default() {
+        report["console"] = serde_json::json!({
+            "save_chip": console.save.as_str(),
+            "tv": console.tv.as_str(),
+        });
+    }
+}
+
 #[derive(Subcommand)]
 enum CartridgeAction {
     /// Report normalized identity, header fields and player hardware choices without booting.
@@ -242,6 +283,8 @@ enum CartridgeAction {
     Inspect {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        #[command(flatten)]
+        console: ConsoleArgs,
         /// Output encoding. Inspection does not boot or authenticate the image.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -292,9 +335,11 @@ enum CartridgeAction {
     Boot {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        #[command(flatten)]
+        console: ConsoleArgs,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, conflicts_with = "sd_card")]
+        #[arg(long, conflicts_with_all = ["sd_card", "ConsoleArgs"])]
         disk_drive: bool,
         /// Insert this 64DD disk, an NDD, MAME or D64 image, into the drive.
         #[arg(long, value_name = "IMAGE", requires = "disk_drive")]
@@ -374,6 +419,8 @@ enum CartridgeAction {
     Rollback {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        #[command(flatten)]
+        console: ConsoleArgs,
         /// Number of VI field requests.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         fields: u32,
@@ -504,6 +551,8 @@ enum CartridgeAction {
     Gdb {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        #[command(flatten)]
+        console: ConsoleArgs,
         /// The loopback address and port to listen on, such as
         /// 127.0.0.1:2345. Port 0 picks a free port; the bound address is
         /// printed on stderr.
@@ -528,9 +577,11 @@ enum CartridgeAction {
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+        #[command(flatten)]
+        console: ConsoleArgs,
         /// IMAGE is a 4 MiB 64DD IPL ROM in big-endian order: boot a console
         /// with the 64DD attached, no cartridge and no disk unless --disk.
-        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card"])]
+        #[arg(long, group = "drive", conflicts_with_all = ["save", "save_out", "sd_card", "ConsoleArgs"])]
         disk_drive: bool,
         #[command(flatten)]
         drive_media: Box<DriveMediaArgs>,
@@ -848,9 +899,11 @@ pub fn main() -> ExitCode {
         }
         Some(Command::Cartridge { action }) => {
             let result = match *action {
-                CartridgeAction::Inspect { image, format } => {
-                    inspect_cartridge(&image, format).map(|()| ExitCode::SUCCESS)
-                }
+                CartridgeAction::Inspect {
+                    image,
+                    console,
+                    format,
+                } => inspect_cartridge(&image, console.into(), format).map(|()| ExitCode::SUCCESS),
                 CartridgeAction::MigrateSave {
                     profile,
                     source,
@@ -874,6 +927,7 @@ pub fn main() -> ExitCode {
                 }),
                 CartridgeAction::Boot {
                     image,
+                    console,
                     disk_drive,
                     disk,
                     instruction_budget,
@@ -917,6 +971,7 @@ pub fn main() -> ExitCode {
                         format,
                         engine,
                         BootBoard {
+                            console: console.into(),
                             disk_drive,
                             disk,
                             is_viewer,
@@ -929,6 +984,7 @@ pub fn main() -> ExitCode {
                 }
                 CartridgeAction::Rollback {
                     image,
+                    console,
                     fields,
                     input,
                     late,
@@ -953,6 +1009,7 @@ pub fn main() -> ExitCode {
                     replay_pictures,
                     format,
                 } => run::rollback::run(&run::rollback::RollbackOptions {
+                    console: console.into(),
                     image: &image,
                     fields,
                     input: &input,
@@ -988,10 +1045,11 @@ pub fn main() -> ExitCode {
                 CartridgeAction::Room(args) => run::room::run(&args),
                 CartridgeAction::Gdb {
                     image,
+                    console,
                     listen,
                     is_viewer,
                     expansion_pak,
-                } => gdb_cartridge(&image, listen, is_viewer, expansion_pak),
+                } => gdb_cartridge(&image, console.into(), listen, is_viewer, expansion_pak),
                 CartridgeAction::Run {
                     ref memory,
                     memory_out: Some(_),
@@ -1004,6 +1062,7 @@ pub fn main() -> ExitCode {
                     .exit(),
                 CartridgeAction::Run {
                     image,
+                    console,
                     disk_drive,
                     drive_media,
                     fields,
@@ -1104,6 +1163,7 @@ pub fn main() -> ExitCode {
                     voice: &voice,
                     mouse: &mouse,
                     hardware: pinch64_host::LaunchHardware {
+                        console: console.into(),
                         expansion_pak,
                         is_viewer,
                         eeprom_mode: if buffered_eeprom {
@@ -1188,8 +1248,9 @@ fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String>
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))
 }
 
-fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
-    let image = read_cartridge(path, format)?;
+fn inspect_cartridge(path: &Path, console: ConsoleChoices, format: Format) -> Result<(), String> {
+    let mut image = read_cartridge(path, format)?;
+    image.set_console(console);
     let header = image.header();
     let checksum = image.ipl2_checksum(CartridgeCic::Nus6102.seed());
     let checksum_matches = checksum == CartridgeCic::Nus6102.checksum();
@@ -1214,6 +1275,7 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
                 "source": match board.source {
                     SaveSource::Homebrew => "homebrew_declaration",
                     SaveSource::HeaderHint => "header_hint",
+                    SaveSource::Manual => "manual",
                 },
                 "flash_model": flash_model,
                 "eeprom_mode": matches!(board.device, SaveDevice::Eeprom).then_some(
@@ -1224,7 +1286,7 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
                 ),
             })
         });
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "format": "pinch64-cartridge-inspect",
             "version": 1,
             "outcome": "inspected",
@@ -1241,6 +1303,7 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
                 "television_source": match plan.television {
                     BootTelevision::PalDestination | BootTelevision::MpalDestination => "header_destination",
                     BootTelevision::NtscDefault => "default",
+                    BootTelevision::Manual(_) => "manual",
                     BootTelevision::NtscRegionFree => "region_free_declaration",
                 },
                 "save_board": save_board,
@@ -1256,6 +1319,7 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
                 "rdram_bytes": if plan.hardware.expansion_pak { 8 << 20 } else { 4 << 20 },
             },
         });
+        report_console(&mut report, console);
         println!("{report}");
         return Ok(());
     }
@@ -1277,6 +1341,7 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
         Some(cic) => println!("CIC {}", cic.name()),
         None => println!("CIC unrecognized"),
     }
+    print_console(console);
     println!("Television {}", plan.television_description());
     println!("Cartridge save board {}", plan.save_board_description());
     println!(
@@ -1293,11 +1358,13 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
 
 fn gdb_cartridge(
     path: &Path,
+    console: ConsoleChoices,
     listen: std::net::SocketAddr,
     is_viewer: bool,
     expansion_pak: bool,
 ) -> Result<ExitCode, String> {
-    let image = read_cartridge(path, Format::Text)?;
+    let mut image = read_cartridge(path, Format::Text)?;
+    image.set_console(console);
     let mut machine = Machine::start_cartridge_ipl3(image)
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
     if expansion_pak {
@@ -1328,6 +1395,7 @@ struct BootLimits {
 }
 
 struct BootBoard {
+    console: ConsoleChoices,
     disk_drive: bool,
     disk: Option<PathBuf>,
     is_viewer: bool,
@@ -1349,6 +1417,7 @@ fn boot_cartridge(
     // Read before running, so the report states the file the run used.
     let symbols = symbols.map(symbols::read);
     let BootBoard {
+        console,
         disk_drive,
         disk,
         is_viewer,
@@ -1371,7 +1440,8 @@ fn boot_cartridge(
         }
         (sha256, machine)
     } else {
-        let image = read_cartridge(path, format)?;
+        let mut image = read_cartridge(path, format)?;
+        image.set_console(console);
         let sha256 = result::lower_hex(&image.sha256());
         let machine = Machine::start_cartridge_ipl3(image)
             .inspect_err(|_| format.startup_failure(StartupStage::Boot))
@@ -1518,6 +1588,7 @@ fn boot_cartridge(
     match format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
+            print_console(console);
             println!("PC {pc}");
             println!("Retired {}", report.retired);
             println!("Stop {stop_reason}");
@@ -1574,6 +1645,7 @@ fn boot_cartridge(
                 "stop_detail": stop_detail,
                 "state_digest": state_digest,
             });
+            report_console(&mut json, console);
             match &names {
                 Some(Ok((sha256, names, code))) => {
                     json["symbols"] = serde_json::json!({ "sha256": sha256, "code": code });

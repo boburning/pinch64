@@ -695,15 +695,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (bytes, patched) = apply_patches(options.patches, options.format, bytes)?;
         (bytes, Some(patched))
     };
-    let save = match options.save {
-        Some(path) => Some(
-            crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
-                .inspect_err(|_| options.format.startup_failure(StartupStage::ReadSave))
-                .map_err(|error| error.to_string())?
-                .into_boxed_slice(),
-        ),
-        None => None,
-    };
+    let save = options
+        .save
+        .map(|path| read_save(path, options.hardware.console.save))
+        .transpose()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::ReadSave))?;
     let save_id = save.as_deref().map(sha256_hex);
     // Clap refuses --cheats with --movie, whose own codes apply instead.
     // The SHA-256 of a movie's codes is that of their lines as a cheat file.
@@ -801,10 +797,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         // Clap refuses a save and an SD card with --disk-drive.
         boot_disk_drive(options, bytes, accessories[0].take())
     } else {
-        let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+        let mut image = pinch64_core::CartridgeImage::from_bytes(bytes)
             .map_err(pinch64_host::CartridgeLoadError::Image)
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
+        image.set_console(options.hardware.console);
         let input = script.as_ref().map(|(_, script, _)| script);
         let start = input.and_then(|script| script.start());
         let free = std::array::from_fn(|port| {
@@ -1047,6 +1044,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
     let mut start = Start::Boot {
+        console: options.hardware.console,
         expansion_pak: options.hardware.expansion_pak,
         eeprom_mode: options.hardware.eeprom_mode,
         save: save_id,
@@ -1810,7 +1808,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut save_written = false;
     if let Some(path) = options.save_out {
         match save_board(&session) {
-            Some((_, bytes)) => match write_save(path, bytes) {
+            Some((_, bytes)) => match write_save(path, bytes, options.hardware.console.save) {
                 Ok(()) => save_written = true,
                 Err(error) => problems.push(error),
             },
@@ -1972,6 +1970,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
+            crate::print_console(options.hardware.console);
             if let Some(sha256) = input_sha256 {
                 println!("Input SHA-256 {sha256}");
             }
@@ -2568,6 +2567,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(disk) = &disk_report {
                 json["disk"] = disk.json();
             }
+            crate::report_console(&mut json, options.hardware.console);
             if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
                 json["buffered_eeprom"] = true.into();
             }
@@ -2696,7 +2696,7 @@ fn boot_cartridge(
     {
         options.format.startup_failure(StartupStage::Input);
         return Err(format!(
-            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; it would run another machine, so record the run again with this build",
+            "--movie {}: the movie was recorded where the core resolved this image as `{recorded}`, but this build resolves `{cartridge}`; check --save-chip and --tv or record the run again with this build",
             options.movie.expect("read").display()
         ));
     }
@@ -3283,9 +3283,33 @@ fn write_code_entries(
     out.flush()
 }
 
-fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    pinch64_host::write_state(path, bytes)
-        .map_err(|error| format!("--save-out {}: {error}", path.display()))
+fn read_save(path: &Path, chip: pinch64_core::SaveChip) -> Result<Box<[u8]>, String> {
+    use pinch64_host::save_file;
+    save_file::check_external_path(path)?;
+    let limit = SAVE_READ_LIMIT + save_file::overhead(chip) as u64;
+    let data = crate::case::read_bounded(path, limit, "save file").map_err(|e| e.to_string())?;
+    save_file::decode(chip, &data)
+        .map(Box::from)
+        .ok_or_else(|| {
+            format!(
+                "--save requires a save written with --save-chip {}",
+                chip.as_str()
+            )
+        })
+}
+
+fn write_save(path: &Path, bytes: &[u8], chip: pinch64_core::SaveChip) -> Result<(), String> {
+    use pinch64_host::save_file;
+    save_file::check_external_path(path)?;
+    if chip == pinch64_core::SaveChip::Auto {
+        if save_file::is_tagged(path).map_err(|e| format!("--save-out: {e}"))? {
+            return Err("--save-out would replace a possible manual chip save".into());
+        }
+        pinch64_host::write_state(path, bytes)
+    } else {
+        pinch64_host::create_owned_state(path, &save_file::encode(chip, bytes))
+    }
+    .map_err(|error| format!("--save-out {}: {error}", path.display()))
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.

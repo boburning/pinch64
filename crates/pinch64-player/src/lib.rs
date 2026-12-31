@@ -36,7 +36,9 @@ use std::path::Path;
 
 pub use audio::{AudioHealth, PullHealth, QueueHealth, ShortPull};
 pub use names::state_name_fits;
-pub use pinch64_core::{Engine, SaveBoard, SaveDevice, SaveSource};
+pub use pinch64_core::{
+    ConsoleChoices, Engine, SaveBoard, SaveChip, SaveDevice, SaveSource, TvChoice,
+};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
 pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};

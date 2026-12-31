@@ -462,6 +462,7 @@ impl PakOptions {
             .iter()
             .find(|(at, _)| *at == port)
             .map(|(_, path)| {
+                pinch64_host::save_file::check_external_path(path)?;
                 crate::case::read_bounded(
                     path,
                     game_boy_save::MAX_SAVE_BYTES as u64,
@@ -535,6 +536,7 @@ impl PakOptions {
 }
 
 pub(crate) fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
+    pinch64_host::save_file::check_external_path(path)?;
     let data = crate::case::read_bounded(path, CONTROLLER_PAK_BYTES as u64, "Controller Pak")
         .map_err(|e| e.to_string())?;
     data.into_boxed_slice()

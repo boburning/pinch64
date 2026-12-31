@@ -12,6 +12,15 @@ fn report() -> Value {
     parse_json(include_bytes!("report.json")).unwrap()
 }
 
+#[test]
+fn manual_save_board_is_a_valid_slint_observation() {
+    let mut value = slint(report());
+    value["session"]["save_board"]["source"] = json!("manual");
+    assert!(observation::Observation::read(&value).is_ok());
+    value["session"]["save_board"]["source"] = json!("unknown");
+    assert!(observation::Observation::read(&value).is_err());
+}
+
 fn remove(v: &mut Value, key: &str) {
     v.as_object_mut().unwrap().remove(key).unwrap();
 }

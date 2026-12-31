@@ -8,7 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
-    EditResult,
+    ConsoleChoices, EditResult,
+    progress::console,
     protection::Protection,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
@@ -541,6 +542,10 @@ pub struct GameCheats {
 }
 
 pub struct Observation {
+    /// Requested for the next open of this game.
+    pub console: ConsoleChoices,
+    /// The running hardware stays fixed through settings edits and Restart.
+    pub active_console: ConsoleChoices,
     pub movie: MovieStatus,
     pub practicing: bool,
     pub practice_failed: bool,
@@ -1390,6 +1395,9 @@ impl CardRisk {
 
 #[derive(Default)]
 struct Output {
+    console_profile: Option<PathBuf>,
+    console: ConsoleChoices,
+    active_console: ConsoleChoices,
     voice: voice::Picker,
     playback: Option<movie::PlaybackOutput>,
     movie: MovieStatus,
@@ -2529,6 +2537,25 @@ impl Player {
         }
     }
 
+    /// Save the paused game's console choices for its next open. Wait for
+    /// Observation::edit_result before making another edit.
+    pub fn set_console(&mut self, choices: ConsoleChoices) -> bool {
+        let output = self.exchange.observation();
+        let Some(profile) = output.console_profile.clone() else {
+            return false;
+        };
+        if output.phase != Phase::Paused || output.pending != Pending::None {
+            return false;
+        }
+        let change = Change::Console {
+            old: output.console,
+            next: choices,
+            digest: output.save_digest,
+        };
+        drop(output);
+        self.queue_settings(&profile, change)
+    }
+
     pub fn set_expansion_pak(&mut self, requested: Option<bool>) {
         let output = self.exchange.observation();
         if output.phase == Phase::Home && output.pending == Pending::None {
@@ -3500,6 +3527,7 @@ impl Player {
                 }
                 if result.replaced() {
                     match change {
+                        Change::Console { next, .. } => output.console = next,
                         Change::Defaults { next, .. } => self.saved_setup = Some(next),
                         Change::Game { next, .. } => output.game_ports = Some(next),
                         Change::Keys { next, .. } => self.key_bindings = next,
@@ -3621,6 +3649,8 @@ impl Player {
                     buffered_eeprom: output.buffered_eeprom,
                     conflicts: output.conflicts,
                     writes: output.writes,
+                    console: output.console,
+                    active_console: output.active_console,
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
@@ -6074,6 +6104,7 @@ impl RecoveryChoice {
         if image.sha256() != self.digest {
             return Err(RecoveryError::Changed);
         }
+        console::apply(&request.profile, &mut image).map_err(|_| RecoveryError::Changed)?;
         recover_cartridge(
             &request.profile,
             &request.game,
@@ -6270,8 +6301,18 @@ fn run(
                 exchange.observation().card_install = Some(result);
             }
             Action::SaveSettings(write) => {
-                let completion = write.save();
-                exchange.observation().settings = Some(completion);
+                let (result, change) = write.save();
+                let mut output = exchange.observation();
+                // Preview the next launch without touching the live ports or board.
+                if result.replaced()
+                    && let Change::Console { next, .. } = &change
+                    && let Some(image) = active
+                        .as_ref()
+                        .and_then(|game| game.session.machine().cartridge_image())
+                {
+                    output.auto_pak_game = AutoPakGame::for_chip(image, next.save);
+                }
+                output.settings = Some((result, change));
             }
             Action::RecoverCard { profile, source } => {
                 let result = crate::progress::recover_card(&profile, &source, None);
@@ -6350,6 +6391,11 @@ fn run(
                         image = patched;
                         patch_digest = Some(digest);
                     }
+                    let profile = request
+                        .room
+                        .as_ref()
+                        .map_or(&request.profile, |room| &room.profile);
+                    console::apply(profile, &mut image)?;
                     // A replacement N64 game must not inherit a writable cartridge.
                     if request
                         .transfer_game
@@ -6440,6 +6486,8 @@ fn run(
                 };
                 let mut digest = [0; 32];
                 let mut board = None;
+                let mut console = ConsoleChoices::default();
+                let mut console_profile = None;
                 let mut auto_pak_game = AutoPakGame::default();
                 let mut explicit_transfers = [false; 4];
                 let mut renderer_refusal = None;
@@ -6448,6 +6496,8 @@ fn run(
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
+                    console = image.console();
+                    console_profile = Some(request.profile.clone());
                     auto_pak_game = AutoPakGame::from(&image);
                     if pinch64_host::AutoPak::special_device(auto_pak_game, [true; 4]).is_some() {
                         exchange.reserve_opening_pads(&mut request.reserved_pads);
@@ -6491,6 +6541,9 @@ fn run(
                     continue;
                 }
                 output.source_digest = source;
+                output.console = console;
+                output.active_console = console;
+                output.console_profile = console_profile;
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
@@ -7118,6 +7171,7 @@ fn check_switch(
             return Err(SwitchRefusal::Changed);
         }
     }
+    console::apply(profile, &mut image).map_err(SwitchRefusal::Content)?;
     let hardware = LaunchHardware::for_play(&image, settings.expansion, false).hardware;
     let chosen_cheats = if let Some(AddOn::Cheats { file, on, .. }) = &game.add_on {
         Some(
