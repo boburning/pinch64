@@ -659,7 +659,10 @@ Keep reference CPU execution, distinct CPU/RSP semantics and the ordinary
 machine's correctness and lifetime guarantees. Prioritize measured work on the
 base runtime and shared components; bounded work only for the exact machine
 follows [D34's performance priorities](DECISIONS.md#d34-delivery-boundaries).
-The compiled CPU path is [removed](#native-cpu-speed-measured-and-removed). Optional caching and scheduling need a useful
+The exact machine's compiled CPU path is [removed](#native-cpu-speed-measured-and-removed).
+The Fast engine [compiles busy CPU functions](ARCHITECTURE.md#compiled-cpu-functions)
+behind a developer switch that is off by default, and switching it on is the
+owner's decision. Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 The [E20 checkpoints](IMPLEMENTATION_PLAN.md#superseded-e20-checkpoints)
@@ -1033,4 +1036,6 @@ the resident work they replaced, because units were short. Native CPU speed
 was parked under the earlier 5 ns rule. That campaign required evidence of
 a large removable share of emulation-thread time before another exact-model
 attempt. The path was removed instead.
-E20's separate runtime results do not revise these measurements.
+E20's separate runtime results do not revise these measurements. Neither do
+the Fast engine's compiled functions, which run under a different contract and
+later showed a gain: see the [recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research).
