@@ -1010,9 +1010,9 @@ The per-game factory test (E21, Phase A) and the parallel base runtime gate had 
   [timing, device and cost rules](DECISIONS.md#december-28-speed-direction-for-native-builds)
   and [named exception](DECISIONS.md#december-29-one-replaced-service-experiment).
   On December 31 the owner made automatic compilation in the Fast engine the
-  [current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route).
-  Routine CPU-only prepared builds are no longer pursued where it delivers
-  equivalent measured value, and research on preparation stays open.
+  [current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+  and deferred routine expansion of the CPU-only prepared-build catalogue.
+  Research on preparation stays open.
 - **Base runtime.** The parallel [gate passed](https://github.com/boburning/pinch64/issues/1896#issuecomment-8136579349).
   [D34](DECISIONS.md#d34-delivery-boundaries) owns the defaults and
   [conditions for release](DECISIONS.md#condition-for-switching-it-on).
@@ -1043,9 +1043,9 @@ and [graphics-first disposition](DECISIONS.md#d33-delivery-boundaries).
    compared the two superseded drafts.
 3. Grow the catalogue, choosing cheap bring-ups first. The
    [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
-   is read as ending this as routine work for CPU-only prepared builds where automatic
-   execution delivers equivalent measured value. That reading awaits the owner's
-   confirmation. Bring-up stays open as research.
+   deferred routine expansion of CPU-only prepared builds. A further prepared build
+   serves a research question or consumer, and further games are chosen for the
+   information, capability or reusable knowledge they contribute.
    Keep the exact-machine route comparison. Phase A's separation of
    route writer, map builder and scorer applied to the experiment.
 

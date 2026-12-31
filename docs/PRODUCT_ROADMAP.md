@@ -9,7 +9,9 @@ records the upstream comparisons. This roadmap makes no compatibility or release
 ## Current investment priority
 
 Prioritize Pinch64's long-term combination of native execution and reusable
-program understanding. The next meaningful result is a useful benefit in the
+program understanding. Since December 31 its
+[current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+is automatic compilation in the Fast engine. The next meaningful result is a useful benefit in the
 integrated application, followed by evidence that the approach transfers beyond
 its first workload. A usable preview supports that proof. Broader release
 qualification follows the capability and product it needs to qualify.

@@ -7283,7 +7283,9 @@ The opt-in feature `compiled-cpu` lets the fast engine compile busy CPU
 functions while the guest runs, on its own and without per-game input
 ([#2584](https://github.com/boburning/pinch64/issues/2584)). No default build,
 player, core option or release has it. A developer build of the headless tool
-turns it on with `--compile-cpu`.
+turns it on with `--compile-cpu`. D33 names this the
+[current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+for developing native execution. Switching it on for players is a separate decision.
 
 The guest does the same with or without it, and however late a function is
 ready. Compiled code works on the interpreter's own registers and calls its own

@@ -49,7 +49,7 @@ result; they are not an obligation to ship every candidate.
 | D30 | [Native specialization, services and prepared runtimes](#d30-delivery-boundaries) | Experiments and adoption conditions | Retain E17/E18 findings. Shared-machine substitutions require ordinary guest continuation with substitutions disabled. A separate runtime must qualify its own contract. [E20](IMPLEMENTATION_PLAN.md#december-22-status) was superseded. [D34](#d34-delivery-boundaries) separately adopts the base runtime. |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
-| D33 | [Per-game native builds](#d33-delivery-boundaries) | Committed direction, limited headless research | Phase A missed its cost gate. Since December 31 the [current main route](#december-31-automatic-compilation-is-the-current-main-route) is automatic compilation in the Fast engine, and routine CPU-only prepared builds are no longer pursued where it delivers equivalent measured value. The [hand-picked catalogue](#december-27-catalogue-scope) and its [speed and cost rules](#december-28-speed-direction-for-native-builds) remain for research on prepared builds. [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. No product adoption here. |
+| D33 | [Per-game native builds](#d33-delivery-boundaries) | Native execution is the commitment. Per-game native builds are research since December 31 | Phase A missed its cost gate. On December 31 the owner made automatic compilation in the Fast engine the [current main route](#december-31-automatic-compilation-is-the-current-main-route) and deferred routine expansion of the CPU-only prepared-build catalogue. The [hand-picked catalogue](#december-27-catalogue-scope) and its [speed and cost rules](#december-28-speed-direction-for-native-builds) remain for research on prepared builds. [One replaced-service experiment](#december-29-one-replaced-service-experiment) has a bounded exception. No product adoption here. |
 | D34 | The first PC beta's standalone player runs games on the base runtime by default | Default approved by the owner, December 28, 2026. Simplified the same day by the project, to which the owner left that choice. Amended December 29 for bounded accurate-machine performance work and December 30 for rooms and the Android game activity. On in `main` for previews ([#2304](https://github.com/boburning/pinch64/issues/2304)). The beta also needs its [own conditions](#condition-for-switching-it-on). The conditions are the project's policy | Games run faster from the first start. A fault reaches every player, so a wider check of games comes before the beta. The player has no engine setting. The libretro core has one, with the same default on x86-64 since December 29. The exact machine stays the reference, and runs what the runtime doesn't cover, such as network play other than rooms. #4 owns the runtime and #15 the qualified release. [Boundaries](#d34-delivery-boundaries) |
 | D35 | Standing authority to explore; adoption stays a separate decision | Approved by the owner, December 29, 2026 ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8203616231)). Amended December 30, 2026 with the landing rule ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8204304082)) and seven clarifications ([record](https://github.com/boburning/pinch64/issues/2430#issuecomment-8206833273)), by removing the limit on the number of open explorations ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8229852033)), and by replacing the limit of 36 hours with a checkpoint at every 12 ([record](https://github.com/boburning/pinch64/issues/2546#issuecomment-8230213979)) | Isolated, unmerged and budgeted exploration under a ranked objective needs a statement of intent and no decision for each experiment. A verified result may land in `main` switched off, through review. What a player runs, what is adopted and what is claimed as verified keep their existing authority. Reviewed after five explorations. [Boundaries](#d35-delivery-boundaries) |
 
@@ -483,8 +483,10 @@ Use the [committed direction](#december-26-committed-direction),
 [catalogue scope](#december-27-catalogue-scope) and [device, timing and
 cost rules](#december-28-speed-direction-for-native-builds) for native work.
 [#2394](#december-29-one-replaced-service-experiment) has its own scope.
-The [December 31 amendment](#december-31-automatic-compilation-is-the-current-main-route) names the
-current main route and what it means for prepared builds.
+The [December 31 amendment](#december-31-automatic-compilation-is-the-current-main-route) changed the
+main development route to automatic compilation, deferred routine expansion of the prepared-build
+catalogue and set the rule for adopting compiled CPU code. Where an earlier section and that
+amendment differ, the amendment governs.
 [D34](#d34-delivery-boundaries) governs what ships on the base runtime.
 The original gates below explain those decisions.
 
@@ -609,6 +611,9 @@ under [D34](#d34-delivery-boundaries).
 Publication, review of kit-only changes, beta scope and [D29](#d29-delivery-boundaries)'s goal
 statement are unchanged.
 
+On December 31 the owner [changed the main development route](#december-31-automatic-compilation-is-the-current-main-route).
+This section stays as the record of December 26.
+
 ### December 27: catalogue scope
 
 Phase A's second round ended on December 27, 2026 ([result on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8123701359)). An independent
@@ -652,6 +657,10 @@ The owner accepted that result on December 27 and decided, as [recorded on #4](h
   a third of the map's starts, because the decompilation was not built. None of those was absent.
   The clause is not shown for the rest of that map, so it is recorded as partly scored and not as
   passed. The decompilation is not built to complete it.
+
+Since [December 31](#december-31-automatic-compilation-is-the-current-main-route) the conditions
+above on a real speed gain apply to the prepared-build programme, and routine expansion of this
+catalogue is deferred.
 
 This extended the [December 26 authorization](#december-26-committed-direction)
 only for the stated catalogue scope. [D34](#d34-delivery-boundaries)
@@ -783,6 +792,8 @@ The boundaries are:
   towards the condition that wider rollout needs a real speed gain from a native build. That
   condition is unchanged, and the result of
   [#2384](https://github.com/boburning/pinch64/issues/2384#issuecomment-8190022479) stands.
+  Since [December 31](#december-31-automatic-compilation-is-the-current-main-route) that condition
+  applies to the prepared-build programme.
 
 The owner [approved the
 experiment](https://github.com/boburning/pinch64/issues/2394#issuecomment-8199193423) in stages,
@@ -817,61 +828,67 @@ its own decision.
 
 On December 31, 2026 the owner decided, as recorded on #4
 ([direction](https://github.com/boburning/pinch64/issues/4#issuecomment-8266301794),
-[further points](https://github.com/boburning/pinch64/issues/4#issuecomment-8266428965)):
+[further points](https://github.com/boburning/pinch64/issues/4#issuecomment-8266428965),
+[answers](https://github.com/boburning/pinch64/issues/4#issuecomment-8267244984)).
+It is a change of direction. The [December 26 decision](#december-26-committed-direction) and its
+results stay as the record of that date.
 
+- **Commitment.** The long-term commitment is to scalable, correct, performant native execution
+  and reusable program understanding. This decision supersedes per-game native builds as the
+  main development route.
 - **Current main route.** Pinch64's main route for developing native execution of game CPU code
   is the Fast engine compiling busy functions automatically, with no per-game preparation
-  required. "Required" is meant as written: optional preparation, caching, learned metadata or
-  better generated code can complement automatic execution.
-- **Prepared builds and research.** Routine CPU-only prepared builds are no longer pursued where
-  automatic execution delivers equivalent measured value. Whether preparation adds value counts
-  compilation and other resource costs beside speed. Research remains open to establish whether
-  preparation improves particular workloads or hosts. Scene transitions and hosts that
-  restrict compiling while a game runs are examples, and start-up, resource use and the quality
-  of the code are possible benefits too. Such research needs no benefit shown before it starts.
-- **Exploration.** [D35](#d35-delivery-boundaries)'s standing authority is unchanged. It covers
-  research into better compilation, memory access, service boundaries and alternative execution
-  architectures.
-- **Player adoption** is a separate decision. Compiled CPU code remains off for players until
+  required. "Required" is meant as written: optional preparation, caching, learned metadata,
+  better generated code and alternative execution architectures remain open under
+  [D35](#d35-delivery-boundaries). This does not make today's Fast implementation or compiler
+  design the permanent endpoint.
+- **Prepared builds.** Routine expansion of the CPU-only prepared-build catalogue is deferred
+  now, as an investment decision. It does not wait for equivalence to be established game by
+  game. It is not a finding that prepared builds are inferior, or that their equivalence with
+  automatic compilation has been demonstrated. An additional prepared build serves a meaningful
+  research question or consumer. Being unmeasured is not reason enough.
+- **What continues.** Catalogue compatibility testing and useful gameplay routes. Reusable
+  program knowledge, discovery, validation and cost records. Preparation research that addresses
+  a specific uncertainty, and comparisons that could establish where prepared execution deserves
+  further investment. Whether preparation adds value counts compilation and other resource costs
+  beside speed. Scene transitions and hosts that restrict compiling while a game runs are
+  examples, and start-up, resource use and the quality of the code are possible benefits too.
+  Research does not need to show a benefit before it can investigate one.
+  [#3](https://github.com/boburning/pinch64/issues/3) and
+  [#4](https://github.com/boburning/pinch64/issues/4) stay active. Further games are chosen
+  for the information, capability or reusable knowledge they can contribute.
+- **Exploration.** [D35](#d35-delivery-boundaries)'s standing authority is unchanged and needs
+  no new approval for each experiment. It covers research into better compilation, memory
+  access, service boundaries and alternative execution architectures.
+- **Earlier speed conditions.** The [December 27](#december-27-catalogue-scope) and
+  [December 29](#december-29-one-replaced-service-experiment) conditions that a native build
+  show a real speed gain apply to the prepared-build programme. Automatic CPU compilation
+  follows the adoption rule below and no other.
+- **Adoption of compiled CPU code** is a separate decision. It remains off for players until
   qualification demonstrates useful player benefit within the proposed shipping scope, with no
-  unresolved material correctness or pacing regressions. Start-up, memory, processor use and
-  power tradeoffs are reported explicitly. Lower power or steadier delivery can justify enabling
-  it even when it is not a release's leading benefit. No universal "never worse" rule applies:
-  measurement noise or a single resource tradeoff must not become an indefinite blocker. This
-  rests on the existing measurement policy, with no new approval framework and no arbitrary
-  threshold. Enabling it remains the owner's decision.
+  unresolved material correctness or pacing regressions. Meaningful lower power, steadier
+  delivery or another demonstrated player benefit can justify enabling it without a particular
+  increase in throughput, even when it is not a release's leading benefit. Qualification keeps
+  representative real play, correctness and continuation. Start-up, memory, processor use and
+  power tradeoffs are reported explicitly. A lower instruction count alone does not establish
+  player benefit, and an inconclusive comparison does not establish harmlessness. The
+  [known pacing regression](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)
+  is addressed first, or the shipping scope is qualified for it. No universal "never worse" rule
+  applies: measurement noise or a single resource tradeoff must not become an indefinite
+  blocker. This rests on the existing measurement policy, with no new approval framework and no
+  arbitrary threshold. Enabling it remains the owner's decision.
 
-Not recorded as an owner decision: the readings below keep the rest of this section in step with
-that decision. Ordinary review can tighten them. The first three answer questions that only the
-owner can settle, and each is a reading until the owner confirms or changes it.
+Not recorded as an owner decision. Ordinary review can tighten these.
 
-- **December 26.** The [commitment](#december-26-committed-direction) to native execution of the
-  games' own code stands. What changes is the route that development follows now. Per-game
-  native builds remain a subject of research and are no longer the main route.
-- **Catalogue.** Routine bring-up of further games as CPU-only prepared builds stops where
-  automatic execution delivers equivalent measured value. No prepared build has yet been
-  compared with it directly, so where that is not measured a bring-up is research on
-  preparation and not routine work. The games, routes and cost logs already made are kept as
-  tests. A game is added where a question needs it, with its cost logged as the
-  [December 27 scope](#december-27-catalogue-scope) asks.
-- **December 27 conditions.** They hold back a corpus-wide bring-up run and automatic
-  preparation in the player until a deep route passes and a native build shows a real speed
-  gain. They are read as conditions on prepared builds. Compiling busy functions while a game
-  runs prepares nothing per game, so its adoption follows the bullet above. The
-  [December 29](#december-29-one-replaced-service-experiment) statement that wider rollout needs
-  a real speed gain from a native build is read the same way. This reading loosens a condition
-  the owner set, so until the owner confirms it the stricter one holds: those conditions apply
-  to compiled CPU code too.
-- **Qualification.** It includes a claim verified as the
+- **How qualification is run.** It includes a claim verified as the
   [research rules](WORK_SELECTION.md#exploration-verification-and-adoption) describe: the
   candidate frozen, and the comparison, inputs, correctness conditions and measures declared
   before the run. The declaration says how each measure is read, as the
   [finished-player check](https://github.com/boburning/pinch64/issues/2584#issuecomment-8253218971)
   set its sizes beforehand. A difference that the runs cannot resolve is recorded as
-  inconclusive, as [those rules](WORK_SELECTION.md#stopping-or-parking-research) say. It is not
-  evidence that nothing got worse. [D30](#d30-delivery-boundaries)'s and
-  [D34](#d34-delivery-boundaries)'s conditions for what is switched on still apply. No new
-  threshold is set here.
+  inconclusive, as [those rules](WORK_SELECTION.md#stopping-or-parking-research) say.
+  [D30](#d30-delivery-boundaries)'s and [D34](#d34-delivery-boundaries)'s conditions for what is
+  switched on still apply.
 - **Revisiting.** Take this up again under [reconsidering a choice](#reconsidering-a-choice)
   when prepared code is shown to be worth more than what the engine compiles by itself on a
   workload or host, or when another route to native execution shows more.
