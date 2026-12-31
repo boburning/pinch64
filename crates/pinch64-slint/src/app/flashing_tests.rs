@@ -180,7 +180,9 @@ fn flashes_follow_the_assigned_game_image() {
                     let assigned = ui.get_game_image().to_rgba8().unwrap();
                     let rgb = |bytes: &[u8]| {
                         bytes
-                            .chunks_exact(4)
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|p| [p[0], p[1], p[2]])
                             .collect::<Vec<_>>()
                     };
