@@ -69,7 +69,9 @@ impl Resampler {
         bytes[4..12].copy_from_slice(&self.phase.to_le_bytes());
         bytes[12..20].copy_from_slice(&self.step.to_le_bytes());
         for (dst, &sample) in bytes[20..36]
-            .chunks_exact_mut(2)
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
             .zip(self.window.iter().flatten())
         {
             dst.copy_from_slice(&(sample as i16).to_le_bytes());
@@ -105,9 +107,9 @@ impl Resampler {
             .window
             .iter_mut()
             .flatten()
-            .zip(bytes[20..36].chunks_exact(2))
+            .zip(bytes[20..36].as_chunks::<2>().0)
         {
-            *sample = f32::from(i16::from_le_bytes(src.try_into().unwrap()));
+            *sample = f32::from(i16::from_le_bytes(*src));
         }
         Some(result)
     }
