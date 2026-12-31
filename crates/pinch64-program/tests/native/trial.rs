@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Public Fast v6 trial using production IPL3 and a local map. Both
+//! Public Fast v7 trial using production IPL3 and a local map. Both
 //! variants must match machine state. Only one qualifies on coverage.
 
 use super::*;

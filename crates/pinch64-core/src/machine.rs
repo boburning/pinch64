@@ -235,6 +235,7 @@ pub struct Machine {
     /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
     /// inside a reference request. No lead is active between requests.
     pub(crate) rsp_lead: crate::reference::RspLead,
+    pub(crate) rsp_ahead: crate::reference::fast::Ahead,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
     /// Host policy, not guest state: see [`Self::set_engine`].
@@ -333,6 +334,7 @@ impl Machine {
             rdp_deferral: false,
             rdp_defer_active: false,
             rsp_lead: Default::default(),
+            rsp_ahead: Default::default(),
             rsp_blocks: Default::default(),
             engine: Default::default(),
             engine_since: GuestTime::default(),

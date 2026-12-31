@@ -244,7 +244,10 @@ fn timing_requires_one_version_and_a_consistent_restore_history() -> Result<()> 
     let dma = profiled(report(), 3);
     let cache = profiled(report(), 4);
     let mi = profiled(report(), 5);
-    let v = profiled(report(), 6);
+    let gate = profiled(report(), 6);
+    let v = profiled(report(), 7);
+    assert!(pair(&gate, &gate).is_ok());
+    assert!(pair(&gate, &v).is_err());
     assert!(pair(&mi, &mi).is_ok());
     assert!(pair(&mi, &v).is_err());
     assert!(pair(&cache, &cache).is_ok());

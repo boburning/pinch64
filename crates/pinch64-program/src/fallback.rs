@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Private, partial evidence from a prepared Fast v6 cartridge run.
+//! Private, partial evidence from a prepared Fast v7 cartridge run.
 //! Reproduce the exact map and plan before trusting a separately supplied
 //! live report. A fallback subset never serves as a complete retire record.
 

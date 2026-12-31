@@ -24,7 +24,7 @@ mod tests;
 
 // Keep the artifact tied to the same profile as the interpreted machine.
 // The cross-engine word probe checks this against Engine::Fast.
-const PROFILE: &str = "fast 6\n";
+const PROFILE: &str = "fast 7\n";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;

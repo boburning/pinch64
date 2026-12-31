@@ -275,7 +275,7 @@ fn peers_and_recoveries_need_the_same_timing() {
     };
     let modes = [
         (&[][..], "exact", 1, "reference"),
-        (&["--fast"][..], "fast", 6, "fast"),
+        (&["--fast"][..], "fast", 7, "fast"),
     ];
     for (options, name, version, engine) in modes {
         let (contract, state) = (path(name), path(&format!("{name}.state")));

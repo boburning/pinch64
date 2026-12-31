@@ -937,7 +937,7 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     let exact_text = std::fs::read_to_string(&exact).unwrap();
     let text = std::fs::read_to_string(&fast).unwrap();
     assert!(!exact_text.contains("timing"));
-    assert_eq!(text.lines().nth(4), Some("timing fast 6"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 7"));
 
     for extra in [&[][..], &["--roundtrip-after", "2"]] {
         let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
@@ -956,16 +956,16 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let earlier = text.replacen("timing fast 6", "timing fast 5", 1);
+    let earlier = text.replacen("timing fast 7", "timing fast 6", 1);
     let earlier = scratch.file("earlier.movie", earlier.as_bytes());
-    let later = text.replacen("timing fast 6", "timing fast 7", 1);
+    let later = text.replacen("timing fast 7", "timing fast 8", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
-        (fast.as_str(), &[][..], "fast 6", "exact 1"),
-        (&exact, &["--fast"], "exact 1", "fast 6"),
-        (earlier.to_str().unwrap(), &["--fast"], "fast 5", "fast 6"),
-        (later.to_str().unwrap(), &["--fast"], "fast 7", "fast 6"),
-        (later.to_str().unwrap(), &[], "fast 7", "exact 1"),
+        (fast.as_str(), &[][..], "fast 7", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 7"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 6", "fast 7"),
+        (later.to_str().unwrap(), &["--fast"], "fast 8", "fast 7"),
+        (later.to_str().unwrap(), &[], "fast 8", "exact 1"),
     ] {
         let saved = path("refused.state");
         let state_out = format!("4={saved}");
