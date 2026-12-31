@@ -919,8 +919,9 @@ games, device and measure it names and no more.
   at which the player resets its clock
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)).
   A later [reading of the kept data](https://github.com/boburning/pinch64/issues/2584#issuecomment-8266923405)
-  found no stall there and less slow play with compiled code in that game. Its measures were
-  chosen after seeing the results, so it is a reading and no qualification.
+  found no stall there, less slow play with compiled code over that game's whole play, and
+  more slow seconds in the ten seconds around the lapse. Its measures were chosen after seeing
+  the results, so it is a reading and no qualification.
   In six other games on the owner's Windows PC it changed nothing a player would notice and
   did 4 to 12% less work a field
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260710440)).
