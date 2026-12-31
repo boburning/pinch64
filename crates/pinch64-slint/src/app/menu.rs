@@ -124,7 +124,8 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
         // Up and down can read long text. Left and right keep navigating.
         let reading = || {
             let progress = ui.get_progress();
-            !progress.details.is_empty()
+            ui.get_screen().movie == crate::MovieState::Watching
+                || !progress.details.is_empty()
                 || progress.showing
                 || ui.get_showing_controls()
                 || ui.get_settings().showing

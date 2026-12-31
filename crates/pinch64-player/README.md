@@ -62,6 +62,13 @@ compares each request with the [same verifier](../pinch64-host/src/movie/verify.
 as the CLI before presenting it. A separate picture handoff leaves the
 paused game’s last readback available when control returns.
 
+During playback, `Observation::movie_position` counts matched requests and
+total trace rows, independently of fields or pictures. `Action::Advance`
+holds, then steps one request per press. Fast-forward honors the ordinary
+limit but never suppresses rendering or trace checks. Both controls mute
+device audio after checking guest PCM. Pause clears the hold and speed.
+Movie shortcuts and queued steps expire with playback.
+
 ## Who owns a request
 
 [Player](src/player.rs) accepts commands and publishes observations.

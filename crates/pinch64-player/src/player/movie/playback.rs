@@ -284,11 +284,32 @@ impl Playback {
         })
     }
 
-    fn step(&mut self, exchange: &Exchange, pacer: &mut Pacer) -> Result<Instant, MovieStatus> {
+    fn step(
+        &mut self,
+        exchange: &Exchange,
+        clock: &mut Clock,
+        stepping: bool,
+    ) -> Result<Instant, MovieStatus> {
         let index = self.verifier.matched();
         let before = self.session.machine().observe_cpu().time.ticks();
         let ports = self.script.ports_at(u64::from(index));
         let outcome = self.session.run_field_with_ports(ports);
+        #[cfg(test)]
+        if stepping {
+            // Let the service test send Stop during a real request, without
+            // holding the observation lock or relying on scheduling luck.
+            let gate = exchange
+                .observation()
+                .playback
+                .as_mut()
+                .unwrap()
+                .step_gate
+                .take();
+            if let Some((started, resume)) = gate {
+                started.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
+        }
         self.session.finish_drawing();
         if let Some(halt) = self.session.halted() {
             return Err(match halt {
@@ -310,10 +331,14 @@ impl Playback {
         if self.verifier.check(&actual, false) {
             return Err(Differs(index));
         }
-        self.mixer.deliver(&exchange.audio, &audio);
+        // Only host delivery changes. Even silent steps verify all guest PCM.
+        if !stepping && clock.fast.is_none() {
+            self.mixer.deliver(&exchange.audio, &audio);
+        }
         let ticks = self.session.machine().observe_cpu().time.ticks();
         let mut output = exchange.observation();
         let movie = output.playback.as_mut().expect("watching");
+        movie.matched = self.verifier.matched();
         movie.ticks = ticks;
         if outcome == CartridgeField::Field {
             movie.fields += 1;
@@ -323,10 +348,24 @@ impl Playback {
                 movie.pictures.clear();
             }
         }
-        drop(output);
         let now = Instant::now();
+        if let Some(hold) = &mut output.hold {
+            hold.steps += 1;
+            hold.blank = outcome != CartridgeField::Field;
+            hold.fields += u64::from(!hold.blank);
+        }
+        if let Some(run) = &mut clock.fast
+            && let Some(speed) = run.observe(now, ticks)
+        {
+            output.fast_forward = Some(FastForward { speed: Some(speed) });
+        }
+        drop(output);
         let period = pace_for(ticks - before);
-        let mut delay = pacer.advance_at(period, now).delay;
+        let mut delay = if stepping {
+            Duration::ZERO
+        } else {
+            clock.delay(period, now)
+        };
         if self.verifier.complete() {
             // Even a late final request needs one display period. Allow
             // already queued PCM to play without waiting on device events.
@@ -336,6 +375,47 @@ impl Playback {
             delay = delay.max(period).max(tail);
         }
         Ok(now + delay)
+    }
+}
+
+// A speed change starts a fresh host schedule. No guest state lives here.
+struct Clock {
+    pacer: Pacer,
+    fast: Option<FastRun>,
+    limit: u32,
+}
+
+impl Clock {
+    fn normal() -> Self {
+        Self {
+            pacer: Pacer::new(60.),
+            fast: None,
+            limit: 100,
+        }
+    }
+
+    fn delay(&mut self, period: Duration, now: Instant) -> Duration {
+        if self.limit == 0 {
+            return Duration::ZERO;
+        }
+        self.pacer.advance_at(period * 100 / self.limit, now).delay
+    }
+
+    fn follow_speed(&mut self, exchange: &Exchange, mixer: &mut Mixer) {
+        let mut output = exchange.observation();
+        let movie = output.playback.as_ref().expect("watching");
+        let fast = movie.keyboard_fast || movie.pad_fast;
+        if fast == self.fast.is_some() {
+            return;
+        }
+        *self = Self::normal();
+        if fast {
+            self.fast = Some(FastRun::new(Instant::now(), movie.ticks));
+            self.limit = u32::from(exchange.speed.lock().unwrap().fast_limit);
+        }
+        output.fast_forward = fast.then(FastForward::default);
+        drop(output);
+        mixer.clear(&exchange.audio);
     }
 }
 
@@ -359,10 +439,9 @@ pub(in crate::player) fn watch(
     {
         let mut output = exchange.observation();
         output.playback = Some(PlaybackOutput {
-            observed: false,
-            fields: 0,
-            ticks: 0,
+            total: movie.verifier.requests() as u32,
             pictures: readback::Pictures::cleared(),
+            ..Default::default()
         });
         output.movie = Watching;
         output.phase = Phase::Playing;
@@ -370,55 +449,71 @@ pub(in crate::player) fn watch(
     }
     wake();
     let mut paused = false;
-    let mut pacer = Pacer::new(60.);
+    let mut holding = false;
+    let mut clock = Clock::normal();
     let mut deadline = Instant::now();
-    let mut finished = None;
     loop {
-        let action = if paused {
+        let action = if paused || (holding && !movie.verifier.complete()) {
             requests
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         } else {
             requests.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         };
-        match action {
-            Ok(Action::Pause) => {
-                paused = true;
-                movie.mixer.clear(&exchange.audio);
-            }
-            Ok(Action::Resume) => {
-                paused = false;
-                pacer = Pacer::new(60.);
+        let finished = match action {
+            Ok(Action::StopMovie) | Err(mpsc::RecvTimeoutError::Disconnected) => Some(Stopped),
+            _ if movie.verifier.complete() => Some(Complete),
+            Ok(Action::Pause | Action::Resume) => {
+                paused = matches!(action, Ok(Action::Pause));
+                holding = false;
+                clock = Clock::normal();
                 deadline = Instant::now();
-            }
-            Ok(Action::StopMovie) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                finished.get_or_insert(Stopped);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if movie.verifier.complete() {
-                    finished = Some(Complete);
+                movie.mixer.clear(&exchange.audio);
+                let mut output = exchange.observation();
+                output.phase = if paused {
+                    Phase::Paused
                 } else {
-                    match movie.step(exchange, &mut pacer) {
-                        Ok(next) => {
-                            deadline = next;
-                            wake();
-                            continue;
-                        }
-                        Err(reason) => finished = Some(reason),
+                    Phase::Playing
+                };
+                output.hold = None;
+                output.fast_forward = None;
+                output.pending = Pending::None;
+                None
+            }
+            // Pause and Stop reserve the session when sent. Like ordinary
+            // play, discard queued steps behind the one already in flight.
+            Ok(Action::Advance) if exchange.observation().pending != Pending::None => continue,
+            Ok(Action::Advance) if !holding => {
+                holding = true;
+                clock = Clock::normal();
+                movie.mixer.clear(&exchange.audio);
+                let mut output = exchange.observation();
+                output.fast_forward = None;
+                output.hold = Some(Hold::default());
+                None
+            }
+            Ok(Action::Advance) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !holding {
+                    clock.follow_speed(exchange, &mut movie.mixer);
+                }
+                match movie.step(exchange, &mut clock, holding) {
+                    Ok(next) => {
+                        deadline = next;
+                        None
                     }
+                    Err(reason) => Some(reason),
                 }
             }
             _ => continue,
-        }
-        let mut output = exchange.observation();
+        };
         if let Some(result) = finished {
-            // A pause/stop can race the last step. Consume its reservation
-            // before returning control to the ordinary game.
-            if output.pending != Pending::None
-                && matches!(action, Err(mpsc::RecvTimeoutError::Timeout))
-            {
-                continue;
-            }
+            let mut output = exchange.observation();
+            // Player::request holds this same lock through send. Retire any
+            // queued movie steps and a racing pause/stop before exposing the
+            // suspended session. Never let them enter its command loop.
+            while requests.try_recv().is_ok() {}
+            output.hold = None;
+            output.fast_forward = None;
             movie.mixer.clear(&exchange.audio);
             // A short movie can finish before the first UI observation.
             // In that case the paused picture is still on screen.
@@ -430,13 +525,6 @@ pub(in crate::player) fn watch(
             output.pending = Pending::None;
             return;
         }
-        output.phase = if paused {
-            Phase::Paused
-        } else {
-            Phase::Playing
-        };
-        output.pending = Pending::None;
-        drop(output);
         wake();
     }
 }
@@ -444,6 +532,38 @@ pub(in crate::player) fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movie_speed_changes_only_the_host_wait() {
+        let exchange = Exchange::default();
+        let mut clock = Clock::normal();
+        let mut mixer = Mixer::movie();
+        let period = Duration::from_millis(30);
+        // Compare consecutive deadlines at a fixed host time. No dependency
+        // on how long this thread takes to run on the test host.
+        let now = Instant::now();
+        for (keyboard_fast, pad_fast, limit, millis) in [
+            (true, false, 0, 0),
+            (false, false, 150, 30),
+            (false, true, 150, 20),
+            (false, false, 0, 30),
+        ] {
+            exchange.speed.lock().unwrap().fast_limit = limit;
+            exchange.observation().playback = Some(PlaybackOutput {
+                keyboard_fast,
+                pad_fast,
+                ..Default::default()
+            });
+            clock.follow_speed(&exchange, &mut mixer);
+            let first = clock.delay(period, now);
+            let second = clock.delay(period, now);
+            assert_eq!(second - first, Duration::from_millis(millis));
+            assert_eq!(
+                exchange.observation().fast_forward.is_some(),
+                keyboard_fast || pad_fast
+            );
+        }
+    }
 
     #[test]
     fn bounded_files_and_only_numbered_recordings() {
