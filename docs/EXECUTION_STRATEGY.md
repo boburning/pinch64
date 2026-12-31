@@ -661,8 +661,8 @@ base runtime and shared components; bounded work only for the exact machine
 follows [D34's performance priorities](DECISIONS.md#d34-delivery-boundaries).
 The exact machine's compiled CPU path is [removed](#native-cpu-speed-measured-and-removed).
 The Fast engine [compiles busy CPU functions](ARCHITECTURE.md#compiled-cpu-functions)
-behind a developer switch that is off by default, and switching it on is the
-owner's decision. Optional caching and scheduling need a useful
+behind a developer switch that is off by default, and switching it on for
+players is the owner's decision. Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 The [E20 checkpoints](IMPLEMENTATION_PLAN.md#superseded-e20-checkpoints)
@@ -1038,4 +1038,5 @@ a large removable share of emulation-thread time before another exact-model
 attempt. The path was removed instead.
 E20's separate runtime results do not revise these measurements. Neither do
 the Fast engine's compiled functions, which run under a different contract and
-later showed a gain: see the [recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research).
+later showed a gain over that engine's own interpreter: see the
+[recorded outcomes](IMPLEMENTATION_PLAN.md#recorded-outcomes-of-execution-research).
