@@ -2288,7 +2288,8 @@ two fixed profiles in the product core are:
 Fast 6 added a check for interrupts from a running RSP before Status writes
 or ERET change whether the CPU can take them. Fast 7 synchronizes there only
 if the RSP owes a word that the CPU or a device could notice or that depends on
-one, other than a DPC_CURRENT read. Fast 5 added synchronization before a CPU write to MI_INTR_MASK.
+one, other than a DPC_CURRENT read. Fast 5 added synchronization before a CPU
+write to MI_INTR_MASK.
 The fixed costs are unchanged. Older Fast states and movies need their original
 profile. Exact remains at version 1.
 
