@@ -91,32 +91,45 @@ fn check_both_graphs_once_and_include_changed_patch_entries() -> Result<()> {
 #[test]
 fn source_review_is_independent_of_the_database_and_rejects_duplicate_sources() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let (name, version, path) = PATCHED_SOURCES[0];
-    let dir = temp.path().join(path);
-    fs::create_dir_all(&dir)?;
-    fs::write(dir.join("lib.rs"), b"fixed")?;
-    let tree = source_tree_sha256(&dir)?;
-    let reviews = [Review {
-        name,
-        version,
-        tree: &tree,
-        entries: &[],
-    }];
-    let local = json!({"name":name,"version":version,"source":null});
-    let registry = json!({"name":name,"version":version,"source":"registry"});
-    let sources = std::slice::from_ref(&local);
-    check_sources(temp.path(), sources, &reviews)?;
-    assert!(check_sources(temp.path(), sources, &[]).is_err());
-    assert!(patch_findings(temp.path(), &reviews).is_err());
-    for graph in [
-        vec![],
-        vec![registry.clone()],
-        vec![registry, local.clone()],
-    ] {
-        assert!(check_sources(temp.path(), &graph, &reviews).is_err());
+    let mut trees = Vec::new();
+    for (_, _, path) in PATCHED_SOURCES {
+        let dir = temp.path().join(path);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("lib.rs"), path)?;
+        trees.push(source_tree_sha256(&dir)?);
     }
-    fs::write(dir.join("lib.rs"), b"changed")?;
-    assert!(check_sources(temp.path(), sources, &reviews).is_err());
+    let reviews = PATCHED_SOURCES
+        .iter()
+        .zip(&trees)
+        .map(|(&(name, version, _), tree)| Review {
+            name,
+            version,
+            tree,
+            entries: &[],
+        })
+        .collect::<Vec<_>>();
+    let sources = PATCHED_SOURCES
+        .iter()
+        .map(|(name, version, _)| json!({"name":name,"version":version,"source":null}))
+        .collect::<Vec<_>>();
+    check_sources(temp.path(), &sources, &reviews)?;
+    assert!(check_sources(temp.path(), &sources, &reviews[1..]).is_err());
+    assert!(patch_findings(temp.path(), &reviews).is_err());
+    for (index, (_, _, path)) in PATCHED_SOURCES.iter().enumerate() {
+        let mut registry = sources.clone();
+        registry[index]["source"] = json!("registry");
+        let mut absent = sources.clone();
+        absent.remove(index);
+        let mut duplicate = registry.clone();
+        duplicate.push(sources[index].clone());
+        for graph in [absent, registry, duplicate] {
+            assert!(check_sources(temp.path(), &graph, &reviews).is_err());
+        }
+        let file = temp.path().join(path).join("lib.rs");
+        fs::write(&file, b"changed")?;
+        assert!(check_sources(temp.path(), &sources, &reviews).is_err());
+        fs::write(&file, path)?;
+    }
     Ok(())
 }
 
