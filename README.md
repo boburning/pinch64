@@ -2,8 +2,8 @@
 
 Pinch64 is an open-source **Nintendo 64 emulator** written in Rust. It runs your
 own games offline without an account or a BIOS. Our long-term goal is to
-turn the same cartridge image into a native build that runs game code
-directly on your computer.
+run each game's own code natively on your computer, from the same cartridge
+image.
 
 **Early preview.** The standalone player and RetroArch core are available
 for Windows and Linux (x64). Expect bugs, slowdowns and audio gaps.
@@ -48,8 +48,14 @@ saves progress, it must survive a restart.
 ## From emulation to native builds
 
 The emulator runs your game without a separate port or decompilation.
-Pinch64 has committed to [per-game native builds (D33)](docs/DECISIONS.md#december-26-committed-direction).
-This work is experimental and starts with a small selection of games.
+Pinch64 is committed to scalable, correct, performant native execution of games'
+own code and to program understanding that can be reused across games.
+Its [current main route](docs/DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+is the emulator compiling a game's busy functions while it plays, needing nothing
+prepared for each game. That is experimental, no released build includes it, and
+it does not fix the final design.
+[Per-game native builds](docs/DECISIONS.md#december-26-committed-direction) were
+the earlier main route and continue as research on a small selection of games.
 Outside the player, research tools analyze recorded runs, map game functions and
 [compile them ahead of time](tools/bench/README.md#compile-a-native-function-plan).
 An interpreter handles the remaining code. To check the result, researchers

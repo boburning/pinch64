@@ -624,6 +624,8 @@ package. No automatic distribution is authorized here. A per-game factory is
 authorized only as the headless research test of
 [D33](DECISIONS.md#d33-delivery-boundaries), which publishes no code map, patch
 or route derived from a commercial ROM. The [December 26 amendment](DECISIONS.md#december-26-committed-direction) does not change that.
+The [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+defers routine expansion of that catalogue.
 
 ## Validation corpus
 

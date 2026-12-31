@@ -334,7 +334,9 @@ each stepped request contributes its input and trace, including guest audio befo
 ## Native builds
 
 Native builds ([D33](DECISIONS.md#d33-delivery-boundaries)) compile a game's
-functions ahead of time for the base runtime. D33 leaves enhancements for built
+functions ahead of time for the base runtime. Since
+[December 31](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+they are research and no longer the main route. D33 leaves enhancements for built
 games open until their evidence exists, so this section adds none and decides
 none. The notes below say how the existing roadmap bears on that later
 decision.
