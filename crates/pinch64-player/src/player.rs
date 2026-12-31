@@ -1619,6 +1619,40 @@ impl Output {
 }
 
 impl Exchange {
+    // A v2 movie holds a signed byte per axis per request. Quantize before
+    // applying it: with unread motion, clipping only the recorded copy can
+    // change the next READ. Ordinary play keeps the full host range.
+    fn apply_mouse(
+        &self,
+        session: &mut CartridgeSession,
+        ports: &mut [Option<ControllerState>; 4],
+        recording: bool,
+    ) -> Option<(usize, ControllerState)> {
+        let port = session.machine().mouse_port()?;
+        ports[port] = None;
+        let mut pending = self.mouse.lock().unwrap();
+        let mut input = *pending;
+        if recording {
+            input.x = input.x.clamp(-128, 127);
+            input.y = input.y.clamp(-128, 127);
+        }
+        // A partially finished tick can refuse input. Only consume a
+        // delta once accepted, and never hold the lock across guest work.
+        if !session.move_mouse(input) {
+            return None;
+        }
+        pending.x = 0;
+        pending.y = 0;
+        recording.then_some((
+            port,
+            ControllerState {
+                buttons: input.buttons,
+                x: input.x as i8,
+                y: input.y as i8,
+            },
+        ))
+    }
+
     fn observation(&self) -> std::sync::MutexGuard<'_, Output> {
         self.output.lock().unwrap_or_else(|poisoned| {
             // Never expose a partially published result to an observer. The
@@ -2462,6 +2496,21 @@ impl Player {
 
     /// Publish relative host pixels (down positive) and held buttons.
     pub fn mouse_motion(&self, dx: i32, dy: i32, left: bool, right: bool) {
+        let mut output = self.exchange.observation();
+        let playing = output.phase == Phase::Playing && output.pending == Pending::None;
+        if let Some(movie) = &mut output.playback {
+            let Some(input) = &mut movie.practice else {
+                return;
+            };
+            if !playing {
+                return;
+            }
+            // Don't turn a menu click into a guest button press.
+            input.mouse_ready |= !left && !right;
+            if !input.mouse_ready {
+                return;
+            }
+        }
         let mut pending = self.exchange.mouse.lock().unwrap();
         pending.x = pending.x.saturating_add(dx);
         pending.y = pending.y.saturating_sub(dy);
@@ -2469,7 +2518,24 @@ impl Player {
     }
 
     pub fn release_mouse(&self) {
-        *self.exchange.mouse.lock().unwrap() = Default::default();
+        self.release_mouse_with_motion(0, 0);
+    }
+
+    /// Keep motion collected before release for the next recording request,
+    /// even if the pause has reached the worker before the UI.
+    pub fn release_mouse_with_motion(&self, dx: i32, dy: i32) {
+        let mut output = self.exchange.observation();
+        if let Some(input) = output.playback.as_mut().and_then(|m| m.practice.as_mut()) {
+            input.mouse_ready = false;
+        }
+        let mut pending = self.exchange.mouse.lock().unwrap();
+        if output.movie == MovieStatus::Recording {
+            pending.x = pending.x.saturating_add(dx);
+            pending.y = pending.y.saturating_sub(dy);
+            pending.buttons = 0;
+        } else {
+            *pending = Default::default();
+        }
     }
 
     pub fn set_pak(&mut self, port: usize, requested: PakPreference) {
@@ -2869,6 +2935,7 @@ impl Player {
         }
         self.request += 1;
         if starts_session {
+            *self.exchange.mouse.lock().unwrap() = Default::default();
             #[cfg(test)]
             output.room_trace.clear();
             self.session += 1;
@@ -5069,6 +5136,7 @@ impl Active {
     }
 
     fn restart(&mut self, exchange: &Exchange) {
+        *exchange.mouse.lock().unwrap() = Default::default();
         self.session.reset();
         self.settled();
         self.progress.restarted();
@@ -5527,16 +5595,7 @@ impl Active {
             self.stop_movie(exchange);
         }
         self.session.set_wider_view(wider);
-        if let Some(port) = self.session.machine().mouse_port() {
-            ports[port] = None;
-            // A partially finished tick can refuse input. Only consume a
-            // delta once accepted, and never hold the lock across guest work.
-            let mut pending = exchange.mouse.lock().unwrap();
-            if self.session.move_mouse(*pending) {
-                pending.x = 0;
-                pending.y = 0;
-            }
-        }
+        let mouse = exchange.apply_mouse(&mut self.session, &mut ports, self.movie.is_some());
         let said = self.session.machine().voice_unit_port().and_then(|port| {
             ports[port] = None;
             exchange.observation().voice.apply(&mut self.session)
@@ -5580,11 +5639,17 @@ impl Active {
             None
         };
         if let Some(movie) = &mut self.movie {
+            let mut recorded = ports;
+            if let Some((port, sample)) = mouse {
+                recorded[port] = Some(sample);
+            }
             // Trace every request before presentation can skip or replace a picture.
             let stop = halted
                 || self.session.halted().is_some()
                 || match frame.clone().map(PendingScanout::finish).transpose() {
-                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches, said),
+                    Ok(image) => {
+                        movie.record(&self.session, recorded, image.as_ref(), &batches, said)
+                    }
                     Err(_) => true,
                 };
             if stop {

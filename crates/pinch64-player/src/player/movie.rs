@@ -73,6 +73,7 @@ pub(super) struct Recording {
     directory: PathBuf,
     number: u32,
     script: Recorder,
+    devices: pinch64_host::movie::Devices,
     cartridge: Cartridge,
     render: Render,
     timing: Timing,
@@ -149,6 +150,7 @@ impl PlaybackOutput {
 pub(super) struct PracticeInput {
     keys: u32,
     keys_ready: bool,
+    pub(super) mouse_ready: bool,
     pads_ready: [bool; 4],
     ports: Ports,
 }
@@ -225,9 +227,6 @@ impl Recording {
         root: &Path,
         wider: bool,
     ) -> Result<Self, MovieStatus> {
-        if session.machine().mouse_port().is_some() {
-            return Err(MovieStatus::Mouse);
-        }
         if session.cheats().is_some() {
             return Err(MovieStatus::Cheats);
         }
@@ -295,6 +294,10 @@ impl Recording {
         Ok(Self {
             directory,
             number,
+            devices: pinch64_host::movie::Devices {
+                mouse: session.machine().mouse_port().map(|p| p as u8 + 1),
+                ..Default::default()
+            },
             script: Recorder::new(&program, &start),
             cartridge: Cartridge::of(image),
             render,
@@ -359,7 +362,7 @@ impl Recording {
             &self.timing,
             &script,
             Default::default(),
-            &Default::default(),
+            &self.devices,
             self.voice.as_ref(),
             &[],
             Default::default(),

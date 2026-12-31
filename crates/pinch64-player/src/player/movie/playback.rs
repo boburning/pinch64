@@ -105,11 +105,8 @@ fn parse(text: &str, timing: &Timing) -> Result<Movie, MovieStatus> {
     if movie.core() != schema {
         return Err(WrongVersion);
     }
-    if movie.devices().mouse.is_some() {
-        return Err(Mouse);
-    }
     if movie.drive().is_some()
-        || movie.devices() != &Default::default()
+        || !movie.devices().bio_sensors.is_empty()
         || !movie.paks().is_empty()
         || movie.cheats().is_some()
         || movie.halt().is_some()
@@ -162,9 +159,6 @@ impl Playback {
         if !plain(root, true) || !plain(&dir, true) {
             return Err(Unreadable);
         }
-        if game.machine().mouse_port().is_some() {
-            return Err(Mouse);
-        }
         let bytes = read(dir.join("input.movie"), MAX_BYTES)?;
         let timing = Timing::of(&game.requested_engine().timing_profile());
         let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?, &timing)?;
@@ -173,6 +167,9 @@ impl Playback {
         let scale = game.render_scale().ok_or(MovieStatus::Renderer)?;
         if movie.render() != Render::Scale(scale.factor()) {
             return Err(WrongHardware);
+        }
+        if movie.devices().mouse != game.machine().mouse_port().map(|p| p as u8 + 1) {
+            return Err(Mouse);
         }
         let (script, voice, _, lines) = movie.into_parts();
         let port = voice.as_ref().map(|unit| usize::from(unit.port - 1));
@@ -257,7 +254,7 @@ impl Playback {
                     _,
                 ) => return Err(TransferPak),
                 (Some(Pak::Rumble), PakChoice::Rumble) => Some(Accessory::RumblePak),
-                (None, PakChoice::NoPak | PakChoice::Voice) => None,
+                (None, PakChoice::NoPak | PakChoice::Voice | PakChoice::Mouse) => None,
                 _ => return Err(WrongHardware),
             };
         }
@@ -308,6 +305,11 @@ impl Playback {
         {
             return Err(WrongHardware);
         }
+        if let Some(port) = game.machine().mouse_port()
+            && !session.attach_mouse(port)
+        {
+            return Err(Mouse);
+        }
         session.set_engine(game.requested_engine());
         let renderer =
             pinch64_host::Renderer::scaled(RdpDevice::Own, hardware.expansion_pak, scale)
@@ -335,8 +337,7 @@ impl Playback {
                 PakChoice::Transfer => {
                     Some(Accessory::TransferPak(transfer_pak(source, port)?.cloned()))
                 }
-                PakChoice::Voice | PakChoice::NoPak => None,
-                PakChoice::Mouse => return None,
+                PakChoice::Voice | PakChoice::NoPak | PakChoice::Mouse => None,
             };
         }
         let mut session = Self::disposable(
@@ -370,7 +371,18 @@ impl Playback {
     ) -> Result<Instant, MovieStatus> {
         let index = self.verifier.matched();
         let before = self.session.machine().observe_cpu().time.ticks();
-        let ports = self.script.ports_at(u64::from(index));
+        let mut ports = self.script.ports_at(u64::from(index));
+        if let Some(port) = self.session.machine().mouse_port() {
+            let sample = ports[port].take().unwrap_or_default();
+            if !self.session.move_mouse(pinch64_host::MouseInput {
+                buttons: sample.buttons & pinch64_host::MOUSE_BUTTONS,
+                x: sample.x.into(),
+                y: sample.y.into(),
+            }) && sample != ControllerState::default()
+            {
+                return Err(Differs(index));
+            }
+        }
         if let Some(port) = self.session.machine().voice_unit_port()
             && ports[port].is_some()
         {
@@ -497,6 +509,7 @@ fn practice_step(
         ports[port] = None;
     }
     let before = session.machine().observe_cpu().time.ticks();
+    exchange.apply_mouse(session, &mut ports, false);
     let result = session.run_field_with_ports(ports);
     session.finish_drawing();
     if session.halted().is_some() {
@@ -601,6 +614,7 @@ pub(in crate::player) fn watch(
     };
     {
         let mut output = exchange.observation();
+        *exchange.mouse.lock().unwrap() = Default::default();
         output.playback = Some(PlaybackOutput {
             total: movie.verifier.requests() as u32,
             pictures: readback::Pictures::cleared(),
@@ -639,6 +653,7 @@ pub(in crate::player) fn watch(
                 clock = Clock::normal();
                 deadline = Instant::now();
                 let mut output = exchange.observation();
+                *exchange.mouse.lock().unwrap() = Default::default();
                 output.timeline += 1;
                 let m = output.playback.as_mut().unwrap();
                 m.practice = attempt.as_ref().map(|_| PracticeInput::default());
@@ -678,6 +693,7 @@ pub(in crate::player) fn watch(
                     m.failed = false;
                 }
                 if let Some(input) = &mut m.practice {
+                    *exchange.mouse.lock().unwrap() = Default::default();
                     *input = PracticeInput::default();
                 }
                 output.phase = if paused {
@@ -748,6 +764,7 @@ pub(in crate::player) fn watch(
             if output.playback.take().is_some_and(|movie| movie.observed) {
                 output.timeline += 2;
             }
+            *exchange.mouse.lock().unwrap() = Default::default();
             output.movie = result;
             output.phase = Phase::Paused;
             output.pending = Pending::None;
