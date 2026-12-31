@@ -581,7 +581,7 @@ impl Pi {
     ) -> bool {
         match save {
             None => Self::save_window_word(address),
-            Some(ParallelSave::Flash(flash)) => flash.array_tail_word(address),
+            Some(ParallelSave::Flash(flash)) => flash.ignores_store(address),
             Some(ParallelSave::Sram(sram)) => Self::linear_sram_open_word(address, sram.len()),
         }
     }

@@ -161,6 +161,15 @@ impl Flash {
             && matches!(self.mode, Mode::Array)
     }
 
+    // A chip in Read Array or Silicon ID mode decodes only the command
+    // register, so it ignores a word stored below it (pinned ares
+    // flash.cpp piWriteHalf). Status and page modes use such a store.
+    pub(crate) fn ignores_store(&self, address: PhysicalAddress) -> bool {
+        self.array_tail_word(address)
+            || matches!(self.mode, Mode::Array | Mode::SiliconId)
+                && Self::offset(address.0).is_some_and(|offset| offset + 4 <= COMMAND)
+    }
+
     pub(crate) fn read_word(&mut self, address: PhysicalAddress) -> Option<u32> {
         if self.array_tail_word(address) {
             return Some(0);
@@ -516,6 +525,31 @@ mod tests {
         assert_eq!(flash.read_word(PhysicalAddress(0x0fff_fffe)), None);
         let mut mx = Flash::new(super::Model::Mx29l1100, Box::new([0x55; FLASH_BYTES]));
         assert_eq!(mx.read_word(PhysicalAddress(0x0804_002c)), None);
+    }
+
+    #[test]
+    fn only_modes_without_a_store_effect_ignore_one() {
+        let base = PhysicalAddress(0x0800_0000);
+        for model in [super::Model::Matsushita, super::Model::Mx29l1100] {
+            // Read Array, Silicon ID, Status and page modes. Macronix
+            // enters Status on the second D2.
+            for (command, ignored) in [
+                (0xf000_0000, true),
+                (0xe100_0000, true),
+                (0xd200_0000, false),
+                (0xb400_0000, false),
+            ] {
+                let mut flash = Flash::new(model, Box::new([0x55; FLASH_BYTES]));
+                for _ in 0..2 {
+                    let cir = PhysicalAddress(0x0801_0000);
+                    assert!(flash.write_word(cir, command, GuestTime::from_ticks(0)));
+                }
+                assert_eq!(flash.ignores_store(base), ignored, "{command:08x}");
+                assert_eq!(flash.ignores_store(PhysicalAddress(0x0800_fffc)), ignored);
+                assert!(!flash.ignores_store(PhysicalAddress(0x0800_fffe)));
+                assert!(!flash.ignores_store(PhysicalAddress(0x0801_0000)));
+            }
+        }
     }
 
     #[test]

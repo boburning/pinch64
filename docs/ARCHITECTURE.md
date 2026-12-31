@@ -454,7 +454,7 @@ from a register being reserved or write-only.
 | [AI](#cartridge-audio-dma) 18/1c, LEN outside RAM including carry, LEN/DACRATE/BITRATE underclocking a buffer, unsupported phase changes | Documented DMA and serial clocks. Unknown invalid-span samples, unused registers, underclocked output and paused or empty-entry phase. |
 | [PI](#pi-and-cartridge-saves) 3c, writes to 34/38, busy CART_ADDR and length reads or DRAM_ADDR outside ROM upload, refused PIO and DMA | Unknown transient readback and arbitration. [PI DMA](../crates/pinch64-core/src/pi.rs) rejects odd save or outbound lengths, outbound non-save DRAM misalignment to eight bytes, RAM outside a linear layout, unselected RAM on an inactive chip bus or at the end of the 24-bit address, rejected page or device spans and unserved directions. Documented DMA does not establish bytes beyond the selected device. |
 | ROM, SRAM, IS-Viewer and disk accesses outside [board-specific operations](#direct-cartridge-execution-test), including DMA contention, viewer DMA and boundary crossings | Unknown board response or bus ownership. Only explicitly decoded empty regions use PI open bus. |
-| [Flash](../crates/pinch64-core/src/flash.rs) outside array, page, ID or status bounds, stores outside page/status and command port, commands outside 3c/4b/78/a5/b4/d2/e1/f0 or refused erase/program | Unknown model-dependent command and busy behavior. See [save protocols](#pi-and-cartridge-saves). |
+| [Flash](../crates/pinch64-core/src/flash.rs) outside array, page, ID or status bounds, stores outside the command port, page and status modes and [ignored array or ID words](#pi-and-cartridge-saves), commands outside 3c/4b/78/a5/b4/d2/e1/f0 or refused erase/program | Unknown model-dependent command and busy behavior. See [save protocols](#pi-and-cartridge-saves). |
 | [SummerCart64](../crates/pinch64-core/src/sc64.rs) store across 64 KiB, inaccessible buffer, AUX, rejected command or argument, writable ROM and readback of guest-written SDRAM | Documented writable storage requires retaining and routing board data. Unknown replies outside the [implemented board protocol](#direct-cartridge-execution-test). |
 | [SI](#cartridge-si-eeprom-and-controller-pak) reads except 00/18, writes except 00/04/10/18, wrong PIF target, misaligned or unbacked frame, refused overlaps | Documented 64-byte transfer and measured busy/error paths. Unknown other strobes, data and ordering. |
 | [Direct PIF](#direct-pif-ram-access) unwritten words from 24 onward, pending DMA conflicts, unsupported control bits or CIC challenge, incomplete configuration, malformed or unsupported [Joybus frames](#pif-layout-and-command-execution) | Documented serial processing. Unknown unwritten bytes, packet overlap, wrap, missing command or unsupported device replies. Includes rejected peripheral command, address, length and check bytes (EEPROM, RTC block 3, Pak and [voice](#voice-recognition-unit)). |
@@ -4285,7 +4285,15 @@ supports the 128 KiB boundary. Physical out-of-range data is unverified.
 [SummerCart64](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L174-L211)
 selects no flash there, so its wiring can yield the open-bus pattern.
 Neither result implies a present EverDrive at `0x0804002c`. Other modes,
-Macronix, in-array stores and DMA retain their existing limits.
+Macronix and DMA retain their existing limits there.
+
+On both chips, Read Array and Silicon ID modes also ignore a programmed
+word that lies wholly in `0x08000000–0x0800ffff`, below the command
+register. It uses the same Domain 2 latch, and a read after its release returns
+the array or ID again. The same ares write path drops it. libdragon's SRAM
+probe depends on this: on a FlashRAM board it stores a test pattern at
+`0x08000000` and must not find it again. Array offsets from `0x10004` stay
+outside the covered stores.
 
 Flash DMA requires even lengths and follows the SRAM rules above for
 unaligned RDRAM in both directions. A retail game reads a 128-byte page
