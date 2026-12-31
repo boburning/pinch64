@@ -36,6 +36,8 @@ mod diagnostics;
 mod drop_site;
 mod exit_after;
 mod feedback;
+#[cfg(test)]
+mod flashing_tests;
 mod folders;
 mod gamepad;
 mod keyboard;
@@ -1564,13 +1566,63 @@ impl Desktop {
     /// is taken back or the game ends.
     fn follow_flashing(&mut self, ui: &AppWindow, phase: Phase) {
         if phase != Phase::Home && self.player.display().soften_flashing {
-            self.flashing
-                .get_or_insert_with(|| (Instant::now(), Limiter::default()));
+            self.flashing.get_or_insert_with(|| {
+                let mut limiter = Limiter::default();
+                // Count the first rise from a cleared game image.
+                if self.picture.is_none() {
+                    limiter.blank(0.);
+                }
+                (Instant::now(), limiter)
+            });
         } else if self.flashing.take().is_some()
             && let Some(picture) = &self.picture
         {
             // The one on screen can be dimmed.
             ui.set_game_image(Image::from_rgba8(picture.clone()));
+        }
+    }
+
+    fn assign_picture(
+        &mut self,
+        ui: &AppWindow,
+        next: &mut Observation,
+        elapsed: impl FnOnce(Instant) -> Duration,
+    ) {
+        let previous = self.view.revision;
+        let current = next.revision;
+        let retired = next.phase == Phase::Home
+            || (current.session, current.timeline) != (previous.session, previous.timeline);
+        self.follow_flashing(ui, next.phase);
+        let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
+        match delivery {
+            FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
+                let wider = frame.wider;
+                if let Some(image) = video::convert(frame) {
+                    self.picture_wider = wider;
+                    ui.set_game_wider(wider);
+                    self.picture = Some(image.clone());
+                    let shown = match &mut self.flashing {
+                        Some((since, limiter)) => {
+                            limiter.show(image, elapsed(*since).as_secs_f64())
+                        }
+                        None => image,
+                    };
+                    ui.set_game_image(Image::from_rgba8(shown));
+                } else {
+                    self.picture = None;
+                    ui.set_game_image(Image::default());
+                    self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
+                }
+            }
+            FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
+            _ => {
+                self.picture = None;
+                ui.set_game_image(Image::default());
+                // A game can flash by turning its picture off, too.
+                if let Some((since, limiter)) = &mut self.flashing {
+                    limiter.blank(elapsed(*since).as_secs_f64());
+                }
+            }
         }
     }
 
@@ -1612,42 +1664,7 @@ impl Desktop {
             ui.set_archive_key(next.revision.request.to_string().into());
             ui.set_members(ModelRc::new(VecModel::from(rows)));
         }
-        let previous = self.view.revision;
-        let current = next.revision;
-        let retired = next.phase == Phase::Home
-            || (current.session, current.timeline) != (previous.session, previous.timeline);
-        self.follow_flashing(ui, next.phase);
-        let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
-        match delivery {
-            FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
-                let wider = frame.wider;
-                if let Some(image) = video::convert(frame) {
-                    self.picture_wider = wider;
-                    ui.set_game_wider(wider);
-                    self.picture = Some(image.clone());
-                    let shown = match &mut self.flashing {
-                        Some((since, limiter)) => {
-                            limiter.show(image, since.elapsed().as_secs_f64())
-                        }
-                        None => image,
-                    };
-                    ui.set_game_image(Image::from_rgba8(shown));
-                } else {
-                    self.picture = None;
-                    ui.set_game_image(Image::default());
-                    self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
-                }
-            }
-            FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
-            _ => {
-                self.picture = None;
-                ui.set_game_image(Image::default());
-                // A game can flash by turning its picture off, too.
-                if let Some((since, limiter)) = &mut self.flashing {
-                    limiter.blank(since.elapsed().as_secs_f64());
-                }
-            }
-        }
+        self.assign_picture(ui, &mut next, |since| since.elapsed());
         if next.phase == Phase::Home
             && self.view.phase != Phase::Home
             && ui.window().is_fullscreen()
