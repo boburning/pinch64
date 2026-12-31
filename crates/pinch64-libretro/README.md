@@ -483,7 +483,7 @@ to load older states, so save in the game too before you update.
 Through Preview 17, loading a cartridge state required the same core
 sources and features. Preview 18 added support for ordinary loads across
 builds with the same layout. **This build can't load cartridge states from
-Preview 18 or earlier** because the layout has changed. Ordinary in-game
+Preview 24 or earlier** because the layout has changed. Ordinary in-game
 saves are separate.
 
 A state of a program loaded without a cartridge image depends on that

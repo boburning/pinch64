@@ -190,6 +190,11 @@ fn seeded_device_snapshots_continue_like_uninterrupted_execution() {
 /// and DMA, audio and video under way.
 #[test]
 fn a_state_of_an_earlier_version_goes_on_under_this_one() {
+    assert_eq!(
+        (CONTINUES, PROFILE),
+        (4, 6),
+        "check that stored state means the same in every version from CONTINUES"
+    );
     let mut cut = 0;
     for budget in [0, 40, 700, 5000] {
         let (mut reference, start) = guest(&mut Rng(0x2634), Engine::Fast);

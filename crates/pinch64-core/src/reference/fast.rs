@@ -96,7 +96,7 @@ pub enum Engine {
 }
 
 /// Names the timing below, which a snapshot continues under. Any change to it
-/// needs a new number.
+/// needs a new number, and a new look at [`CONTINUES`].
 const PROFILE: u8 = 6;
 /// The earliest version whose states this one goes on from, under its own
 /// timing. Versions 5 and 6 changed when the RSP and the devices catch up, not

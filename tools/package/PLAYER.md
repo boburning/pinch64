@@ -35,7 +35,7 @@ If something doesn't start, see [what you need](#what-you-need) and
 ## Coming from an older version
 
 Save in the game before you update. This version can't load save states from
-Preview 20 or earlier. [Keep progress safe](#keep-progress-safe) has the details.
+Preview 24 or earlier. [Keep progress safe](#keep-progress-safe) has the details.
 
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
@@ -223,7 +223,7 @@ a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
 Save in the game before you upgrade. **This version can't load save states
-from Preview 20 or earlier.** The layout of the saved console state has changed.
+from Preview 24 or earlier.** The layout of the saved console state has changed.
 Keep the old version's executable and a full copy of its stopped profile if you
 rely on those states. Ordinary in-game saves are separate.
 Versions can load states from other builds with the same layout, but
