@@ -393,10 +393,80 @@ Publish a clear reason in the host workflow when capabilities conflict.
 
 ## Modeled machine profiles
 
+- [Unsupported guest operations](#unsupported-guest-operations)
 - [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
 - Kernel CPU: [exceptions and COP0](#kernel-address-error-test-profile), [coprocessors and floating point](#coprocessor-execution), [TLB, caches and LL/SC](#translation-caches-and-reservations)
 - Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [CPU timing](#cartridge-cpu-timing), [SP DMA timing](#sp-dma-timing), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
 - Cartridge I/O: [SI and Joybus](#cartridge-si-eeprom-and-controller-pak), [AI](#cartridge-audio-dma), [VI](#cartridge-video-interface), [host session](#cartridge-host-session)
+
+### Unsupported guest operations
+
+This index groups the three unsupported exits in [execution.rs](../crates/pinch64-core/src/execution.rs)
+by decoder and failed condition. Offsets are hexadecimal bytes after mirror
+decoding. Each row includes aliases and the instructions that use the same
+bus operation (including COP1 transfers). **Unknown** means no reliable
+answer for the stopped case in the linked sources. **Measured** refers to
+the specific probe cited in the linked section. **Documented** describes
+the hardware operation even when the profile lacks the state to perform it.
+An exception delivered to guest code, a request to publish graphics,
+a diagnostic capture error and a fallback to reference execution are
+separate outcomes. [Boot](../crates/pinch64-core/src/boot.rs) selects
+devices and initial state. Its unsupported exits in tests exercise these
+same paths.
+
+#### CPU instruction stops
+
+See [reference.rs](../crates/pinch64-core/src/reference.rs) and the
+[VR4300 instruction and exception sources](#kernel-address-error-test-profile)
+(NEC U10504EJ7V0UM00, chapters 5, 6, 11 and 16).
+
+| Instruction or condition | Console evidence and remaining limit |
+| --- | --- |
+| Signed DIV with conflicting divisor signs near either digit threshold | Measured alternating quotient patterns in [Thar0's data](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/README.md#L37-L63). Unknown endpoint rounding with incoming dividend bits. |
+| BLTZAL, BLTZALL or BGEZALL using r31 as source, direct J/JAL crossing regions in a slot, another transfer needing a slot or ERET in a displaced slot | Unknown source/link order, target high bits or restart state. [Measured adjacent cases](#coprocessor-execution) include BGEZAL sampling the old r31 and two nested transfers. |
+| Unsupported fixed fields or selectors of SPECIAL (including jumps, shifts, SYNC, arithmetic and HI/LO), COP0/1/2 moves, controls, branches, arithmetic or conversions | Unknown for encodings left undefined by NEC. Reserved selectors already delivering RI or a floating-point exception are excluded. See [coprocessor decoding](#coprocessor-execution). |
+| FR clear, C.cond.D with odd fs or ft | Unknown. NEC leaves the pair undefined. The linked Nemu comparisons cover even pairs. |
+| CU2 enabled, operations outside latch moves and the two recognized RI cases, including LWC2/LDC2/SWC2/SDC2 | Unknown bus and latch effects. [Measured unusable exceptions](#coprocessor-execution) only cover the disabled path for these transfers. |
+| [COP0](../crates/pinch64-core/src/cop0.rs) doubleword moves of Index, PageMask, Config, WatchLo/Hi and DMTC0 Wired, rejected Status bits, MTC0 changing Config BE/EP or enabling a watch above 32 physical bits | Unknown doubleword results on narrow registers and rejected bit combinations. Documented configuration and address comparisons require bus modes or watch bits outside the model (NEC ch. 6). |
+| [TLB](#translation-caches-and-reservations) TLBR before installation, TLBWR with Random above 31, TLBP with competing matches or noncontiguous mask, translation matching a noncontiguous mask, narrow ERL low segment with nonzero upper bits | Unknown reset contents, entry choice, probe result or translation. A normal multiple-match translation takes the separate shutdown path. |
+| CACHE outside 00/01/04/05/08/09/0d/10/11/14/15/18/19, uncached aliases outside the [specified index and KSEG1 cases](#translation-caches-and-reservations), I Fill/Hit Write Back under Repeat, dirty replacement or Create Dirty Exclusive without suitable backing | NEC ch. 11 documents line movement for ordinary cacheable memory. Unknown for other selectors, uncached targets or conflicting bus modes. Exact checks backing before modifying the line. Fast has its own [cache model](#fast-engine). |
+
+#### Address and device stops
+
+The [memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+documents the device windows. Unknown responses include every remaining
+hole, absent device, unhandled mirror and rejected access width after
+the handlers below, including DPS. No general open-bus value follows
+from a register being reserved or write-only.
+
+| Access | Console evidence and remaining limit |
+| --- | --- |
+| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Unknown instruction data or bus arbitration. Data-only replies do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
+| Cached data miss without a readable line, dirty eviction without a writable line, cached chip-register store, LL/LLD/SC/SCD or reverse-endian transfer outside eligible RAM | [Documented](#translation-caches-and-reservations) RAM fills, writebacks, reservation and lane selection. Unknown device side effects, atomicity and line data elsewhere. |
+| LD/SD, LDL/LDR/SDL/SDR and partial transfers beyond the [supported RAM and device lanes](#direct-cartridge-execution-test), including a second word outside RAM | Unknown beat selection or reply. Word and narrow accesses can reach different devices. A word result alone cannot supply the other lanes. |
+| [MI](#mi-and-dpc) MODE EBUS commands, Upper on uncovered RAM or chip loads, Upper with Repeat merge stores, Repeat on instruction transfers, unanswered misses, unsupported register or row spans and unbacked second words | Documented EBUS accesses the ninth bits. Their transfer rules are missing. Measured inconsistent Repeat fills and unknown consumption or lane routing outside the linked probes. |
+| [RDRAM](#rdram-and-ri) inactive bus, broadcast reads, Row accesses beyond the directed word, directed Delay, invalid broadcast setup or delay, unwritten register stores, current programming outside chip routing | Documented chip selection and reset protocol. Unknown row contents, analog calibration or response outside that protocol. The linear profile stops beyond installed RAM. |
+| RI MODE reset after Delay, 14 read/write, 18 read, 1c read/write | [Documented](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302) reset, error flags and bank state. Device reset timing, all error sources and open rows are missing. Unknown latency control at 14. The source labels burst-size effects speculation. |
+| [SP](#rsp-and-sp) PC write while running, BIST, programming DMA addresses or lengths with a full queue, conflicting DMA and DPC access | Unknown running redirect, test result, third request or arbitration. Measured two-entry operation does not establish overflow behavior. |
+| [DPC](#mi-and-dpc) CURRENT/STATUS with uncertain fetch position, writes to CURRENT or counters except CPU CLOCK, stalled or ambiguous START/END, decreasing END below accepted bounds, conflicting STATUS pairs, changing held XBUS or flushing pending work | Unknown fetch-ahead, discard and read-only write effects. Applies also to RSP COP0. See [write_with_window](../crates/pinch64-core/src/dp.rs). |
+| DPC submission or thaw with unavailable command data, unresolved overlap, unrepresentable service time or intake, TMEM, command and sync queues, or memory effects without a renderer | Documented command fetch, drawing, texture loads and sync interrupts. Missing backing, renderer or scheduling capacity prevents preserving those effects. |
+| [VI](#cartridge-video-interface) 38/3c or unsupported non-word transfers | Unknown unused offsets and lane behavior. |
+| [AI](#cartridge-audio-dma) 18/1c, LEN outside RAM including carry, LEN/DACRATE/BITRATE underclocking a buffer, unsupported phase changes | Documented DMA and serial clocks. Unknown invalid-span samples, unused registers, underclocked output and paused or empty-entry phase. |
+| [PI](#pi-and-cartridge-saves) 3c, writes to 34/38, busy CART_ADDR and length reads or DRAM_ADDR outside ROM upload, refused PIO and DMA | Unknown transient readback and arbitration. [PI DMA](../crates/pinch64-core/src/pi.rs) rejects odd save or outbound lengths, outbound non-save DRAM misalignment to eight bytes, uncovered RAM, rejected page or device spans and unserved directions. Documented DMA does not establish bytes beyond the selected device. |
+| ROM, SRAM, IS-Viewer and disk accesses outside [board-specific operations](#direct-cartridge-execution-test), including DMA contention, viewer DMA and boundary crossings | Unknown board response or bus ownership. Only explicitly decoded empty regions use PI open bus. |
+| [Flash](../crates/pinch64-core/src/flash.rs) outside array, page, ID or status bounds, stores outside page/status and command port, commands outside 3c/4b/78/a5/b4/d2/e1/f0 or refused erase/program | Unknown model-dependent command and busy behavior. See [save protocols](#pi-and-cartridge-saves). |
+| [SummerCart64](../crates/pinch64-core/src/sc64.rs) store across 64 KiB, inaccessible buffer, AUX, rejected command or argument, writable ROM and readback of guest-written SDRAM | Documented writable storage requires retaining and routing board data. Unknown replies outside the [implemented board protocol](#direct-cartridge-execution-test). |
+| [SI](#cartridge-si-eeprom-and-controller-pak) reads except 00/18, writes except 00/04/10/18, wrong PIF target, misaligned or unbacked frame, refused overlaps | Documented 64-byte transfer and measured busy/error paths. Unknown other strobes, data and ordering. |
+| [Direct PIF](#direct-pif-ram-access) unwritten words from 24 onward, pending DMA conflicts, unsupported control bits or CIC challenge, incomplete configuration, malformed or unsupported [Joybus frames](#pif-layout-and-command-execution) | Documented serial processing. Unknown unwritten bytes, packet overlap, wrap, missing command or unsupported device replies. Includes rejected peripheral command, address, length and check bytes (EEPROM, RTC block 3, Pak and [voice](#voice-recognition-unit)). |
+
+#### RSP and diagnostic profiles
+
+| Access or instruction | Console evidence and remaining limit |
+| --- | --- |
+| [RSP step](../crates/pinch64-core/src/rsp.rs) in SSTEP with REGIMM or conditional branch, MFC0 SP at ffc, or MFC0/MTC0 DPC | [Documented](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS) wrong branch path possible. Unknown wrapped readback or DPC effect. |
+| RSP jump or branch in a slot, unsupported scalar opcode/function or fixed field, REGIMM except 0/1/16/17, malformed COP0 or COP2 move, COP0 outside c0–15, vector transfers with subtype above 11 | Unknown pipeline and data effects. [Measured legal operations](#rsp-and-sp) do not define these words. All 64 vector compute functions have dispatch entries. SP/DPC refusals above also stop the issuing move, including DPC moves without an attached port. |
+| [M0](#m0-diagnostic-contract) and [M1](#m1-direct-load-diagnostic) outside direct mapping, RAM bounds or the diagnostic decoder, including nested slots, link aliases and operations requiring absent COP0, coprocessors, trap delivery, HI/LO, merge, atomic or cache state | Documented ordinary VR4300 execution or exception delivery (NEC ch. 6 and 16). Reduced profiles lack those facilities. The kernel test and bootstrap likewise stop where no backing device exists. Unknown malformed encodings as above. |
+| [M1](../crates/pinch64-core/src/m1.rs) outside exact VI/AI/SI word offsets, VI reads 0c/14/20/2c, writes 0c/10 or non-profile burst/sync/leap values, AI BITRATE other than 15, disabled/busy nonempty LEN or active control/rate changes, SI outside its single port-1 frame or sequence | Documented programmable video timing and interrupt, audio FIFO and serial devices in the cartridge sections above. The fixed NTSC fixture, single audio buffer and scripted poll deliberately omit them. Unknown invalid DMA and packet cases remain stopped in both profiles. |
 
 ### M0 diagnostic contract
 
@@ -2106,9 +2176,7 @@ below `0x03F00000` that no selected chip answers also reads zero or
 discards the store, per [RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302).
 The retail IPL3 relies on this when it test-writes the next 2 MiB module
 slot to find the end of installed memory. The RI reports such an access
-as a missing acknowledgement, which is not modeled: after the first
-unanswered access, a RI_CURRENT_LOAD read stops with an unsupported exit
-until the next cold boot, instead of returning the no-error value. A data
+as a missing acknowledgement in bit 0 of RI_CURRENT_LOAD. A data
 cache fill of a line that no chip answers fills with zeros, and a dirty
 line's writeback to such space is discarded. Both also count as
 unanswered accesses, including a writeback after the line's chip moved
@@ -2210,8 +2278,12 @@ input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
 reference records the digital selector. Reading RI_CURRENT_LOAD returns
 ones in bits 1 and 2, STOP_R in bit 3, and TSEL[0] in bit 4. The missing
-acknowledgement bit reads zero until a memory access goes unanswered;
-the reference then stops on the read, as described above. RI clock
+acknowledgement bit starts clear. An unanswered CPU transfer as described
+above sets it. Reads preserve it. Any write reaching RI_ERROR (0x04700018)
+clears it. This uses the existing snapshot flag and [RCP word lanes](#direct-cartridge-execution-test). RI_ERROR reads still
+stop because UnexpectedNAck and OverRangeError are untracked. This does
+not add error detection for DMA or change the existing assumptions about
+constant bits in CURRENT_LOAD, marked for verification by N64brew. RI clock
 errors and analog timing remain outside this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
@@ -5352,7 +5424,7 @@ The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
-representing the initial unprogrammed phase. An unanswered chip transfer
+representing the initial unprogrammed phase. A latched missing acknowledgement
 adds `RIACK` and a zero byte. If any refill row is known, append `RIROW`,
 a zero and eight BE u16 values in bank order. Use 0xffff for unknown,
 otherwise the row index within the bank with bit 15 set for a replacement
