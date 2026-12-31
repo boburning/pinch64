@@ -471,6 +471,13 @@ happens without a refusal before it or a load succeeds.
 
 ### States from another version
 
+Cartridge states saved during audio playback also keep the resampler’s
+last four stereo samples and its position between samples. Rewind and
+run-ahead can then continue the same 48 kHz stream. Older cores cannot
+read states with this audio prefix. Loading a compatible state without
+it starts interpolation from silence. Reset and gaps in guest audio
+still clear the history.
+
 A state holds the whole console. An ordinary load accepts a state from another
 version of Pinch64 only if both store the console in the same way, which many
 updates leave alone. The screen then shows **State from another version**. The
@@ -548,8 +555,10 @@ have started with a previously interrupted card. The same card bytes can
 appear just before the game finishes creating a note. To tell these cases
 apart, the core prefixes an automatic checkpoint that needs this check
 with `pinch64/libretro/auto-pak-write/v1` and a zero byte before the
-usual v5 cartridge snapshot. The size limit, padding and save protection
-still apply. Ordinary snapshots keep their existing layout.
+unchanged v5 cartridge snapshot. When present, the audio prefix
+(`pinch64/libretro/audio/v1`, a zero byte and 40 bytes of resampler data)
+comes before both the optional Pak marker and the snapshot. The size
+limit, padding and save protection still apply.
 
 A successful live Pak swap is manual. To override Auto at boot,
 back up the save file and state, choose **memory** and reset before loading.

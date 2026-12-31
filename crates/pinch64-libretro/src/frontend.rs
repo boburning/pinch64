@@ -980,6 +980,10 @@ fn auto_card_warning(
     }
 }
 
+// A cartridge snapshot alone predates frontend audio continuation.
+// Keep the optional prefix outside the guest and the Auto Pak marker.
+const AUDIO_STATE: &[u8] = b"pinch64/libretro/audio/v1\0";
+
 // With an unfinished note, the same card bytes can occur at cold startup
 // and in the middle of a save. Only a checked mount can rule out startup
 // with an already damaged card. Keep this distinction local to libretro.
@@ -1297,9 +1301,20 @@ impl Cartridge {
             self.session.controller_pak(),
         );
         // The reported size stays binding even if the frontend supplies more.
-        if marker.len() + header.len() + machine.len() > self.state_size {
+        let audio = self.resampler.checkpoint();
+        let silent = host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0).checkpoint();
+        let (tag, data): (&[u8], &[u8]) = if audio == silent {
+            (&[], &[])
+        } else {
+            (AUDIO_STATE, &audio)
+        };
+        if tag.len() + data.len() + marker.len() + header.len() + machine.len() > self.state_size {
             return Err("the state outgrew the size reported at load");
         }
+        let (prefix, out) = out.split_at_mut(tag.len());
+        prefix.write_copy_of_slice(tag);
+        let (payload, out) = out.split_at_mut(data.len());
+        payload.write_copy_of_slice(data);
         let (tag, out) = out.split_at_mut(marker.len());
         tag.write_copy_of_slice(marker);
         let (prefix, rest) = out.split_at_mut(header.len());
@@ -1319,6 +1334,16 @@ impl Cartridge {
         if !self.attach_initial_renderer() {
             return Err(StateRefusal::other("the renderer is not ready"));
         }
+        let (resampler, input) = if let Some(rest) = input.strip_prefix(AUDIO_STATE) {
+            let (audio, input) = rest
+                .split_first_chunk()
+                .ok_or_else(|| StateRefusal::other("truncated audio checkpoint"))?;
+            let resampler = host::Resampler::from_checkpoint(CARTRIDGE_SAMPLE_RATE.0, audio)
+                .ok_or_else(|| StateRefusal::other("invalid audio checkpoint"))?;
+            (resampler, input)
+        } else {
+            (host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0), input)
+        };
         let marked = input.strip_prefix(AUTO_WRITE);
         let input = marked.unwrap_or(input);
         let (state, build) = if any_build {
@@ -1394,7 +1419,7 @@ impl Cartridge {
         self.pending_paks = [None; PORTS];
         self.report_paks = true;
         self.cadence = Cadence::default();
-        self.resampler.reset();
+        self.resampler = resampler;
         // The restore rebuilt an attached renderer and its images.
         #[cfg(feature = "rdp")]
         if let Some(presentation) = self.presentation.as_mut() {

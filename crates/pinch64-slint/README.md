@@ -1332,8 +1332,10 @@ to move between cheats.
   the pointer. **Esc** releases it, even if play stalls. Pause, focus loss
   and ending play release it too. Resume to capture again. If relative
   input is unavailable, try local X11 or Windows. Other ports still work.
-  Load states and Continue with the mouse on the same port. For desktop
-  movies or rooms, replace the mouse on Home before starting.
+  Load states, Continue and watch movies with the mouse on the same port.
+  Watching and stepping leave the pointer free. **Practice from here**
+  captures it again. Release both buttons before playing. Rooms still
+  need controllers.
 - For a **Voice Recognition Unit**, choose **Game setup** on Home, then
   the accessory for controller 2, 3 or 4 (usually 4). It replaces that
   controller and its Pak for this window. To move it, clear the old port
@@ -1440,7 +1442,7 @@ even if recording fails or you stop before playing. Check for the saved
 message before closing. If the player cannot confirm a write, check the
 folder. A complete file may already exist. A crash can lose the recording.
 
-Open without cheats or an N64 Mouse, turn off Wider 3D view and use an
+Open without cheats, turn off Wider 3D view and use an
 image with original boot code. Rooms cannot record. See the
 [verification instructions](../pinch64-player/README.md#verify-a-solo-movie)
 for replay with a separate copy of the starting media.

@@ -144,7 +144,7 @@ impl crate::CartridgeImage {
     /// Whether the image leaves the IS-Viewer 64 window free, so that a
     /// launch can attach the board.
     pub fn leaves_is_viewer_window(&self) -> bool {
-        IsViewer::fits_after_rom(self.bytes().len())
+        IsViewer::fits_after_rom(self.rom().len())
     }
 }
 
@@ -159,7 +159,7 @@ impl Machine {
             .cartridge
             .as_ref()
             .ok_or(IsViewerAttachError::NoCartridge)?;
-        if !IsViewer::fits_after_rom(cartridge.bytes().len()) {
+        if !IsViewer::fits_after_rom(cartridge.rom().len()) {
             return Err(IsViewerAttachError::OverlapsRom);
         }
         if self.cpu.time.ticks() != 0 {

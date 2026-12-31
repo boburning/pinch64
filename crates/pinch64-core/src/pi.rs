@@ -129,7 +129,7 @@ fn sram_word(address: PhysicalAddress, capacity: usize) -> Option<SramSpan> {
 /// run on into unpopulated Domain 1 space. An odd-sized image has no such
 /// end: its last halfword is partly undecoded.
 fn rom_end(cartridge: &CartridgeImage) -> Option<u32> {
-    let size = cartridge.bytes().len();
+    let size = cartridge.rom().len();
     size.is_multiple_of(2)
         .then(|| CARTRIDGE_ROM_BASE + size as u32)
 }
@@ -145,7 +145,7 @@ fn rom_end(cartridge: &CartridgeImage) -> Option<u32> {
 /// odd-sized image. Hardware is unprobed (see docs/ARCHITECTURE.md).
 fn rom_straddle(cartridge: &CartridgeImage, cart: u32, length: usize, pgs: u8) -> Option<Vec<u8>> {
     let rom_end = rom_end(cartridge)?;
-    let image = cartridge.bytes();
+    let image = cartridge.rom();
     let last = image.get(image.len().checked_sub(2)?..)?;
     let page_mask = (1u32 << (pgs + 2)) - 1;
     let mut bytes = Vec::with_capacity(length);
@@ -821,7 +821,7 @@ impl Pi {
         let sc64_sdram = offset == 0x08
             && sc64.is_some_and(|board| {
                 let image_end = cartridge.map_or(CARTRIDGE_ROM_BASE, |rom| {
-                    CARTRIDGE_ROM_BASE + rom.bytes().len() as u32
+                    CARTRIDGE_ROM_BASE + rom.rom().len() as u32
                 });
                 let limit = if has_is_viewer {
                     IS_VIEWER_BASE
