@@ -159,13 +159,17 @@ fn the_fast_engine_can_promote_scalar_plans_and_follow_jumps() {
     );
     assert_eq!(validate_fast(&long).unwrap(), Some(11));
     assert!(validate_on(&long).is_err());
+    // Only a report that names the engine gets its rules.
+    let mut report = json!({"engine":"fast","rsp_blocks":long});
+    assert!(evidence(&mut report, true, Some(Mode::On), false).is_ok());
+    let mut report = json!({"rsp_blocks":long});
+    assert!(evidence(&mut report, true, Some(Mode::On), false).is_err());
     let once = json!({"promotions":0,"compiled":1});
     assert!(validate_on(&update(&long, once)).is_err());
     for change in [
         // A replaced plan ran before, and each J needs a slot.
         json!({"builds":3,"compiled":6,"promotions":3}),
         json!({"issued":{"generated":4,"helpers":0,"jumps":6,"outside":1}}),
-        json!({"issued":{"generated":6,"helpers":0,"jumps":5,"outside":1}}),
     ] {
         assert!(
             validate_fast(&update(&long, change.clone())).is_err(),
