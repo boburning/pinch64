@@ -414,6 +414,8 @@ jobs:
         run: |
           cargo test --locked -p pinch64-core --features native-rsp,compiled-cpu --lib
           cargo test --locked -p pinch64-native
+      - name: Compile busy CPU code during a run on Arm64
+        run: cargo xtask ci verify compiled-cpu
       - name: Run generated CPU functions on Arm64
         # Compile just the emitter and its tests. The research RSP needs x86.
         run: cargo xtask ci verify arm-functions
@@ -454,6 +456,11 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
           SLINT_EMIT_DEBUG_INFO: "1"
         run: cargo xtask ci verify windows-slint
+      - name: Compile and run guest CPU code on Windows
+        # Generated CPU code follows the Windows calling convention only here.
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo xtask ci verify windows-cpu
       - name: Open and close the Windows development player and reject a bad shortcut
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
