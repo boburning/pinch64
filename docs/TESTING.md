@@ -3233,7 +3233,11 @@ Check that the guest reports agree after removing the optional top-level
 To see where RSP compilation falls, add `--rsp-requests` with
 `--format json`. Each `fields[]` entry then has `rsp_blocks` with that
 request's `compiled` plans, including replacements, and `compilation_ns`,
-the host time in RSP compiler calls. Text output omits them. Times vary
+the host time in RSP compiler calls. The fast engine compiles on another
+thread and goes on without the plan meanwhile. Its plans and their time
+count in the request that takes them over, which does not wait for them, and
+plans still on their way at the end of the run do not count. Text output
+omits them. Times vary
 between runs. Without the option the report is unchanged.
 
 To prepare RSP plans before they are needed, record a run with
@@ -3248,7 +3252,7 @@ later run with `--rsp-prepare FILE` (repeatable) compiles initial plans for
 those sequences before the first request. A block whose covered words equal
 one uses that plan once instead of compiling, after the same live IMEM,
 entry pipeline and clock checks. The fast engine compiles, records and uses
-plans only after a block's 1,024th start. JSON `rsp_prepare` gives `status`. When it
+plans only after a block's 1,024th start, and a prepared plan runs at once. JSON `rsp_prepare` gives `status`. When it
 is `prepared`, it also gives the `spans` offered (repeats of a waiting plan
 count once), the plans `compiled`, the spans `refused` (linking, too short
 or long for a block, words a block cannot cover, or past 4,096 waiting

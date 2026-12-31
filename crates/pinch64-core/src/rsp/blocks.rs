@@ -36,6 +36,7 @@ use crate::rsp_pipeline::{Pipeline, PipelineKey, vector_compute};
 use crate::rsp_vector::VectorUnit;
 use crate::sp_dma::SpDma;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
+use compiler::{Compiler, Job, Made};
 use pinch64_native::CompileError;
 use pinch64_native::rsp::{
     Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Logic, Operand, Operation,
@@ -465,24 +466,55 @@ const _: () = assert!(MAX_UNTIMED_WORDS < u8::MAX as usize && MAX_WORDS <= MAX_U
 struct Compilation {
     publication_failure: Option<String>,
     nanos: u64,
+    /// Compiles for the fast engine, from its first request on.
+    compiler: Option<Compiler>,
 }
 
 impl Compilation {
+    /// Compile on this thread.
     fn attempt(&mut self, emit: impl FnOnce() -> Result<Plan, CompileError>) -> Option<Plan> {
         if self.publication_failure.is_some() {
             return None;
         }
         let begin = std::time::Instant::now();
         let result = emit();
-        self.nanos += begin.elapsed().as_nanos() as u64;
+        self.accept(result, begin.elapsed().as_nanos() as u64)
+    }
+
+    fn accept(&mut self, result: Result<Plan, CompileError>, nanos: u64) -> Option<Plan> {
+        self.nanos += nanos;
         match result {
             Ok(plan) => Some(plan),
             Err(CompileError::Code(_)) => None,
             Err(CompileError::Publication(reason)) => {
-                self.publication_failure = Some(reason);
+                self.publication_failure.get_or_insert(reason);
                 None
             }
         }
+    }
+
+    /// Compile on another thread, if the host has one to give and has not
+    /// refused code before. [`Self::made`] returns the outcome.
+    fn ask(&mut self, job: Job) -> bool {
+        if self.publication_failure.is_some() {
+            return false;
+        }
+        if self.compiler.is_none() {
+            self.compiler = Compiler::start();
+        }
+        self.compiler
+            .as_mut()
+            .is_some_and(|compiler| compiler.ask(job))
+    }
+
+    #[inline]
+    fn owed(&self) -> bool {
+        self.compiler.as_ref().is_some_and(Compiler::owes)
+    }
+
+    /// One outcome of [`Self::ask`], if there is one by now or by waiting.
+    fn made(&mut self, wait: bool) -> Option<Made> {
+        self.compiler.as_mut()?.made(wait)
     }
 }
 
@@ -490,6 +522,8 @@ impl Compilation {
 enum Stage {
     /// Starts left to the interpreter before the code is compiled.
     Cold(u16),
+    /// Another thread compiles it.
+    Asked,
     /// The host can't compile it.
     Refused,
     Ready(Plan),
@@ -507,32 +541,44 @@ struct Code {
 
 impl Code {
     /// The plan to run now, if compiled. Called only after checking IMEM and
-    /// the clock window, with no live call into this code. Count host runs,
-    /// including speculative leads.
+    /// the clock window, with no live call into this code.
     #[inline]
-    fn prepare(
-        &mut self,
-        pc: u16,
-        stats: &mut RspBlockStats,
-        compilation: &mut Compilation,
-    ) -> Option<&mut Plan> {
-        if self.until_promotion != 0 {
-            self.until_promotion -= 1;
-            if self.until_promotion == 0 {
-                self.promote(pc, stats, compilation);
-            }
-        }
+    fn plan(&mut self) -> Option<&mut Plan> {
         match &mut self.stage {
             Stage::Ready(plan) => Some(plan),
             _ => None,
         }
     }
 
+    /// Whether this run earns the larger plan. Count host runs, including
+    /// speculative leads.
+    #[inline]
+    fn earns_promotion(&mut self) -> bool {
+        if self.until_promotion == 0 {
+            return false;
+        }
+        self.until_promotion -= 1;
+        self.until_promotion == 0
+    }
+
+    /// Run this first plan from now on.
+    fn start_with(&mut self, plan: Plan) {
+        let improves = |&call: &Call| match call {
+            Call::Compute(_, word) => arithmetic(word).is_some(),
+            Call::Transfer(word) => transfer(word).is_some(),
+            Call::Move(word) => scalar_move(word).is_some(),
+            Call::Control(_) => false,
+        };
+        if self.first < self.words.len() || plan.calls.iter().any(improves) {
+            self.until_promotion = PROMOTION_RUNS;
+        }
+        self.stage = Stage::Ready(plan);
+    }
+
     // Try just once. A refusal keeps the original callable plan.
-    #[cold]
-    fn promote(&mut self, pc: u16, stats: &mut RspBlockStats, compilation: &mut Compilation) {
+    fn promote(&mut self, plan: Option<Plan>, stats: &mut RspBlockStats) {
         if let Stage::Ready(first) = &mut self.stage
-            && let Some(plan) = compilation.attempt(|| Plan::compile(pc, &self.words, true))
+            && let Some(plan) = plan
         {
             first.add_work(stats);
             *first = plan;
@@ -707,6 +753,8 @@ impl Blocks {
         self.code.clear();
         self.code_at.clear();
         self.count = 0;
+        // What it still compiles is for the code dropped here.
+        self.compilation.compiler = None;
     }
 
     /// Drop the other engine's blocks.
@@ -783,7 +831,7 @@ impl Blocks {
     fn start(&mut self, pc: u16, position: usize) -> bool {
         match &mut self.code[position].stage {
             Stage::Ready(_) => true,
-            Stage::Refused => false,
+            Stage::Asked | Stage::Refused => false,
             Stage::Cold(0) => self.compile(pc, position),
             Stage::Cold(starts) => {
                 *starts -= 1;
@@ -792,43 +840,65 @@ impl Blocks {
         }
     }
 
-    /// The plan starts with only the first segment.
+    /// The plan starts with only the first segment. The fast engine goes on
+    /// without it while another thread compiles. Whether it is ready now.
     #[cold]
     fn compile(&mut self, pc: u16, position: usize) -> bool {
         let code = &mut self.code[position];
         let segment = &code.words[..code.first];
-        let plan = if let Some(plan) = self.prepared.remove(segment) {
+        if let Some(plan) = self.prepared.remove(segment) {
             self.prepared_counts.used += 1;
-            plan
-        } else {
-            let compiled = self
-                .compilation
-                .attempt(|| Plan::compile(pc, segment, false));
-            let Some(plan) = compiled else {
-                // Leave it to the interpreter.
-                code.stage = Stage::Refused;
-                return false;
-            };
-            self.totals.compiled += 1;
-            if let Some(record) = &mut self.recorded
-                && !segment.iter().any(|&word| links(word))
-                && record.seen.insert(segment.into())
-            {
-                record.spans.push(segment.into());
-            }
-            plan
-        };
-        let improves = |&call: &Call| match call {
-            Call::Compute(_, word) => arithmetic(word).is_some(),
-            Call::Transfer(word) => transfer(word).is_some(),
-            Call::Move(word) => scalar_move(word).is_some(),
-            Call::Control(_) => false,
-        };
-        if code.first < code.words.len() || plan.calls.iter().any(improves) {
-            code.until_promotion = PROMOTION_RUNS;
+            code.start_with(plan);
+            return true;
         }
-        code.stage = Stage::Ready(plan);
+        if self.untimed
+            && self.compilation.ask(Job {
+                position,
+                pc,
+                words: segment.into(),
+                promote: false,
+            })
+        {
+            code.stage = Stage::Asked;
+            return false;
+        }
+        let plan = self
+            .compilation
+            .attempt(|| Plan::compile(pc, segment, false));
+        self.first_plan(position, plan)
+    }
+
+    fn first_plan(&mut self, position: usize, plan: Option<Plan>) -> bool {
+        let code = &mut self.code[position];
+        let Some(plan) = plan else {
+            // Leave it to the interpreter.
+            code.stage = Stage::Refused;
+            return false;
+        };
+        self.totals.compiled += 1;
+        let segment = &code.words[..code.first];
+        if let Some(record) = &mut self.recorded
+            && !segment.iter().any(|&word| links(word))
+            && record.seen.insert(segment.into())
+        {
+            record.spans.push(segment.into());
+        }
+        code.start_with(plan);
         true
+    }
+
+    /// Take over what the other thread has compiled by now, or `wait` for all
+    /// that it has been asked for.
+    #[cold]
+    pub(crate) fn take_made(&mut self, wait: bool) {
+        while let Some(made) = self.compilation.made(wait) {
+            let plan = self.compilation.accept(made.result, made.nanos);
+            if made.promote {
+                self.code[made.position].promote(plan, &mut self.totals);
+            } else {
+                self.first_plan(made.position, plan);
+            }
+        }
     }
 }
 
@@ -1492,9 +1562,14 @@ impl Rsp {
         };
         let mut runner = Runner::new(&mut self.registers, &mut host, status);
         let exit = loop {
-            let plan = blocks.code[code]
-                .prepare(pc, &mut blocks.totals, &mut blocks.compilation)
-                .expect("an entry names only compiled code");
+            let shared = &mut blocks.code[code];
+            if shared.earns_promotion() {
+                let plan = blocks
+                    .compilation
+                    .attempt(|| Plan::compile(pc, &shared.words, true));
+                shared.promote(plan, &mut blocks.totals);
+            }
+            let plan = shared.plan().expect("an entry names only compiled code");
             let outcome = runner.run(&plan.code, &plan.calls, 0);
             let work = &mut plan.segments[0];
             work.runs += 1;
@@ -1529,6 +1604,9 @@ impl Rsp {
             return None;
         }
         blocks.set_untimed(true);
+        if blocks.compilation.owed() {
+            blocks.take_made(false);
+        }
         blocks.select_program(&self.memory);
         let words = u16::try_from(words).unwrap_or(u16::MAX).min(u16::MAX - 1);
         let start = blocks.programs[0].starts[usize::from(self.pc >> 2)];
@@ -1558,10 +1636,25 @@ impl Rsp {
             if start.words > left {
                 break;
             }
-            let Some(code) = blocks.code.get_mut(usize::from(start.code)) else {
+            let position = usize::from(start.code);
+            let Some(code) = blocks.code.get_mut(position) else {
                 break;
             };
-            let Some(plan) = code.prepare(pc, &mut blocks.totals, &mut blocks.compilation) else {
+            if code.earns_promotion() {
+                let asked = blocks.compilation.ask(Job {
+                    position,
+                    pc,
+                    words: code.words.clone(),
+                    promote: true,
+                });
+                if !asked {
+                    let plan = blocks
+                        .compilation
+                        .attempt(|| Plan::compile(pc, &code.words, true));
+                    code.promote(plan, &mut blocks.totals);
+                }
+            }
+            let Some(plan) = code.plan() else {
                 break;
             };
             let outcome = runner.run(&plan.code, &plan.calls, left.into());
@@ -1638,5 +1731,6 @@ impl Rsp {
     }
 }
 
+mod compiler;
 #[cfg(test)]
 mod tests;

@@ -151,6 +151,8 @@ impl Run {
                 at += 97_001 + index * 131;
                 self.run_until(GuestTime::from_ticks(at));
                 assert_eq!(self.machine.engine(), Engine::Fast);
+                #[cfg(feature = "native-rsp")]
+                self.machine.finish_rsp_compilations();
                 self.machine.state_digest()
             })
             .collect()
