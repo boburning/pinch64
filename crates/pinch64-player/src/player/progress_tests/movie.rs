@@ -87,40 +87,61 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                     .split_whitespace()
                     .nth(1)
                     .unwrap();
-                let mut replay = std::process::Command::new(&verifier);
-                replay
-                    .args([
-                        "cartridge",
-                        "run",
-                        "--format",
-                        "json",
-                        "--render",
-                        "--movie",
-                    ])
-                    .arg(&movie)
-                    .arg("--save")
-                    .arg(&start)
-                    .arg("--controller-pak")
-                    .arg(&card)
-                    .args(["--port-rumble-pak", "4"]);
-                if text.contains("start boot expansion-pak") {
-                    replay.arg("--expansion-pak");
+                let replay = |path: &Path, extra: &[&str]| {
+                    let mut replay = std::process::Command::new(&verifier);
+                    replay
+                        .args([
+                            "cartridge",
+                            "run",
+                            "--format",
+                            "json",
+                            "--render",
+                            "--movie",
+                        ])
+                        .arg(path)
+                        .arg("--save")
+                        .arg(&start)
+                        .arg("--controller-pak")
+                        .arg(&card)
+                        .args(["--port-rumble-pak", "4"]);
+                    if text.contains("start boot expansion-pak") {
+                        replay.arg("--expansion-pak");
+                    }
+                    if text.contains("\ntiming fast ") {
+                        replay.arg("--fast");
+                    }
+                    replay.args(extra).arg(&rom).output().unwrap()
+                };
+                for extra in [&[][..], &["--roundtrip-after", "1"][..]] {
+                    let output = replay(&movie, extra);
+                    let json = String::from_utf8(output.stdout).unwrap();
+                    assert!(
+                        output.status.success(),
+                        "{text} {json} {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    let compact = json.split_whitespace().collect::<String>();
+                    assert!(compact.contains("\"result\":\"complete\""), "{json}");
+                    assert!(
+                        compact.contains(&format!("\"state_digest\":\"{digest}\"")),
+                        "{json}"
+                    );
                 }
-                if text.contains("\ntiming fast ") {
-                    replay.arg("--fast");
-                }
-                let output = replay.arg(&rom).output().unwrap();
-                let json = String::from_utf8(output.stdout).unwrap();
+                let changed = dir.join("changed.movie");
+                fs::write(&changed, text.replacen(" 0x8000 0 0", " 0x4000 0 0", 1)).unwrap();
+                let request = text
+                    .lines()
+                    .find(|line| line.contains(" 0x8000 0 0"))
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                let wrong = replay(&changed, &[]);
+                assert!(!wrong.status.success());
+                let reason = String::from_utf8_lossy(&wrong.stderr);
                 assert!(
-                    output.status.success(),
-                    "{text} {json} {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let compact = json.split_whitespace().collect::<String>();
-                assert!(compact.contains("\"result\":\"complete\""), "{json}");
-                assert!(
-                    compact.contains(&format!("\"state_digest\":\"{digest}\"")),
-                    "{json}"
+                    reason.contains(&format!("request {request} differs in state")),
+                    "{reason}"
                 );
                 assert_eq!(fs::read(start).unwrap(), initial);
                 assert_eq!(fs::read(card).unwrap(), original_card);

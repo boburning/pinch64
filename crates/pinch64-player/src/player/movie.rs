@@ -8,10 +8,7 @@ use pinch64_host::{
     script::{Pak, Recorder, Start as Boot},
     sha256_hex,
 };
-use std::{
-    fs,
-    io::{self, Write},
-};
+use std::{fs, io};
 
 /// One field request emits at most four short controller changes and one
 /// fixed-width trace row. Even at 512 bytes per request this fits 9 MiB.
@@ -33,6 +30,13 @@ pub enum MovieStatus {
     Storage,
     Full,
     Failed,
+}
+
+impl MovieStatus {
+    /// Automatic close and game switches must leave a failed write visible.
+    pub fn failed(self) -> bool {
+        matches!(self, Self::Full | Self::Storage | Self::Failed)
+    }
 }
 
 impl From<io::Error> for MovieStatus {
@@ -57,17 +61,11 @@ pub(super) struct Recording {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
-    if result.is_err() {
-        drop(file);
-        let _ = fs::remove_file(path);
-    }
-    result
+    // Publish only complete files, never overwrite another recording.
+    use pinch64_host::WriteStateError;
+    pinch64_host::create_owned_state(path, bytes).map_err(|error| match error {
+        WriteStateError::BeforeReplacement(e) | WriteStateError::DirectorySync(e) => e,
+    })
 }
 
 fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {

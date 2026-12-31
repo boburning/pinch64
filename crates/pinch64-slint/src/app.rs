@@ -1662,13 +1662,16 @@ impl Desktop {
         }
         // Keep the editor around until the matching write completes.
         // Don't dismiss a failure or unconfirmed replacement on a queued close.
+        // A failed automatic stop can coincide with End. Keep the report
+        // visible before either a queued close or a switch can leave Home.
+        if next.movie.failed() && next.movie != self.view.movie {
+            self.closing = false;
+            self.ending = false;
+            self.next = None;
+            self.previous = None;
+        }
         if self.closing
-            && ((self.view.movie == MovieStatus::Recording
-                && matches!(
-                    next.movie,
-                    MovieStatus::Full | MovieStatus::Storage | MovieStatus::Failed
-                ))
-                || next.card_install.is_some_and(cards::failed)
+            && (next.card_install.is_some_and(cards::failed)
                 || next
                     .edit_result
                     .is_some_and(|result| result != pinch64_player::EditResult::Saved))
@@ -1788,6 +1791,7 @@ impl Desktop {
             pending: self.view.pending,
             problem: self.view.problem,
             copied: self.view.save_copy.is_some(),
+            movie_failed: self.view.movie.failed(),
         }) {
             // Leave as a window close would, from Home.
             self.closing = true;

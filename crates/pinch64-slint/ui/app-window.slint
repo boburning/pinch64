@@ -821,7 +821,9 @@ export component AppWindow inherits Window {
             y: 0px;
             height: root.height;
             if root.screen.movie != MovieState.off && !root.question
-                && (root.screen.movie == MovieState.recording || !root.screen.playing) : Rectangle {
+                && (root.screen.movie == MovieState.recording || !root.screen.playing
+                    || root.screen.movie == MovieState.full || root.screen.movie == MovieState.storage
+                    || root.screen.movie == MovieState.failed) : Rectangle {
                 background: Theme.header;
                 height: movie-notice.preferred-height + 6px;
                 movie-notice := Text {
