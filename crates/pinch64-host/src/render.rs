@@ -2349,14 +2349,14 @@ mod tests {
     fn a_tall_earlier_draw_cannot_change_offset_texture_feedback() {
         const COLOR: u32 = 0x10_0000;
         const LOADED: usize = COLOR as usize + 8192;
-        let run = |depth, tile: u32, load, mode| {
+        let run = |(image, rows): (u32, u32), depth, tile: u32, load, mode| {
             let first = [
-                [0x3f10_007f, COLOR], // RGBA16, width 128
+                [image, COLOR],
                 [0x3e00_0000, depth],
-                [0x2d00_0000, 0x0020_0078], // 128×30
-                [0x2f30_0000, 0],           // Fill, Z disabled
+                [0x2d00_0000, 0x0020_0000 + 4 * rows],
+                [0x2f30_0000, 0], // Fill, Z disabled
                 [0x3700_0000, 0xfffc_fffc],
-                [0x361f_c074, 0],
+                [0x361f_c000 + 4 * (rows - 1), 0],
             ];
             let second = [
                 [0x2700_0000, 0],
@@ -2387,12 +2387,15 @@ mod tests {
         // base is inside that fill but outside the second draw. Keeping the
         // fill in the same pass forces a flush before the load, exposing the
         // new Z. Check both adjacent images and one row of separation.
-        for (row, tile, load) in [
-            (30, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
-            (31, 0, [0x3380_0000, 0x0080_3000]),     // Load Block, texels 2048..=2051
-            (31, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+        const RGBA16: (u32, u32) = (0x3f10_007f, 30); // width 128, rows
+        const I8: (u32, u32) = (0x3f08_007f, 64);
+        for (image, depth, tile, load) in [
+            (RGBA16, 30 * 256, 0, [0x3400_0040, 0x0000_c040]), // Load Tile, (0, 16)
+            (RGBA16, 31 * 256, 0, [0x3380_0000, 0x0080_3000]), // Load Block, texels 2048..=2051
+            (RGBA16, 31 * 256, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+            (I8, 64 * 128, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
         ] {
-            let draw = |mode| run(COLOR + row * 256, tile, load, mode);
+            let draw = |mode| run(image, COLOR + depth, tile, load, mode);
             let split = draw(Passes::Split);
             assert_ne!(split.0, [0xff; 8]);
             assert_eq!(split.1, [0xff; 8]);
