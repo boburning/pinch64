@@ -11,6 +11,7 @@ mod ahead;
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
 mod interrupts;
+mod shortcuts;
 mod snapshot;
 
 const RAM: usize = 0x40000;
