@@ -15,19 +15,23 @@
 //!   its lowest primitive: the last active quarter-line is the lesser of the
 //!   primitive's `yl - 1` and the scissor's `yh - 1`. Both `init_tile` and
 //!   `finish_tile` bound memory access by this height and the image width.
-//!   Include every row from zero, even outside a primitive. The page masks
-//!   keep one more row for host readback. Guest accesses can use a tighter
-//!   bound inside those pages. Addresses wrap at the RDRAM size. Hidden RDRAM
-//!   covers the same halfwords.
+//!   No span starts above the scissor (`span_setup.comp`). The renderer
+//!   loads those rows into its tiles, but uses each pixel only for itself
+//!   and stores only pixels a span marked dirty. So guest accesses can share
+//!   them, as when a game keeps variables in the unused top of its depth
+//!   image. Include every other row, even outside a primitive. The page
+//!   masks keep them all and one more row for host readback. Addresses wrap
+//!   at the RDRAM size. Hidden RDRAM covers the same halfwords.
 //! - Texture loads (Load Tile, Load Block, Load TLUT) read the texture image.
 //!   The bound starts at the load's first texel and spans the texel count
 //!   paraLLEl-RDP's own incoherent-memory path marks for reading
-//!   (`Renderer::load_tile`: `offset_pixels` and `pixel_count`), widened to
-//!   eight-byte words, with Load Block's `tl` taken both as a whole line and
-//!   as a line count with two fractional bits. That count misses the
-//!   doublewords `tmem_update.comp` reads from each line's unaligned start
-//!   (and the odd-address TLUT offset), so the bound extends
-//!   [`LOAD_TAIL_BYTES`] past the last texel.
+//!   (`Renderer::load_tile`: `offset_pixels` and `pixel_count`), with Load
+//!   Block's `tl` taken both as a whole line and as a line count with two
+//!   fractional bits. `tmem_update.comp` reads whole doublewords from each
+//!   line's own start, which can be unaligned, so the bound ends where the
+//!   last line's last doubleword does. An odd TLUT address reads further, so
+//!   a TLUT's bound extends [`TLUT_TAIL_BYTES`] past the last entry.
+//!   Data right behind a texture is therefore free to change.
 //!
 //! The command stream itself is fetched at submission, so it needs no bound.
 
@@ -53,8 +57,13 @@ pub(crate) struct ImageRegisters {
     pub(crate) texture: (u32, u32, u32),
 }
 
-/// Bytes past a load's last texel that the renderer may still read.
-const LOAD_TAIL_BYTES: u64 = 16;
+/// Bytes past a TLUT's last entry that the renderer may still read.
+const TLUT_TAIL_BYTES: u64 = 16;
+
+/// The unit in which guest accesses are kept off draws and loads. It keeps
+/// whole cache lines, native words with reordered byte lanes and pairs of
+/// bytes sharing hidden bits together. A page holds 64, one per mask bit.
+const BLOCK: usize = WRITTEN_PAGE_BYTES / 64;
 
 impl ImageRegisters {
     /// Apply a framed command's first doubleword, adding what it touches to
@@ -74,10 +83,10 @@ impl ImageRegisters {
             0x3d => self.texture = (low & 0xff_ffff, (high & 1023) + 1, high >> 19 & 3),
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes)) = self.color {
-                    let end = self.draw_end([high, low]);
-                    footprint.draw(address, width * bytes, end);
+                    let (first, end) = self.draw_rows([high, low]);
+                    footprint.draw(address, width * bytes, first, end);
                     if !self.depth_disabled {
-                        footprint.draw(self.depth, width * 2, end);
+                        footprint.draw(self.depth, width * 2, first, end);
                     }
                 }
             }
@@ -90,13 +99,15 @@ impl ImageRegisters {
         }
     }
 
-    /// The quarter line at which a drawing command ends inside the scissor.
-    /// The renderer's pass is as tall as its lowest primitive, not its scissor.
-    fn draw_end(&self, [high, low]: [u32; 2]) -> u32 {
+    /// The first row a drawing command can change, and the quarter line at
+    /// which it ends inside the scissor. The renderer's pass is as tall as its
+    /// lowest primitive, not its scissor.
+    fn draw_rows(&self, [high, low]: [u32; 2]) -> (u32, u32) {
+        let first = self.scissor_yl >> 2;
         if high >> 24 & 0x3f < 0x10 {
             // A triangle's YL is a signed 14-bit quarter line.
             let yl = ((high << 18) as i32) >> 18;
-            return (yl.max(0) as u32).min(self.scissor_yh);
+            return (first, (yl.max(0) as u32).min(self.scissor_yh));
         }
         // COPY and FILL set the low two bits of a rectangle's YL.
         let end = (high & 0xfff | 3).min(self.scissor_yh);
@@ -104,9 +115,9 @@ impl ImageRegisters {
         // scissor in its readback.
         let top = (low & 0xfff).max(self.scissor_yl);
         if top >> 2 <= end >> 2 {
-            end
+            (first, end)
         } else {
-            self.scissor_yh
+            (0, self.scissor_yh)
         }
     }
 }
@@ -122,30 +133,32 @@ pub fn rdp_texture_load_span(
     let width = u64::from(width);
     let [slo, tlo] = [u64::from(high >> 12 & 0xfff), u64::from(high & 0xfff)];
     let [shi, thi] = [u64::from(low >> 12 & 0xfff), u64::from(low & 0xfff)];
-    let (first, end) = if high >> 24 & 0x3f == 0x33 {
+    // The first texels of the first and of the last line, and each line's count.
+    let (first, last, count) = if high >> 24 & 0x3f == 0x33 {
         let count = shi.wrapping_sub(slo).wrapping_add(1) & 0xfff;
         if count == 0 {
             return None;
         }
-        (slo + width * (tlo >> 2), slo + width * tlo + count)
+        (slo + width * (tlo >> 2), slo + width * tlo, count)
     } else {
         let count = (shi >> 2).wrapping_sub(slo >> 2).wrapping_add(1) & 0xfff;
         if thi >> 2 < tlo >> 2 || count == 0 {
             return None;
         }
-        let columns = (shi >> 2).wrapping_sub(slo >> 2) & 0xfff;
         let first = (slo >> 2) + width * (tlo >> 2);
-        (
-            first,
-            first + ((thi >> 2) - (tlo >> 2)) * width + columns + 1,
-        )
+        (first, first + ((thi >> 2) - (tlo >> 2)) * width, count)
     };
     let bits = 4u64 << size;
     let start = (first * bits / 8) & !7;
-    // paraLLEl-RDP reads each line in doublewords from its own unaligned
-    // start, and an odd-address TLUT up to 6 bytes further, so allow for
-    // bytes past the last texel.
-    let end = ((end * bits).div_ceil(8) + LOAD_TAIL_BYTES).next_multiple_of(8);
+    // paraLLEl-RDP reads each line in doublewords from its own start, and an
+    // odd-address TLUT up to 6 bytes further.
+    let line = (count * bits).div_ceil(8).next_multiple_of(8);
+    let tail = if high >> 24 & 0x3f == 0x30 {
+        TLUT_TAIL_BYTES
+    } else {
+        0
+    };
+    let end = last * bits / 8 + line + tail;
     Some((u64::from(address) + start, end - start))
 }
 
@@ -163,8 +176,11 @@ pub(crate) struct RdpFootprint {
     ram_bytes: usize,
     read: Vec<u64>,
     write: Vec<u64>,
-    /// A tighter bound inside the write pages, or only page information.
-    planes: Option<[Range<usize>; 4]>,
+    /// For each page in `read`, the [`BLOCK`]s that a load reads. Other pages
+    /// hold zero.
+    read_blocks: Vec<u64>,
+    /// A tighter bound inside the write pages. Unused planes are empty.
+    planes: [Range<usize>; 4],
 }
 
 impl RdpFootprint {
@@ -174,16 +190,20 @@ impl RdpFootprint {
             ram_bytes,
             read: vec![0; words],
             write: vec![0; words],
-            planes: Some(Default::default()),
+            read_blocks: vec![0; words * 64],
+            planes: Default::default(),
         }
     }
 
     /// Begin a new submission, retaining the page maps for the same RAM size.
     pub(crate) fn clear_for(&mut self, ram_bytes: usize) {
         if self.ram_bytes == ram_bytes {
+            for page in set_bits(&self.read) {
+                self.read_blocks[page] = 0;
+            }
             self.read.fill(0);
             self.write.fill(0);
-            self.planes = Some(Default::default());
+            self.planes = Default::default();
         } else {
             *self = Self::new(ram_bytes);
         }
@@ -194,6 +214,7 @@ impl RdpFootprint {
     pub(crate) fn take_writes(&mut self) -> Self {
         let mut taken = std::mem::replace(self, Self::new(self.ram_bytes));
         taken.read.fill(0);
+        taken.read_blocks.fill(0);
         taken
     }
 
@@ -203,49 +224,52 @@ impl RdpFootprint {
 
     fn load(&mut self, address: u64, bytes: u64) {
         for range in self.wrapped(address, bytes) {
-            set_pages(&mut self.read, range);
+            set_pages(&mut self.read, range.clone());
+            for (page, blocks) in page_blocks(range) {
+                self.read_blocks[page] |= blocks;
+            }
         }
     }
 
-    /// Add rows from zero up to quarter line `end`. Keep the whole-page
-    /// envelope for readback. For guest accesses include even the last partial
-    /// row and keep one row for an empty draw.
-    fn draw(&mut self, address: u32, pitch: u32, end: u32) {
+    /// Add rows up to quarter line `end`. Keep the whole-page envelope from
+    /// row zero for readback. For guest accesses start at row `first`, include
+    /// even the last partial row and keep one row for an empty draw.
+    fn draw(&mut self, address: u32, pitch: u32, first: u32, end: u32) {
         let bytes = |rows| u64::from(pitch) * u64::from(rows);
         for range in self.wrapped(u64::from(address), bytes((end >> 2) + 1)) {
             set_pages(&mut self.write, range);
         }
-        for range in self.wrapped(u64::from(address), bytes(end.div_ceil(4).max(1))) {
+        let rows = end.div_ceil(4).max(1);
+        let first = first.min(rows - 1);
+        for range in self.wrapped(u64::from(address) + bytes(first), bytes(rows - first)) {
             self.add_plane(range);
         }
     }
 
     // Keep the common color and depth pair, including wrap at either end
-    // of RDRAM. More image changes can only make the check coarser.
+    // of RDRAM. Further ranges, such as strips of one image under different
+    // scissors, join the nearest and can only make the check coarser.
     fn add_plane(&mut self, range: Range<usize>) {
-        let Some(planes) = &mut self.planes else {
-            return;
-        };
         if range.is_empty() {
             return;
         }
-        // Round outwards to keep whole cache lines, native words with
-        // reordered byte lanes and pairs of bytes sharing hidden bits.
-        const BLOCK: usize = 64;
         let start = range.start / BLOCK * BLOCK;
         let end = range.end.next_multiple_of(BLOCK);
-        for plane in planes {
-            if plane.end == 0 {
-                *plane = start..end;
-                return;
-            }
-            if plane.start <= end && start <= plane.end {
-                plane.start = plane.start.min(start);
-                plane.end = plane.end.max(end);
-                return;
-            }
+        if let Some(free) = self.planes.iter().position(|plane| plane.end == 0)
+            && !self.planes[..free]
+                .iter()
+                .any(|plane| plane.start <= end && start <= plane.end)
+        {
+            self.planes[free] = start..end;
+            return;
         }
-        self.planes = None;
+        let gap = |plane: &Range<usize>| {
+            start.saturating_sub(plane.end) + plane.start.saturating_sub(end)
+        };
+        let used = self.planes.iter_mut().filter(|plane| plane.end != 0);
+        let nearest = used.min_by_key(|plane| gap(plane)).expect("none is free");
+        nearest.start = nearest.start.min(start);
+        nearest.end = nearest.end.max(end);
     }
 
     /// The RDRAM ranges for `bytes` from `address`, wrapping at the RAM size.
@@ -263,7 +287,7 @@ impl RdpFootprint {
     }
 
     /// A read or write of a draw plane must wait. Writes also have to
-    /// wait for every texture load on the same page.
+    /// wait for every texture load from the same block.
     pub(crate) fn blocks(&self, range: &Range<usize>, access: Access) -> bool {
         if range.is_empty() {
             return false;
@@ -272,15 +296,14 @@ impl RdpFootprint {
         if range.start >= end {
             return false;
         }
-        let first = range.start / WRITTEN_PAGE_BYTES;
-        let last = (end - 1) / WRITTEN_PAGE_BYTES;
-        (first..=last).any(|page| {
+        page_blocks(range.start..end).any(|(page, blocks)| {
             let (word, bit) = (page / 64, 1u64 << (page % 64));
-            access == Access::Write && self.read[word] & bit != 0
+            access == Access::Write && self.read_blocks[page] & blocks != 0
                 || self.write[word] & bit != 0
-                    && self.planes.as_ref().is_none_or(|planes| {
-                        planes.iter().any(|p| p.start < end && range.start < p.end)
-                    })
+                    && self
+                        .planes
+                        .iter()
+                        .any(|plane| plane.start < end && range.start < plane.end)
         })
     }
 
@@ -299,12 +322,11 @@ impl RdpFootprint {
 
     /// Add the dependencies of all earlier commands in the batch.
     pub(crate) fn extend(&mut self, other: &Self) {
-        if let Some(planes) = &other.planes {
-            for range in planes {
-                self.add_plane(range.clone());
-            }
-        } else {
-            self.planes = None;
+        for range in &other.planes {
+            self.add_plane(range.clone());
+        }
+        for page in set_bits(&other.read) {
+            self.read_blocks[page] |= other.read_blocks[page];
         }
         for (pages, more) in [
             (&mut self.read, &other.read),
@@ -339,6 +361,28 @@ fn set_pages(pages: &mut [u64], range: Range<usize>) {
     for page in range.start / WRITTEN_PAGE_BYTES..=(range.end - 1) / WRITTEN_PAGE_BYTES {
         pages[page / 64] |= 1 << (page % 64);
     }
+}
+
+/// The pages of a nonempty or empty range, each with a mask of its [`BLOCK`]s.
+fn page_blocks(range: Range<usize>) -> impl Iterator<Item = (usize, u64)> {
+    let pages = range.start / WRITTEN_PAGE_BYTES..range.end.div_ceil(WRITTEN_PAGE_BYTES);
+    let pages = if range.is_empty() { 0..0 } else { pages };
+    pages.map(move |page| {
+        let base = page * WRITTEN_PAGE_BYTES;
+        let first = range.start.saturating_sub(base) / BLOCK;
+        let last = (range.end - 1 - base).min(WRITTEN_PAGE_BYTES - 1) / BLOCK;
+        (page, u64::MAX >> (63 - (last - first)) << first)
+    })
+}
+
+fn set_bits(words: &[u64]) -> impl Iterator<Item = usize> {
+    words.iter().enumerate().flat_map(|(at, &word)| {
+        std::iter::successors((word != 0).then_some(word), |&rest| {
+            let rest = rest & (rest - 1);
+            (rest != 0).then_some(rest)
+        })
+        .map(move |rest| at * 64 + rest.trailing_zeros() as usize)
+    })
 }
 
 #[cfg(test)]
@@ -389,23 +433,28 @@ mod tests {
     }
 
     #[test]
-    fn the_page_guard_survives_range_exhaustion_and_batch_merges() {
+    fn more_ranges_than_planes_join_the_nearest_through_batch_merges() {
         let mut previous = RdpFootprint::new(4 * MIB);
         // Keep two pairs of small, disjoint planes on a single page.
         for offset in [0, 256, 512, 768] {
-            previous.draw(offset, 64, 4);
+            previous.draw(offset, 64, 0, 4);
         }
         assert!(!previous.blocks(&(64..128), Access::Read));
         let mut incoming = RdpFootprint::new(4 * MIB);
-        incoming.draw(1024, 64, 4);
+        incoming.draw(1024, 64, 0, 4);
         incoming.extend(&previous);
-        for offset in [0, 64, 256, 512, 768, 1024] {
+        // Everything drawn stays guarded. Only the gap that closed joins it.
+        for offset in [0, 256, 512, 768, 896, 1024] {
             assert!(incoming.blocks(&(offset..offset + 1), Access::Read));
         }
+        for offset in [64, 320, 576, 1088] {
+            assert!(!incoming.blocks(&(offset..offset + 1), Access::Write));
+        }
         let mut next = RdpFootprint::new(4 * MIB);
-        next.draw(PAGE as u32, 64, 4);
+        next.draw(PAGE as u32, 64, 0, 4);
         next.extend(&incoming);
-        assert!(next.blocks(&(64..128), Access::Write));
+        assert!(next.blocks(&(0..64), Access::Write));
+        assert!(!next.blocks(&(64..128), Access::Write));
         assert!(next.blocks(&(PAGE..PAGE + 1), Access::Read));
         assert!(!next.blocks(&(2 * PAGE..3 * PAGE), Access::Read));
     }
@@ -413,7 +462,7 @@ mod tests {
     #[test]
     fn short_draws_retain_readback_and_texture_dependencies() {
         let mut draw = RdpFootprint::new(4 * MIB);
-        draw.draw(0, 1024, 16);
+        draw.draw(0, 1024, 0, 16);
         // The first byte after four rows is on a different page. The
         // readback envelope keeps the whole extra row.
         let next = PAGE..PAGE + 1;
@@ -426,7 +475,7 @@ mod tests {
             &[[0x3d10_0000, PAGE as u32], [0x3300_0000, 0]],
         );
         draw.extend(&load);
-        assert!(draw.blocks(&(2 * PAGE - 1..2 * PAGE), Access::Write));
+        assert!(draw.blocks(&(PAGE..PAGE + 1), Access::Write));
         assert!(!draw.blocks(&next, Access::Read));
     }
 
@@ -482,16 +531,46 @@ mod tests {
         assert!(!footprint.blocks(&(0x30_0000 - 1..0x30_0000), Access::Write));
     }
 
+    /// Bytes on the page of a texture that no load reads stay free, through
+    /// batch merges and reuse. A game can keep data right behind a texture.
+    #[test]
+    fn writes_next_to_a_loaded_texture_are_free() {
+        let commands = [[0x3d10_0000, 0x0010_0740], [0x3300_0000, 0x0077_f000]];
+        let mut load = RdpFootprint::new(4 * MIB);
+        observe(&mut ImageRegisters::default(), &mut load, &commands);
+        let mut merged = RdpFootprint::new(4 * MIB);
+        merged.extend(&load);
+        for footprint in [&load, &merged] {
+            // 1920 texels of 16 bits.
+            let texture = 0x10_0740..0x10_0740 + 3840;
+            assert!(!footprint.blocks(&(0x10_0000..texture.start), Access::Write));
+            assert!(footprint.blocks(&(texture.start..texture.start + 1), Access::Write));
+            assert!(footprint.blocks(&(0x10_0000..0x10_2000), Access::Write));
+            assert!(footprint.blocks(&(texture.end - 1..texture.end), Access::Write));
+            assert!(!footprint.blocks(&(texture.end..0x10_2000), Access::Write));
+        }
+        load.clear_for(4 * MIB);
+        assert_eq!(load, RdpFootprint::new(4 * MIB));
+
+        // An odd TLUT address reads past the last entry.
+        let mut tlut = RdpFootprint::new(4 * MIB);
+        observe(
+            &mut ImageRegisters::default(),
+            &mut tlut,
+            &[[0x3d10_0000, 0x0010_0fe1], [0x3000_0000, 0x0003_c000]],
+        );
+        assert!(tlut.blocks(&(0x10_1000..0x10_1001), Access::Write));
+    }
+
     #[test]
     fn load_block_spans_its_texel_count() {
         let mut footprint = RdpFootprint::new(4 * MIB);
         let mut registers = ImageRegisters::default();
-        // 16-bit, 1 texel wide, at 0x10_0000; 2040 texels and the
-        // 16-byte tail end at the page.
+        // 16-bit, 1 texel wide, at 0x10_0000; 2048 texels end at the page.
         observe(
             &mut registers,
             &mut footprint,
-            &[[0x3d10_0000, 0x0010_0000], [0x3300_0000, 0x007f_7000]],
+            &[[0x3d10_0000, 0x0010_0000], [0x3300_0000, 0x007f_f000]],
         );
         assert!(footprint.blocks(&(0x10_0000..0x10_1000), Access::Write));
         assert!(!footprint.blocks(&(0x10_1000..0x10_2000), Access::Write));
@@ -530,8 +609,8 @@ mod tests {
         }
     }
 
-    /// Two draws in a 32-pixel RGBA16 image under a 240-line scissor. A later
-    /// one of the same pass can only make it taller.
+    /// Draws in a 32-pixel RGBA16 image under a scissor from line 4 to 240. A
+    /// later one of the same pass can only make it taller.
     #[test]
     fn draws_reach_their_lowest_primitive_and_not_the_whole_scissor() {
         let reach = |commands: &[[u32; 2]]| {
@@ -545,24 +624,27 @@ mod tests {
             observe(&mut registers, &mut footprint, &images);
             observe(&mut registers, &mut footprint, commands);
             let row = |row| MIB + row * 64..MIB + (row + 1) * 64;
-            let rows = (0..240).take_while(|&y| footprint.blocks(&row(y), Access::Read));
-            let rows = rows.count();
+            let blocked = |y: &usize| footprint.blocks(&row(*y), Access::Read);
+            let first = (0..240).find(blocked).unwrap();
+            let rows = (first..240).take_while(blocked).last().unwrap() + 1;
             assert!(footprint.writes_cover(&(MIB..row(rows).end)));
+            assert!((0..first).all(|y| !footprint.blocks(&row(y), Access::Write)));
             assert!((rows..512).all(|y| !footprint.blocks(&row(y), Access::Write)));
-            rows
+            (first, rows)
         };
         // Triangles end before YL, a signed quarter line.
-        assert_eq!(reach(&[[0x0800_0020, 0]]), 8);
-        assert_eq!(reach(&[[0x0f00_0021, 0]]), 9);
-        assert_eq!(reach(&[[0x0800_3ffc, 0]]), 1);
-        assert_eq!(reach(&[[0x0800_1fff, 0]]), 240);
+        assert_eq!(reach(&[[0x0800_0020, 0]]), (4, 8));
+        assert_eq!(reach(&[[0x0f00_0021, 0]]), (4, 9));
+        // An empty one keeps a single row.
+        assert_eq!(reach(&[[0x0800_3ffc, 0]]), (0, 1));
+        assert_eq!(reach(&[[0x0800_1fff, 0]]), (4, 240));
         // COPY and FILL include all of the row of a rectangle's YL.
-        assert_eq!(reach(&[[0x3600_001c, 0]]), 8);
-        assert_eq!(reach(&[[0x2400_0fff, 0]]), 240);
+        assert_eq!(reach(&[[0x3600_001c, 0]]), (4, 8));
+        assert_eq!(reach(&[[0x2400_0fff, 0]]), (4, 240));
         // Above the scissor, or with YH below YL.
-        assert_eq!(reach(&[[0x3600_000c, 0]]), 240);
-        assert_eq!(reach(&[[0x3600_0020, 0x40]]), 240);
-        assert_eq!(reach(&[[0x3600_001c, 0], [0x0800_0050, 0]]), 20);
+        assert_eq!(reach(&[[0x3600_000c, 0]]), (0, 240));
+        assert_eq!(reach(&[[0x3600_0020, 0x40]]), (0, 240));
+        assert_eq!(reach(&[[0x3600_001c, 0], [0x0800_0050, 0]]), (4, 20));
     }
 
     #[test]

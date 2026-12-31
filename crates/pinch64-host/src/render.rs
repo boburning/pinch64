@@ -2355,9 +2355,8 @@ mod tests {
         const COLOR: u32 = 0x10_0000;
         const DEPTH: u32 = 0x20_0000;
         const REACH: u32 = 128 * 30 * 2;
-        // Load Block of texels 0..=3 reads 8 bytes and the renderer's
-        // 16-byte allowance from the base.
-        const READ: u32 = 24;
+        // Load Block of texels 0..=3 reads one doubleword.
+        const READ: u32 = 8;
         let renderer = Renderer::new().unwrap();
         let flushes = |texture: Option<u32>| {
             let mut second = vec![[0x3610_0020, 0]];
@@ -2382,11 +2381,11 @@ mod tests {
         // lines or not, keeps the boundary.
         for (texture, seal) in [
             (COLOR - READ, false),
-            (COLOR - READ + 8, true),
+            (COLOR - READ + 1, true),
             (COLOR + 8 * 256, true),
             (COLOR + REACH - 8, true),
             (COLOR + REACH.next_multiple_of(4096), false),
-            (DEPTH - READ + 8, true),
+            (DEPTH - READ + 1, true),
             (DEPTH + REACH - 8, true),
             (DEPTH + REACH.next_multiple_of(4096), false),
             (0x30_0000, false),
