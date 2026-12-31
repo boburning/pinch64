@@ -25,7 +25,7 @@ use std::{
     time::SystemTime,
 };
 
-use pinch64_core::{EepromMode, SnapshotBuild, SnapshotError};
+use pinch64_core::{CartridgeImage, EepromMode, SnapshotBuild, SnapshotError};
 use pinch64_host::{
     CartridgeSession, CartridgeSnapshot, LaunchHardware, RestoreError, cartridge_clock::WallClock,
     cheats::Cheats, replace_owned_state, settle_owned_states, sha256_hex, swap_owned_states,
@@ -923,16 +923,17 @@ pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
 }
 
 /// The offered point must still have an intact envelope and suitable launch
-/// hardware and resolved accessory slots. The actual open and restoration
-/// still check the complete payload, mounted progress and renderer.
+/// hardware and resolved accessory slots. Decode against the selected image
+/// before ending play. The real open still checks live saves and the renderer.
 pub(crate) fn preflight_left_off(
     profile: &Path,
-    game: &[u8; 32],
+    image: CartridgeImage,
     cheats: bool,
     hardware: LaunchHardware,
     mounted: Mounted,
 ) -> bool {
-    let (folder, end) = kept_end(profile, game, cheats);
+    let game = image.sha256();
+    let (folder, end) = kept_end(profile, &game, cheats);
     let check = || -> io::Result<bool> {
         let before = fs::metadata(&end)?;
         let time = before.modified()?;
@@ -941,24 +942,31 @@ pub(crate) fn preflight_left_off(
         }
         let bytes = progress::read_file(&end, LIMIT)?;
         let after = fs::metadata(&end)?;
-        // Check the header against the very bytes whose envelope passed,
+        // Check the header and decode the same bytes,
         // not a second open of a possibly replaced file. A later change
         // still has to pass the actual open/restore.
         if !after.is_file()
             || before.len() != after.len()
             || after.len() != bytes.len() as u64
             || time != after.modified()?
-            || !intact(&bytes)
         {
             return Ok(false);
         }
-        go_on_reader(
+        if !go_on_reader(
             Cursor::new(&bytes),
             time,
             &folder,
-            *game,
+            game,
             Some((hardware, mounted)),
-        )
+        )? {
+            return Ok(false);
+        }
+        // A matching layout can still contain obsolete Fast timing. Use
+        // the ordinary decoder with no save files, guest steps or writes.
+        let Ok(session) = CartridgeSession::boot_image_to_play(image, None, hardware, None) else {
+            return Ok(false);
+        };
+        Ok(State::decode(&bytes, &session, mounted, false).is_ok())
     };
     check().unwrap_or(false)
 }
