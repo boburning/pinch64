@@ -539,6 +539,8 @@ pub struct GameCheats {
 
 pub struct Observation {
     pub movie: MovieStatus,
+    /// Matched requests and total trace rows, including requests with no field.
+    pub movie_position: Option<(u32, u32)>,
     pub revision: Revision,
     pub phase: Phase,
     pub pending: Pending,
@@ -2598,7 +2600,10 @@ impl Player {
             return false;
         }
         if output.playback.is_some()
-            && !matches!(action, Action::Pause | Action::Resume | Action::StopMovie)
+            && !matches!(
+                action,
+                Action::Pause | Action::Resume | Action::Advance | Action::StopMovie
+            )
         {
             return false;
         }
@@ -2915,7 +2920,16 @@ impl Player {
         }
         // The key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
-        let active = active && self.exchange.observation().playback.is_none();
+        let active = match &mut self.exchange.observation().playback {
+            Some(movie) => {
+                if !active {
+                    movie.keyboard_fast = false;
+                    movie.pad_fast = false;
+                }
+                false
+            }
+            None => active,
+        };
         let keyboard = if active {
             let mut state = input::controller(|key| {
                 KEY_ORDER
@@ -3018,6 +3032,10 @@ impl Player {
     /// is never missed. Holding Back and the right trigger on the primary
     /// gamepad also fast-forwards while the game has the controls.
     pub fn set_fast_forward(&mut self, on: bool) {
+        if let Some(movie) = &mut self.exchange.observation().playback {
+            movie.keyboard_fast = on;
+            return;
+        }
         self.keyboard_fast = on;
         self.publish_holds();
     }
@@ -3411,6 +3429,7 @@ impl Player {
                         output.pictures.take(&self.exchange)
                     },
                     movie: output.movie,
+                    movie_position: output.playback.as_ref().map(|m| (m.matched, m.total)),
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -3473,6 +3492,14 @@ impl Player {
             };
             // Back with a speed or GameShark shortcut on the primary gamepad
             // acts for as long as both are held.
+            // Movie shortcuts never arm the ordinary game's held controls.
+            if view.movie == MovieStatus::Watching
+                && let Some(movie) = &mut self.exchange.observation().playback
+            {
+                movie.pad_fast = playing
+                    && self.input_active
+                    && self.sdl.as_ref().is_some_and(|io| io.pad_holds().fast);
+            }
             self.pad_holds = match &self.sdl {
                 Some(io) if active => io.pad_holds(),
                 _ => PadHolds::default(),

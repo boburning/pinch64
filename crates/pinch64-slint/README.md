@@ -1448,8 +1448,22 @@ Pause and choose **Game progress…** then **Watch movie…**.
 together with its starting save and cards. Use the same core version.
 
 **Playing movie** appears above the game. The movie starts from boot at
-normal speed. Only its recorded controls reach the game. Pause as usual
-with Escape or your controller, then choose **Resume movie** or **Stop movie**.
+normal speed. Only its recorded controls reach the game. **Requests checked**
+counts matching requests out of the whole movie. One request runs to the
+next video field or the time limit with blank video. It can finish without
+a new picture.
+
+Use the same shortcuts as in play, including your reassignments.
+
+- **Frame advance** (F9) holds the movie. Press again for one request at
+  a time. On gamepad 1, use Back with your assigned Frame advance button.
+- **Fast forward** (hold Tab or toggle with Shift+Tab) uses your speed
+  limit. On gamepad 1, hold Back and the right trigger by default. The
+  actual speed depends on how quickly your computer checks each request.
+  Both fast-forward and stepping are silent, even with fast-forward sound on.
+
+Pause with Escape or your controller, then choose **Resume movie** to
+return to normal speed or **Stop movie** to leave.
 Stopping or finishing leaves your original game paused where you left it.
 The movie uses its own copies of saves and cards and discards changes.
 

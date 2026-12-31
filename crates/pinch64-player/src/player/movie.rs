@@ -115,7 +115,14 @@ fn destination(root: &Path) -> io::Result<(PathBuf, u32)> {
 mod playback;
 pub(super) use playback::watch;
 
+#[derive(Default)]
 pub(super) struct PlaybackOutput {
+    #[cfg(test)]
+    pub(super) step_gate: Option<(mpsc::Sender<()>, Receiver<()>)>,
+    pub(super) matched: u32,
+    pub(super) total: u32,
+    pub(super) keyboard_fast: bool,
+    pub(super) pad_fast: bool,
     pub(super) observed: bool,
     pub(super) fields: u64,
     pub(super) ticks: u64,

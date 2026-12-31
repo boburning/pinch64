@@ -1216,6 +1216,7 @@ impl Desktop {
                 Intent::Pause => Action::Pause,
                 Intent::Back | Intent::Resume => Action::Resume,
                 Intent::StopMovie => Action::StopMovie,
+                Intent::Advance => Action::Advance,
                 _ => return,
             };
             if self.player.request(action) {
@@ -2197,6 +2198,8 @@ impl Desktop {
                 MovieStatus::Storage => MovieState::Storage,
                 MovieStatus::Failed => MovieState::Failed,
             },
+            movie_matched: view.movie_position.map_or(0, |(n, _)| n as i32),
+            movie_total: view.movie_position.map_or(0, |(_, n)| n as i32),
             movie_number: match view.movie {
                 MovieStatus::Differs(n) | MovieStatus::Saved(n) | MovieStatus::Limit(n) => n as i32,
                 _ => 0,
@@ -2315,6 +2318,13 @@ impl Desktop {
             ui.set_recovery(recovery);
         }
         let speed = self.player.speed();
+        let fast_pad = speed.shortcuts[pinch64_player::speed::Shortcut::FastForward as usize];
+        if ui.get_fast_pad() != i32::from(fast_pad) {
+            ui.set_fast_pad(i32::from(fast_pad));
+        }
+        if self.view.movie == MovieStatus::Watching && self.view.phase == Phase::Paused {
+            ui.set_fast_key(crate::input::speed_label(speed.fast_key).into());
+        }
         let pad = speed.shortcuts[pinch64_player::speed::Shortcut::FrameAdvance as usize];
         if ui.get_advance_pad() != i32::from(pad) {
             ui.set_advance_pad(i32::from(pad));

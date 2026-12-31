@@ -167,6 +167,8 @@ export enum MovieState { off, watching, complete, differs, stopped, wrong-game, 
 export struct Screen {
     movie: MovieState,
     movie-number: int,
+    movie-matched: int,
+    movie-total: int,
     picking-movie: bool,
     movie-choice: int,
     more-movies: bool,

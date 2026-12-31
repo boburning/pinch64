@@ -415,6 +415,11 @@ export component AppWindow inherits Window {
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <int> advance-pad: 255;
+    in property <string> fast-key: "Tab";
+    in property <int> fast-pad: 255;
+    private property <bool> watching: root.screen.movie == MovieState.watching;
+    private property <string> fast-chord: root.fast-pad < GamepadLabels.inputs.length
+        ? @tr("Back + {}", GamepadLabels.inputs[root.fast-pad]) : "";
     private property <string> advance-chord: root.advance-pad < GamepadLabels.inputs.length
         ? @tr("Back + {}", GamepadLabels.inputs[root.advance-pad]) : "";
     in property <ProgressView> progress;
@@ -841,9 +846,27 @@ export component AppWindow inherits Window {
                     || root.screen.movie == MovieState.full || root.screen.movie == MovieState.storage
                     || root.screen.movie == MovieState.unread-speech || root.screen.movie == MovieState.failed) : Rectangle {
                 background: Theme.header;
-                height: movie-notice.preferred-height + 6px;
+                height: movie-notice.preferred-height + movie-count.height + 6px;
+                // Keep changing counts out of the live announcement during timed play.
+                movie-count := Text {
+                    visible: root.watching;
+                    y: movie-notice.y + movie-notice.height;
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: self.visible ? self.preferred-height : 0px;
+                    font-size: min(1rem, 22px);
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-live-region: root.screen.holding || root.screen.paused ? AccessibleLiveness.polite : AccessibleLiveness.off;
+                    text: @tr("Requests checked: {} of {}", root.screen.movie-matched, root.screen.movie-total);
+                }
                 movie-notice := Text {
                     x: 8px;
+                    y: 3px;
+                    height: self.preferred-height;
                     width: parent.width - 16px;
                     font-size: min(1rem, 22px);
                     wrap: word-wrap;
@@ -851,9 +874,13 @@ export component AppWindow inherits Window {
                     color: Theme.text;
                     accessible-role: text;
                     accessible-label: self.text;
-                    accessible-live-region: polite;
+                    accessible-live-region: root.watching && root.screen.fast-forward && root.screen.speed != ""
+                        ? AccessibleLiveness.off : AccessibleLiveness.polite;
                     text: root.screen.movie == MovieState.recording ? @tr("Recording movie")
-                        : root.screen.movie == MovieState.watching ? (root.screen.paused ? @tr("Movie paused") : @tr("Playing movie"))
+                        : root.watching ? (root.screen.paused ? @tr("Movie paused")
+                            : root.screen.holding ? (root.screen.held-blank ? @tr("Frame advance. No field this step.") : @tr("Frame advance"))
+                            : root.screen.fast-forward ? (root.screen.speed == "" ? @tr("Fast forward") : @tr("Fast forward {}×", root.screen.speed))
+                            : @tr("Playing movie"))
                         : root.screen.movie == MovieState.complete ? @tr("Movie finished as recorded.")
                         : root.screen.movie == MovieState.differs ? @tr("Movie first differed at request {}.", root.screen.movie-number)
                         : root.screen.movie == MovieState.stopped ? @tr("Movie stopped.")
@@ -928,7 +955,7 @@ export component AppWindow inherits Window {
                     // needs room for the picture and stacked warnings.
                     property <length> limit: 96px;
                     property <bool> compact: self.visible && reserve.preferred-height > self.limit;
-                    visible: root.screen.playing && root.screen.holding;
+                    visible: !root.watching && root.screen.playing && root.screen.holding;
                     x: self.below ? 12px : title.x;
                     y: self.below ? controls.height : (controls.height - self.height) / 2;
                     width: self.below ? parent.width - 24px : title.width;
@@ -1080,7 +1107,7 @@ export component AppWindow inherits Window {
                 // Fullscreen hides the header. Keep the badge in a corner,
                 // clear of most of the picture that frame advance inspects.
                 hold-badge := Rectangle {
-                    visible: root.screen.playing && root.screen.holding && root.screen.full;
+                    visible: !root.watching && root.screen.playing && root.screen.holding && root.screen.full;
                     x: 8px;
                     y: 8px;
                     width: min(badge.preferred-width + 16px, stage.width - 16px);
@@ -1113,7 +1140,7 @@ export component AppWindow inherits Window {
                 }
                 feedback-badge := Rectangle {
                     visible: (root.screen.playing || root.screen.quick)
-                        && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no
+                        && ((root.screen.fast-forward && !root.watching) || root.screen.slow-motion || root.screen.rewinding != Rewinding.no
                             || root.screen.notice != "" || root.room.waiting);
                     x: 8px;
                     // Temporary feedback must not cover the frame status,
@@ -1485,6 +1512,7 @@ export component AppWindow inherits Window {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 16px, movie-items.preferred-height + 24px);
                         movie-list := ActionList {
+                            read-tall-rows: root.watching;
                             x: 10px;
                             y: 10px;
                             width: parent.width - 20px;
@@ -1511,12 +1539,27 @@ export component AppWindow inherits Window {
                                         : item == Intent.next-movie ? @tr("Next movie")
                                         : item == Intent.back ? @tr("Back")
                                         : item == Intent.resume ? @tr("Resume movie") : @tr("Stop movie");
-                                    description: item == Intent.next-movie ? @tr("Selected movie {}", root.screen.movie-choice) : "";
+                                    description: item == Intent.next-movie ? @tr("Selected movie {}", root.screen.movie-choice)
+                                        : item == Intent.resume ? movie-help.text : "";
+                                    read-below: item == Intent.stop-movie ? movie-help.height + movie-items.spacing : 0px;
                                     enabled: !root.busy;
                                     preferred: item == Intent.play-movie || item == Intent.resume || (item == Intent.back && root.screen.movie-choice == 0);
                                     viewport: movie-list.bounds;
                                     reveal(position, size) => { movie-list.reveal(position, size); }
                                     clicked => { root.request(item); }
+                                }
+                                movie-help := Text {
+                                    visible: root.watching;
+                                    text: @tr("Frame advance") + "  " + root.advance-key
+                                        + (root.advance-chord == "" ? "" : " / " + root.advance-chord)
+                                        + "\n" + @tr("Fast forward") + "  " + root.fast-key
+                                        + (root.fast-chord == "" ? "" : " / " + root.fast-chord)
+                                        + "\n" + @tr("Some requests draw nothing.");
+                                    font-size: min(1rem, 22px);
+                                    wrap: word-wrap;
+                                    color: Theme.text;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
                                 }
                             }
                         }
