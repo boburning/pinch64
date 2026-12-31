@@ -325,17 +325,14 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
     inside(&ui, "Resume practice");
     capture(&ui, "practice-paused");
     ui.set_screen(Screen {
-        notice: ui.global::<PlayerMessages>().get_practice_refusal(),
+        notice: ui.global::<PlayerMessages>().get_movie_refusal(),
         ..ui.get_screen()
     });
     settle();
     assert!(
-        ElementHandle::find_by_accessible_label(
-            &ui,
-            "Unavailable in practice to protect your progress."
-        )
-        .next()
-        .is_some()
+        ElementHandle::find_by_accessible_label(&ui, "Choose Stop movie to return to your game.")
+            .next()
+            .is_some()
     );
     ui.set_screen(Screen {
         notice: Default::default(),
