@@ -29,6 +29,10 @@ pub struct PakOptions {
     /// and which requests ended with the motor on.
     #[arg(long, conflicts_with = "controller_pak")]
     rumble_pak: bool,
+    /// Leave controller 1's slot empty at boot, even for an exact image
+    /// with verified Auto rumble. Other ports are unaffected.
+    #[arg(long, conflicts_with_all = ["controller_pak", "rumble_pak"])]
+    pub(super) no_pak: bool,
     /// Mount an independent copy of an existing 32 KiB Controller Pak on
     /// port 2, 3 or 4. Repeatable.
     #[arg(long, value_name = "PORT=FILE", value_parser = extra_port_file)]
@@ -319,6 +323,11 @@ impl PakOptions {
     /// The latest request a change names, to check against --fields.
     pub fn last_change(&self) -> Option<u32> {
         self.pak_change.iter().map(|change| change.before).max()
+    }
+
+    /// A scripted insertion can depend on an initially empty slot.
+    pub fn auto_rumble(&self, declared: bool) -> bool {
+        !self.no_pak && (declared || !self.pak_change.iter().any(|change| change.port == 0))
     }
 
     /// Read boot accessories and verify recorded restart media.
@@ -889,9 +898,52 @@ pub fn reports(
     })
 }
 
+/// Headless has no profile or writable card binding. Use only verified
+/// port 1 rumble. A declared empty start must stay empty across updates.
+pub(super) fn verified_rumble(
+    digest: [u8; 32],
+    start: Option<&pinch64_host::script::Start>,
+) -> Option<Accessory> {
+    from_recommendation(pinch64_host::AutoPak::for_cartridge(digest)[0], start)
+}
+
+fn from_recommendation(
+    recommendation: pinch64_host::AutoPak,
+    start: Option<&pinch64_host::script::Start>,
+) -> Option<Accessory> {
+    if start.is_some_and(|start| start.accessory(0) != Some(&Pak::Rumble)) {
+        return None;
+    }
+    (recommendation == pinch64_host::AutoPak::OptionalRumble).then_some(Accessory::RumblePak)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_respects_the_recorded_slot_and_never_creates_media() {
+        use pinch64_host::{AutoPak, script::Script};
+        let rumble = |start| {
+            matches!(
+                from_recommendation(AutoPak::OptionalRumble, start),
+                Some(Accessory::RumblePak)
+            )
+        };
+        let empty = Script::parse("start boot\nend 1\n").unwrap();
+        let recorded = Script::parse("start boot rumble\nend 1\n").unwrap();
+        assert!(rumble(None));
+        assert!(rumble(recorded.start()));
+        assert!(!rumble(empty.start()));
+        for choice in [
+            AutoPak::Empty,
+            AutoPak::ControllerSave,
+            AutoPak::PossibleSave,
+        ] {
+            assert!(from_recommendation(choice, None).is_none());
+        }
+        assert!(verified_rumble([0; 32], None).is_none());
+    }
 
     fn change(planned: u32, port: usize, made: Option<u32>, card: Option<u8>) -> Change {
         Change {

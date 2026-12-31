@@ -16,7 +16,7 @@ pub struct MouseOptions {
     /// byte. A --movie-out movie names the mouse's port and --movie plugs
     /// it in there; traces and poll input do not cover the mouse.
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(1..=4), conflicts_with_all = ["movie", "verify_trace", "poll_input"])]
-    mouse: Option<u8>,
+    pub(super) mouse: Option<u8>,
 }
 
 impl MouseOptions {

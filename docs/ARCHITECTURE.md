@@ -424,7 +424,7 @@ See [reference.rs](../crates/pinch64-core/src/reference.rs) and the
 | --- | --- |
 | Signed DIV with conflicting divisor signs near either digit threshold | Measured alternating quotient patterns in [Thar0's data](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/README.md#L37-L63). Unknown endpoint rounding with incoming dividend bits. |
 | BLTZAL, BLTZALL or BGEZALL using r31 as source, direct J/JAL crossing regions in a slot, another transfer needing a slot or ERET in a displaced slot | Unknown source/link order, target high bits or restart state. [Measured adjacent cases](#coprocessor-execution) include BGEZAL sampling the old r31 and two nested transfers. |
-| Unsupported fixed fields or selectors of SPECIAL (including jumps, shifts, SYNC, arithmetic and HI/LO), COP0/1/2 moves, controls, branches, arithmetic or conversions | Unknown for encodings left undefined by NEC. Reserved selectors already delivering RI or a floating-point exception are excluded. See [coprocessor decoding](#coprocessor-execution). |
+| Fixed fields of SPECIAL in the profiles without COP0, and unsupported fixed fields or selectors of COP0/1/2 moves, controls, branches, arithmetic or conversions | Unknown for encodings left undefined by NEC. Reserved selectors already delivering RI or a floating-point exception are excluded. See [coprocessor decoding](#coprocessor-execution). |
 | FR clear, C.cond.D with odd fs or ft | Unknown. NEC leaves the pair undefined. The linked Nemu comparisons cover even pairs. |
 | CU2 enabled, operations outside latch moves and the two recognized RI cases, including LWC2/LDC2/SWC2/SDC2 | Unknown bus and latch effects. [Measured unusable exceptions](#coprocessor-execution) only cover the disabled path for these transfers. |
 | [COP0](../crates/pinch64-core/src/cop0.rs) doubleword moves of Index, PageMask, Config, WatchLo/Hi and DMTC0 Wired, rejected Status bits, MTC0 changing Config BE/EP or enabling a watch above 32 physical bits | Unknown doubleword results on narrow registers and rejected bit combinations. Documented configuration and address comparisons require bus modes or watch bits outside the model (NEC ch. 6). |
@@ -719,6 +719,13 @@ Cause.CE. The [pinned CPU exception cases](https://github.com/thelemmy/nemu64-te
 [trap probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/traps/mod.rs#L181)
 and [overflow probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/overflow_exception/mod.rs)
 observe CE=0 after an earlier COP2 unusable exception set CE=2.
+NEC's §6.4.13 reserves a SPECIAL instruction by its sub-opcode (bits 5:0)
+alone, so a nonzero fixed field raises no RI. The same profiles run such a
+word as the one with the field clear, while the load interlock still compares
+the encoded rs and rt. That is inferred: the manual prints these fields as zero, the
+[pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter.cpp#L95-L160)
+ignores them, and no console result is known. A fan-made game runs a DSRLV
+with its shift field set.
 In COP0's CO space, function 0x10 (obsolete RFE) delivers RI. The other
 unallocated CO functions retire without changing the TLB. CO operands
 in bits 24:6 are ignored. Covered TLB commands still enforce their
@@ -2644,7 +2651,7 @@ and RDRAM words.
 
 In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
 accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
-fields. The moves still require a zero shift field. The pinned
+fields. The pinned
 [LUI](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9170-L9187)
 and [HI/LO pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9488-L9583)
 exercise the same rs/rt interlock after a cached load, including an
@@ -2663,7 +2670,7 @@ instead adds the rs value. A console readback with a nonzero source
 value is still needed to distinguish these models.
 
 The same CPU profiles accept fixed shifts with an extra rs, SYNC with
-sa=1, and BLEZ, BGTZ and their likely forms with an extra rt. Pinned
+extra fields, and BLEZ, BGTZ and their likely forms with an extra rt. Pinned
 [shifts and SYNC](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10088-L10268)
 and [branches](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11058-L11236)
 support comparing both fields after a cached load. Existing COP0 read

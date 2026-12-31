@@ -412,6 +412,11 @@ fn survey_retries_inconclusive_routes_and_resumes_only_settled_records_for_the_s
     let skipped = check(first, 1);
     assert!(!String::from_utf8_lossy(&skipped.stderr).contains("private"));
     assert_eq!(calls(), 2);
+    let arguments = fs::read_to_string(root.join("calls")).unwrap();
+    let mut routes = arguments.lines();
+    assert!(routes.next().unwrap().contains("--no-pak"));
+    let varied = routes.next().unwrap();
+    assert!(varied.contains("--controller-pak") && !varied.contains("--no-pak"));
     let first = observe("first");
     let row = &first["revisions"][0];
     assert_eq!(row["sha256"], digest);
