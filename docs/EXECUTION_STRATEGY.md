@@ -189,12 +189,14 @@ justified by the desire for AOT alone.
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation with Cranelift (`pinch64-native`,
 module `rsp`). The `native-rsp` feature is on by default in the desktop,
-libretro and standalone player builds. Headless enables it only through
+libretro, standalone player and Android game builds. Headless enables it only through
 its own feature, even when a workspace build unifies it into the host, so reference
 runs interpret unless asked. Blocks run by default only on x86-64:
 retail runs measured them on Windows x86-64, and other x86-64 hosts rely on
 the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
-`1` overrides the default. Guest behavior is the same either way.
+`1` overrides the default. The Android game activity chooses for itself: on,
+except on Android 8 and 9 or a kernel without `membarrier`. Guest behavior is
+the same either way.
 
 - **Scope.** A block starts at a PC with no pending delay slot. It runs
   straight-line local words and may end with one branch or jump and its delay

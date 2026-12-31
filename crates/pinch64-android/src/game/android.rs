@@ -402,8 +402,9 @@ fn play(
                     Ok(new) => {
                         if let Some(device) = new.session.renderer_device() {
                             eprintln!(
-                                "Pinch64: {:?} {device} {}",
-                                new.session.engine(),
+                                "Pinch64: {:?}, compiled RSP {}, {device} {}",
+                                new.session.requested_engine(),
+                                new.session.native_rsp(),
                                 device.profile
                             );
                         }

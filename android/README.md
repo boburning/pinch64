@@ -122,8 +122,10 @@ release variant. The default build still includes only the diagnostic.
 Add the [host library property](#checks) to run the JNI tests. Without it
 the host JNI tests are skipped.
 For the authored guest tests run
-`cargo test --locked -p pinch64-android --features game` on a host with
-the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+`PINCH64_NATIVE_RSP=0 cargo test --locked -p pinch64-android --features game`
+on a host with the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+The variable gives an x86-64 host the default of an ARM64 device, so the
+tests notice if the activity stops turning compiled RSP code on.
 
 ### Device journey
 
@@ -439,7 +441,8 @@ In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
 driver, including the [32-bit storage fallback](../crates/pinch64-rdp/generated/README.md#android-storage32)
-where selected. This path uses the exact machine. On the [tested Adreno
+where selected. This path asks for the [base runtime](../docs/DECISIONS.md#d34-delivery-boundaries)
+from its first field. On the [tested Adreno
 640 driver](../docs/DEPENDENCIES.md#parallel-rdp-integration), check for
 `async_fallback`. A cold draw can use a specialization while the generic
 rasterizer compiles. Measure controls before, during and after the first
@@ -661,7 +664,7 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
     - rejected states;
     - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
-  - `cargo test --locked -p pinch64-android --features game --lib` also
+  - `PINCH64_NATIVE_RSP=0 cargo test --locked -p pinch64-android --features game --lib` also
     checks the cartridge adapter. Use a working Vulkan driver. On Linux
     the suite requires a temporary directory that allows hard links.
     Android can deny hard links even between two private test files.
@@ -790,9 +793,18 @@ process death.
 - The [early game journeys](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278)
   cover one ARM64 device and system driver. They include a real document
   selection, rendered play, touch input, surface loss and return, retained
-  cartridge saves and cold reopening. The exact machine ran below real time
-  with frequent audio underruns. The linked evidence separates speaker
+  cartridge saves and cold reopening. They ran on the exact machine, below real
+  time with frequent audio underruns. The linked evidence separates speaker
   routing from listening, and VI fields from actual presentations.
+- The game activity asks for the base runtime since an [in-app comparison](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010)
+  on the same phone. Four games gave the expected states and saves and ran
+  1.3 to 2.2 times as fast as on the exact machine, still at 0.26 to 0.63
+  times console speed. That run was at `4966edba`. RSP blocks are
+  compiled and found differently since. The same four games then gave equal
+  results on x86-64 and an emulated ARM64 processor over 600 fields each,
+  without drawing. That was not timed on the phone. RSP code is compiled on
+  Android 10 and later where the kernel offers `membarrier`, and interpreted
+  otherwise. Tick counts from earlier journeys do not compare.
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through

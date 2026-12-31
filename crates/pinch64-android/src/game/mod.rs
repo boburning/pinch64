@@ -16,13 +16,31 @@ mod window_tests;
 mod worker;
 
 use pictures::{Pictures, Ready};
-use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_core::{CartridgeImage, ControllerState, Engine};
 use pinch64_host::{
     Accessory, AutoPak, CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice,
     Renderer, Resampler, gameplay_input,
 };
 use progress::{GameCard, Progress};
 use std::path::{Path, PathBuf};
+
+/// Whether RSP code can be compiled on this device. On ARM64 Cranelift ends
+/// each compilation with the `membarrier` system call. Android 8 and 9 kill an
+/// app that makes that call, and a kernel without it makes Cranelift panic.
+#[cfg(target_os = "android")]
+fn can_compile() -> bool {
+    use rustix::thread::{MembarrierQuery, membarrier_query};
+    // The first API level whose app filter allows the call, even this query.
+    const ANDROID_10: i32 = 29;
+    slint::android::AndroidApp::sdk_version() >= ANDROID_10
+        && membarrier_query()
+            .intersects(MembarrierQuery::PRIVATE_EXPEDITED_SYNC_CORE | MembarrierQuery::GLOBAL)
+}
+
+#[cfg(not(target_os = "android"))]
+fn can_compile() -> bool {
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
@@ -89,6 +107,8 @@ impl Game {
         let mut session =
             CartridgeSession::boot_image_to_play(image, save, plan.hardware, accessory)
                 .map_err(|e| format!("Cannot start game: {e}."))?;
+        session.set_engine(Engine::Fast);
+        session.set_native_rsp(can_compile());
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
         if !session.attach_renderer(renderer) {
@@ -291,7 +311,6 @@ mod card_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinch64_core::Engine;
 
     #[test]
     fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {
@@ -497,8 +516,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
         let mut game = Game::open(dir.path(), rom.clone()).unwrap();
-        assert_eq!(game.session.engine(), Engine::Exact);
         assert!(game.session.controller_pak().is_none());
+        assert!(game.session.native_rsp());
         let draw = |game: &mut Game| {
             for _ in 0..32 {
                 if game.run().unwrap()
@@ -513,6 +532,7 @@ mod tests {
             panic!("guest fill did not reach VI");
         };
         draw(&mut game);
+        assert_eq!(game.session.engine(), Engine::Fast);
         assert_eq!(&game.session.save().unwrap()[..4], &[0; 4]);
         game.button(0x8000, true);
         game.button(0x8000, false);
