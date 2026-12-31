@@ -536,15 +536,21 @@ fn short_slices_resume_inside_a_hot_loop() {
 /// A halted RSP and one in single-step run nothing here.
 #[test]
 fn a_stopped_rsp_runs_no_untimed_word() {
-    let mut rsp = program(&mut Random(1));
+    // A conditional branch could stop in the interpreter even without
+    // the single-step guard. Give the runner a ready loop instead.
+    let mut rsp = loaded(&[0x2421_0001, 0x0800_0000, 0], 0);
     let mut blocks = enabled();
-    rsp.halted = false;
+    assert_eq!(rsp.clone().run_untimed(6, true, &mut blocks), 6);
+    compile_all(&mut blocks);
     rsp.single_step = true;
-    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_eq!(rsp.run_untimed(6, true, &mut blocks), 0);
     (rsp.single_step, rsp.halted) = (false, true);
-    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_eq!(rsp.run_untimed(6, true, &mut blocks), 0);
+    assert_eq!(rsp.registers[1], 0);
     rsp.halted = false;
-    assert_ne!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_eq!(rsp.run_untimed(6, true, &mut blocks), 6);
+    assert_eq!(rsp.registers[1], 2);
+    assert_eq!(blocks.stats().runs, 2);
 }
 
 /// A longer run, e.g. `PINCH64_RSP_BLOCK_SEEDS=100000`.
