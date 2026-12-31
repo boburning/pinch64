@@ -188,7 +188,7 @@ fn guest(rng: &mut Rng) -> Machine {
     if rng.below(3) == 0 {
         task.extend([i(ADDIU, 0, 6, 63), 0x4086_1000]); // SP_RD_LEN
     }
-    let back = 0x0800_0000 | (0x1000 >> 2) + top;
+    let back = 0x0800_0000 | ((0x1000 >> 2) + top);
     task.extend([13, back, 0]);
     let rsp = m.rsp.as_mut().unwrap();
     rsp.enable_cpu_clock();
