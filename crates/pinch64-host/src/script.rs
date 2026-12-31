@@ -36,7 +36,10 @@
 //! `PAK` is `pak SHA256` for a Controller Pak with these contents,
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
 //! Transfer Pak holding the Game Boy ROM of the first SHA-256 and, if named,
-//! the Game Boy save file of the second. Direct-load and cartridge
+//! the Game Boy save file of the second. A saved timer at restart adds
+//! `gbclock N` (guest ticks into the second, use the latched footer too).
+//! `volatile` marks retained unbacked RAM. An empty Pak is `transfer none`.
+//! Direct-load and cartridge
 //! starts never match, so neither mode replays the other's recordings.
 //! An optional last line `end FIELD` says that the sequence covers only the
 //! fields before `FIELD`; a replay stops there instead of holding the last
@@ -76,10 +79,33 @@ pub enum Pak {
     Rumble,
     /// A Transfer Pak with the Game Boy ROM of SHA-256 `rom` and the save
     /// file of SHA-256 `save`, or a new save.
-    Transfer { rom: String, save: Option<String> },
+    Transfer {
+        rom: String,
+        save: Option<String>,
+    },
+    /// A reset retains either an MBC3 timer (including zero ticks and
+    /// the footer's latched registers) or non-battery RAM.
+    TransferRestart {
+        rom: Box<str>,
+        save: Box<str>,
+        ticks: Option<u32>,
+    },
+    EmptyTransfer,
 }
 
 impl Start {
+    /// Accessory at boot, indexed from zero.
+    pub fn accessory(&self, port: usize) -> Option<&Pak> {
+        let Self::Boot { pak, ports, .. } = self else {
+            return None;
+        };
+        if port == 0 {
+            pak.as_ref()
+        } else {
+            ports.get(port - 1)?.as_ref()
+        }
+    }
+
     /// The first field the sequence covers.
     pub fn field(&self) -> u64 {
         match self {
@@ -124,6 +150,14 @@ impl std::fmt::Display for Start {
                 let write_pak = |f: &mut std::fmt::Formatter<'_>, pak: &Pak| match pak {
                     Pak::Controller(sha256) => write!(f, " pak {sha256}"),
                     Pak::Rumble => write!(f, " rumble"),
+                    Pak::EmptyTransfer => write!(f, " transfer none"),
+                    Pak::TransferRestart { rom, save, ticks } => {
+                        write!(f, " transfer {rom} gbsave {save}")?;
+                        match ticks {
+                            Some(ticks) => write!(f, " gbclock {ticks}"),
+                            None => write!(f, " volatile"),
+                        }
+                    }
                     Pak::Transfer { rom, save } => {
                         write!(f, " transfer {rom}")?;
                         match save {
@@ -326,6 +360,29 @@ impl Script {
                                     (Some(Pak::Controller(sha256(id).ok_or_else(bad)?)), 2)
                                 }
                                 ["rumble", ..] => (Some(Pak::Rumble), 1),
+                                ["transfer", "none", ..] => (Some(Pak::EmptyTransfer), 2),
+                                ["transfer", rom, "gbsave", save, "gbclock", count, ..] => (
+                                    Some(Pak::TransferRestart {
+                                        rom: sha256(rom).ok_or_else(bad)?.into(),
+                                        save: sha256(save).ok_or_else(bad)?.into(),
+                                        ticks: Some(if *count == "0" {
+                                            0
+                                        } else {
+                                            parse_ticks(count, index + 1)?
+                                                .try_into()
+                                                .map_err(|_| bad())?
+                                        }),
+                                    }),
+                                    6,
+                                ),
+                                ["transfer", rom, "gbsave", save, "volatile", ..] => (
+                                    Some(Pak::TransferRestart {
+                                        rom: sha256(rom).ok_or_else(bad)?.into(),
+                                        save: sha256(save).ok_or_else(bad)?.into(),
+                                        ticks: None,
+                                    }),
+                                    5,
+                                ),
                                 ["transfer", rom, "gbsave", save, ..] => (
                                     Some(Pak::Transfer {
                                         rom: sha256(rom).ok_or_else(bad)?,
@@ -1062,6 +1119,30 @@ mod tests {
         ] {
             assert!(Script::parse(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn transfer_restart_ticks_belong_to_one_saved_cartridge() {
+        let hash = "ab".repeat(32);
+        let boot = format!("start boot transfer none port 4 transfer {hash} gbsave {hash}");
+        for suffix in ["volatile", "gbclock 0", "gbclock 93749999"] {
+            let text = format!("{boot} {suffix}");
+            assert_eq!(
+                Script::parse(&text).unwrap().start().unwrap().to_string(),
+                text
+            );
+        }
+        for bad in [
+            "gbclock 93750000",
+            "gbclock 01",
+            "gbclock -1",
+            "gbclock 1 gbclock 2",
+            "volatile gbclock 0",
+        ] {
+            assert!(Script::parse(&format!("{boot} {bad}")).is_err());
+        }
+        assert!(Script::parse("start boot transfer none gbclock 1").is_err());
+        assert!(Script::parse(&format!("start boot transfer {hash} gbclock 1")).is_err());
     }
 
     #[test]

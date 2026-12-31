@@ -1414,7 +1414,7 @@ even if recording fails or you stop before playing. Check for the saved
 message before closing. If the player cannot confirm a write, check the
 folder. A complete file may already exist. A crash can lose the recording.
 
-Open without cheats, an N64 Mouse or Transfer Paks, turn off Wider 3D view and use an
+Open without cheats or an N64 Mouse, turn off Wider 3D view and use an
 image with original boot code. Rooms cannot record. See the
 [verification instructions](../pinch64-player/README.md#verify-a-solo-movie)
 for replay with a separate copy of the starting media.
@@ -1422,7 +1422,10 @@ for replay with a separate copy of the starting media.
 ## Watch a solo input movie
 
 Open the same game with the same engine, memory, Paks and rendering
-resolution. Pause and choose **Game progress…** then **Watch movie…**.
+resolution. For each Transfer Pak, select the same Game Boy game on Home
+or leave the Pak empty as recorded. Keep any `portN.sav` files in the
+movie folder. Watching leaves your Game Boy saves and clocks alone.
+Pause and choose **Game progress…** then **Watch movie…**.
 **Play movie 3**, for example, reads `movies/3/input.movie` in your profile.
 **Next movie** cycles through the other numbered folders. Keep each movie
 together with its starting save and cards. Use the same core version.

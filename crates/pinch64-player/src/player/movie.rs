@@ -155,11 +155,6 @@ impl Recording {
         if session.cheats().is_some() {
             return Err(MovieStatus::Cheats);
         }
-        if (0..4).any(|port| transfer_pak(session, port).is_some()) {
-            // A reset carries even the partial second of an MBC3 timer.
-            // A ROM and save-file identity cannot reproduce that state.
-            return Err(MovieStatus::TransferPak);
-        }
         if wider {
             return Err(MovieStatus::Wider);
         }
@@ -191,6 +186,19 @@ impl Recording {
                     &format!("port{}.mpk", port + 1),
                     bytes,
                 )?))
+            } else if let Some(slot) = transfer_pak(session, port) {
+                Some(if let Some(cart) = slot {
+                    let (pak, bytes) = pinch64_host::game_boy_save::restart(
+                        cart,
+                        session.machine().observe_cpu().time,
+                    );
+                    if let Some(bytes) = bytes {
+                        write_new(&directory.join(format!("port{}.sav", port + 1)), &bytes)?;
+                    }
+                    pak
+                } else {
+                    Pak::EmptyTransfer
+                })
             } else {
                 motor(session, port).map(|_| Pak::Rumble)
             };
@@ -301,16 +309,33 @@ mod tests {
         assert_eq!(reason(&game, true), MovieStatus::Wider);
         game.set_cheats(Some(Cheats::parse("80003004 0001", 4 << 20).unwrap()));
         assert_eq!(reason(&game, false), MovieStatus::Cheats);
-        game.set_cheats(None);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn a_timer_only_cartridge_copies_the_partial_second_without_mutating_play() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("movies");
+        let mut game =
+            CartridgeSession::boot(crate::guest::probe::probe(false, false), None).unwrap();
         let mut rom = vec![0; 0x8000];
         rom[0x147] = 0x0f; // MBC3 timer
         let timer = GameBoyCartridge::new(rom.into(), None).unwrap();
         assert!(game.set_extra_accessory(3, Some(Accessory::TransferPak(Some(timer)))));
         game.run_field(ControllerState::default());
         let before = game.machine().state_digest();
-        assert_eq!(reason(&game, false), MovieStatus::TransferPak);
-        assert_eq!(game.machine().state_digest(), before);
         assert!(!root.exists());
+        let movie = Recording::capture(&game, &root, Render::Off).unwrap();
+        let ticks = game.machine().observe_cpu().time.ticks();
+        assert!(ticks > 0);
+        assert!(
+            movie
+                .script
+                .finish(1)
+                .contains(&format!(" gbclock {ticks}"))
+        );
+        assert_eq!(fs::metadata(root.join("1/port4.sav")).unwrap().len(), 48);
+        assert_eq!(game.machine().state_digest(), before);
     }
 
     #[test]

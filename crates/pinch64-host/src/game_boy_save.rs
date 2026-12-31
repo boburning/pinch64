@@ -25,8 +25,11 @@
 //! The clock counts guest time only, so the wall time that passes between
 //! sessions does not advance it and a replay sees the same clock. Other
 //! emulators add that time when they read a Pinch64 file; Pinch64 writes the
-//! latched copy equal to the running counters.
+//! latched copy equal to the running counters. A movie [restart] instead
+//! preserves the original latch in the copy and names the fractional
+//! second separately. Only [mount_recorded] restores both.
 
+use crate::script::Pak;
 use pinch64_core::{GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GuestTime};
 use std::fmt;
 use std::sync::Arc;
@@ -181,6 +184,95 @@ pub fn file(cartridge: &GameBoyCartridge, time: GuestTime, written_at: u64) -> O
     Some(bytes)
 }
 
+/// Largest supported mapper RAM plus the timer footer.
+pub const MAX_SAVE_BYTES: usize = (128 << 10) + CLOCK_FOOTER_BYTES;
+
+/// A movie restart keeps the last latch even when the running counters
+/// have advanced. Ordinary save files deliberately ignore that distinction.
+pub fn restart(cartridge: &GameBoyCartridge, time: GuestTime) -> (Pak, Option<Vec<u8>>) {
+    let rom = crate::hex(cartridge.rom_sha256());
+    let mut bytes = file(cartridge, time, 0);
+    let pak = if let Some(ram) = cartridge.volatile_ram() {
+        bytes = Some(ram.to_vec());
+        Pak::TransferRestart {
+            rom: rom.into(),
+            save: crate::sha256_hex(ram).into(),
+            ticks: None,
+        }
+    } else if let Some(clock) = cartridge.clock_at(time) {
+        let file = bytes.as_mut().expect("timer footer");
+        let offset = ram_len(cartridge) + 20;
+        for (i, value) in cartridge
+            .latched_clock()
+            .expect("timer")
+            .into_iter()
+            .enumerate()
+        {
+            file[offset + 4 * i] = value;
+        }
+        Pak::TransferRestart {
+            rom: rom.into(),
+            save: crate::sha256_hex(file).into(),
+            ticks: Some(
+                clock
+                    .subsecond_ticks
+                    .try_into()
+                    .expect("one guest second fits u32"),
+            ),
+        }
+    } else {
+        Pak::Transfer {
+            rom,
+            save: bytes.as_deref().map(crate::sha256_hex),
+        }
+    };
+    (pak, bytes)
+}
+
+/// Mount independent media and check both hashes. Only a declared restart
+/// can supply volatile RAM or override the usual cold-boot latch policy.
+pub fn mount_recorded(
+    rom: Arc<[u8]>,
+    bytes: Option<&[u8]>,
+    pak: &Pak,
+) -> Result<GameBoyCartridge, String> {
+    let (id, save) = match pak {
+        Pak::Transfer { rom, save } => (rom.as_str(), save.as_deref()),
+        Pak::TransferRestart { rom, save, .. } => (rom.as_ref(), Some(save.as_ref())),
+        _ => return Err("expected a Transfer Pak with a Game Boy cartridge".into()),
+    };
+    if crate::sha256_hex(&rom) != id {
+        return Err("Game Boy ROM differs from the recording".into());
+    }
+    if bytes.map(crate::sha256_hex).as_deref() != save {
+        return Err("Game Boy save missing, unexpected or changed".into());
+    }
+    let Pak::TransferRestart { ticks, .. } = pak else {
+        return mount(rom, bytes).map_err(|e| e.to_string());
+    };
+    let bytes = bytes.expect("checked required save");
+    let Some(ticks) = ticks else {
+        return mount(rom, None)
+            .map_err(|e| e.to_string())?
+            .with_volatile_ram(bytes)
+            .ok_or_else(|| "invalid volatile Game Boy RAM".into());
+    };
+    let cartridge = mount(rom, Some(bytes)).map_err(|e| e.to_string())?;
+    let mut clock = cartridge
+        .clock_at(GuestTime::default())
+        .ok_or("Game Boy cartridge has no timer")?;
+    let footer = &bytes[ram_len(&cartridge)..];
+    if footer.len() != CLOCK_FOOTER_BYTES {
+        return Err("Game Boy restart needs a 48-byte clock footer".into());
+    }
+    clock.subsecond_ticks = u64::from(*ticks);
+    cartridge
+        .with_clock(clock)
+        .map_err(|e| e.to_string())?
+        .with_latched_clock(std::array::from_fn(|i| footer[20 + 4 * i]))
+        .ok_or_else(|| "invalid latched Game Boy clock".into())
+}
+
 /// The length of the RAM at the start of a save file, which only the guest
 /// changes. The clock footer after it changes as guest time passes.
 pub fn ram_len(cartridge: &GameBoyCartridge) -> usize {
@@ -209,6 +301,45 @@ mod tests {
         }
         bytes.extend_from_slice(&time.to_le_bytes());
         bytes
+    }
+
+    #[test]
+    fn restart_crosses_the_second_without_advancing_the_latch() {
+        use pinch64_core::GUEST_TICKS_PER_SECOND as SECOND;
+        let image = rom(0x0f, 0);
+        let cart = mount(image.clone(), None).unwrap();
+        let (pak, bytes) = restart(&cart, GuestTime::from_ticks(2 * SECOND - 1));
+        let bytes = bytes.unwrap();
+        assert_eq!((bytes[0], bytes[20]), (1, 0));
+        let replay = mount_recorded(image.clone(), Some(&bytes), &pak).unwrap();
+        let clock = replay.clock_at(GuestTime::from_ticks(1)).unwrap();
+        assert_eq!((clock.seconds, clock.subsecond_ticks), (2, 0));
+        assert_eq!(replay.latched_clock(), Some([0; 5]));
+        assert_eq!(
+            mount(image.clone(), Some(&bytes))
+                .unwrap()
+                .latched_clock()
+                .unwrap()[0],
+            1
+        );
+        assert!(mount_recorded(image.clone(), None, &pak).is_err());
+        assert!(mount_recorded(rom(0x10, 2), Some(&bytes), &pak).is_err());
+        let mut changed = bytes;
+        changed[20] = 1;
+        assert!(mount_recorded(image, Some(&changed), &pak).is_err());
+    }
+
+    #[test]
+    fn unbacked_ram_survives_restart_without_becoming_a_battery_save() {
+        let image = rom(0x12, 2);
+        let cart = mount(image.clone(), None)
+            .unwrap()
+            .with_volatile_ram(&[7; 8192])
+            .unwrap();
+        let (pak, bytes) = restart(&cart, GuestTime::default());
+        let replay = mount_recorded(image, bytes.as_deref(), &pak).unwrap();
+        assert_eq!(replay, cart);
+        assert!(file(&replay, GuestTime::default(), 0).is_none());
     }
 
     #[test]
