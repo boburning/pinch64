@@ -400,6 +400,7 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
         RoomProblem::Setup => text.get_setup(),
         RoomProblem::Port => text.get_port_taken(),
         RoomProblem::Terms => text.get_too_many(),
+        RoomProblem::SpecialDevice => text.get_special_device(),
         RoomProblem::NoCheats => text.get_no_cheats(),
         RoomProblem::NoSave => text.get_no_save(),
         RoomProblem::Kept => text.get_kept(),

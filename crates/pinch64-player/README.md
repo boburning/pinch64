@@ -348,6 +348,12 @@ alone leaves the next launch unchanged. An Auto choice asks the player
 to resolve the device. An inherited choice delegates to the profile.
 Keep these distinct in the UI, files and tests.
 
+For [qualified revisions](../../docs/HARDWARE_RESEARCH.md#special-devices),
+Auto can replace an unassigned port with a voice unit or mouse. An explicitly
+connected controller keeps its port. An empty Transfer Pak selected by Auto
+keeps the ordinary pad and creates no remembered override. Rooms cannot
+synchronize these devices. Use solo play for these revisions.
+
 A Transfer Pak chosen on Home overrides the next ordinary launch. Once the
 game starts, its recent entry remembers the Pak and the window releases
 that choice for the next game. Saving defaults keeps the previous accessory.

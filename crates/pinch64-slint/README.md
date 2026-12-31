@@ -1325,10 +1325,19 @@ to move between cheats.
   **Rumble Pak** for controller 1 in Game setup. It then can't save. To
   use both, load your progress first, then [swap the Paks during
   play](#change-a-pak-during-play), and swap back before you save.
+- [Four exact revisions](../../docs/HARDWARE_RESEARCH.md#special-devices)
+  can also use Auto for special hardware. Game 1 gets voice on port 4.
+  Game 2 gets a mouse on port 2. Click in the game to capture the pointer
+  and press **Esc** to release it. After pause or focus loss click again.
+  Games 3 and 4 get an empty Transfer Pak on controller 1. Choose the
+  Game Boy cartridge yourself. Game 4 may report a connector problem if
+  you enter its cartridge mode without one.
+  To open an older state or movie made with an ordinary controller and
+  an empty slot, select **No accessory** on that port before opening the game.
 - For an **N64 Mouse**, choose **Game setup** on Home and open the
   port’s Pak choices. The mouse replaces that controller and Pak at launch
   for this window only. To move it, choose another accessory or **No accessory**
-  there first. The left and right buttons act as A and B. Play captures
+  there first. The left and right buttons act as A and B. With a manual choice, play captures
   the pointer. **Esc** releases it, even if play stalls. Pause, focus loss
   and ending play release it too. Resume to capture again. If relative
   input is unavailable, try local X11 or Windows. Other ports still work.

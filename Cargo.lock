@@ -4368,6 +4368,7 @@ dependencies = [
  "jiff",
  "libc",
  "lzma-rust2",
+ "pinch64-catalog",
  "pinch64-core",
  "pinch64-rdp",
  "rustix 1.1.7",

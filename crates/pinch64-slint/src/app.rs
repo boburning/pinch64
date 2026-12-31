@@ -12,7 +12,7 @@ use pinch64_player::{
     Player, Problem, Protection, RewindStop, RoomProblem, RoomView, StatePicture, StateResult,
     Unusable,
 };
-use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{
@@ -959,6 +959,18 @@ impl Desktop {
                 | WindowEvent::CursorMoved { .. } => return EventResult::PreventDefault,
                 _ => {}
             }
+        }
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        ) && self.accept_mouse_capture()
+        {
+            self.follow_mouse(ui);
+            return EventResult::PreventDefault;
         }
         self.pointer_event(ui, event);
         if acts(event) {

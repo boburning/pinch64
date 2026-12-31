@@ -376,6 +376,40 @@ Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784
   checksummed tables are ambiguous. Verify ownership separately. No claim
   about password integrity, other revisions or rumble.
 
+## Special devices
+
+Version 1 uses the existing [public No-Intro catalog](../site/catalog/manifest.json)
+(system 24, 20261112-143258, [terms](https://datomatic.no-intro.org/terms.html#Data))
+for identity only. Each of the four complete big-endian images matched both its
+catalog record and the revision 0 observation in the [inventory](compatibility.json).
+The host build uses the manifest-checked reader and includes the selected
+identities in the session fingerprint. Recheck the full matches when updating
+the catalog. Only the normalized image digest selects hardware at run time.
+No header, filename, regional alias or inferred Game Boy pairing qualifies.
+The placement facts below come from Pinch64 observations. No game content,
+third-party accessory table or save is included.
+
+* Game 1 (0283, US) needs the Voice Recognition Unit for normal speech play.
+  Keep the pad on port 1 and attach the unit on port 4. In the
+  [talk scene](https://github.com/boburning/pinch64/issues/399#issuecomment-8259521201)
+  on both engines, holding Z and saying the selected word produced a reaction.
+  Saying it outside the listening window did not.
+* Game 2 (0165, Japan) can reach the same menu and cursor
+  [with or without the mouse](https://github.com/boburning/pinch64/issues/400#issuecomment-7899337844).
+  A pad on port 1 and a mouse on port 2 let the player
+  [move, open and cancel in the editor](https://github.com/boburning/pinch64/issues/400#issuecomment-8259515338).
+  Leave pointer capture to the player.
+* Games 3 and 4 (0576 and 0583, US) keep the controller on port 1.
+  The optional Transfer Pak sits in that pad. Compare the
+  [baseline runs](https://github.com/boburning/pinch64/issues/398#issuecomment-7646419061),
+  [cartridge checks](https://github.com/boburning/pinch64/issues/398#issuecomment-7890423237)
+  and [replay](https://github.com/boburning/pinch64/issues/421#issuecomment-8259607169).
+  Auto supplies no Game Boy cartridge. Game 4 can show a
+  [connector warning](https://github.com/boburning/pinch64/issues/398#issuecomment-7891318802)
+  in the cartridge mode with an empty Pak. Use an explicitly selected
+  compatible cartridge for that mode. The earlier results are mode evidence,
+  not a hardware comparison or a fresh qualification of every menu.
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)

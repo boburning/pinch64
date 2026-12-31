@@ -737,7 +737,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         (None, None) => None,
     };
-    let (mut accessories, transfers) = options
+    let (mut accessories, mut transfers) = options
         .paks
         .read(script.as_ref().and_then(|(_, script, _)| script.start()))
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
@@ -794,18 +794,71 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let mut auto_voice = None;
+    let mut auto_mouse = None;
     // The resolved cartridge goes into a recorded movie.
     let (mut session, cartridge) = if options.disk_drive {
         // Clap refuses a save and an SD card with --disk-drive.
         boot_disk_drive(options, bytes, accessories[0].take())
     } else {
+        let image = pinch64_core::CartridgeImage::from_bytes(bytes)
+            .map_err(pinch64_host::CartridgeLoadError::Image)
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
+            .map_err(|error| format!("{}: {error}", options.image.display()))?;
+        let input = script.as_ref().map(|(_, script, _)| script);
+        let start = input.and_then(|script| script.start());
+        let free = std::array::from_fn(|port| {
+            accessories[port].is_none()
+                && !options.paks.changes_port(port)
+                && options.mouse.mouse != Some(port as u8 + 1)
+                && options.voice.voice_unit != Some(port as u8 + 1)
+        });
+        if !options.paks.no_auto_devices
+            && options.disk_drive_ipl.is_none()
+            && let Some((port, device)) =
+                pinch64_host::AutoPak::special_device((&image).into(), free)
+        {
+            use pinch64_host::SpecialDevice;
+            // A named controller is never reinterpreted as a mouse. Movies
+            // supply their own port replacements separately from their Paks.
+            let replace = start.is_none()
+                && options.movie.is_none()
+                && options.verify_trace.is_none()
+                && !options.replay_trace
+                && options.poll_input.is_none()
+                && route.is_none()
+                && !input.is_some_and(|script| script.names_port(port));
+            match device {
+                SpecialDevice::RequiredVoice
+                    if replace
+                        && options.voice.voice_unit.is_none()
+                        && state_outs.is_empty()
+                        && resume.is_none() =>
+                {
+                    auto_voice = Some(port as u8 + 1)
+                }
+                SpecialDevice::OptionalMouse if replace && options.mouse.mouse.is_none() => {
+                    auto_mouse = Some(port as u8 + 1)
+                }
+                SpecialDevice::EmptyTransfer
+                    if !options.paks.no_pak
+                        && start.is_none_or(|s| {
+                            s.accessory(port) == Some(&pinch64_host::script::Pak::EmptyTransfer)
+                        }) =>
+                {
+                    accessories[port] = Some(pinch64_host::Accessory::TransferPak(None));
+                    transfers[port] = Some(pinch64_host::script::Pak::EmptyTransfer);
+                }
+                _ => {}
+            }
+        }
         boot_cartridge(
             options,
-            bytes,
+            image,
             save,
             movie_cartridge,
             accessories[0].take(),
-            script.as_ref().and_then(|(_, script, _)| script.start()),
+            start,
         )
     }?;
     // A drive alone has no cartridge to resolve; its line names the
@@ -921,7 +974,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     options.movie.expect("read").display()
                 )
             }),
-        None => options.voice.start(&mut session),
+        None => options.voice.start(&mut session, auto_voice),
     }
     .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // A movie's mouse replaces the option, which clap refuses with `--movie`.
@@ -929,7 +982,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .mouse
         .start(
             &mut session,
-            movie_devices.as_ref().and_then(|devices| devices.mouse),
+            movie_devices
+                .as_ref()
+                .and_then(|devices| devices.mouse)
+                .or(auto_mouse),
         )
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // What a recorded movie names beside the script: the mouse and the
@@ -2617,16 +2673,12 @@ fn boot_disk_drive(
 
 fn boot_cartridge(
     options: &RunOptions,
-    bytes: Vec<u8>,
+    image: pinch64_core::CartridgeImage,
     save: Option<Box<[u8]>>,
     movie_cartridge: Option<pinch64_host::movie::Cartridge>,
     accessory: Option<pinch64_host::Accessory>,
     start: Option<&Start>,
 ) -> Result<Booted, String> {
-    let image = pinch64_core::CartridgeImage::from_bytes(bytes)
-        .map_err(pinch64_host::CartridgeLoadError::Image)
-        .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
-        .map_err(|error| format!("{}: {error}", options.image.display()))?;
     let accessory = accessory.or_else(|| {
         if options.mouse.mouse == Some(1)
             || options.disk_drive_ipl.is_some()

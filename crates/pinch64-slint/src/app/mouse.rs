@@ -24,6 +24,7 @@ pub(crate) mod windows;
 #[derive(Default)]
 pub(super) struct Capture {
     input: Option<Arc<Mutex<Input>>>,
+    accepted: bool,
     attempted: bool,
     announced: bool,
     failed: bool,
@@ -87,6 +88,7 @@ impl Capture {
             state.heartbeat = None;
             player.release_mouse_with_motion(state.dx, state.dy);
         }
+        self.accepted = false;
         self.attempted = false;
         self.announced = false;
         self.failed = false;
@@ -129,6 +131,33 @@ impl Capture {
 }
 
 impl Desktop {
+    fn automatic_mouse(&self) -> bool {
+        use pinch64_player::{PakChoice, PakPreference};
+        self.view
+            .installed_paks
+            .iter()
+            .enumerate()
+            .any(|(port, pak)| {
+                *pak == PakChoice::Mouse
+                    && self.view.requested_paks[port] != PakPreference::Manual(PakChoice::Mouse)
+            })
+    }
+
+    pub(super) fn accept_mouse_capture(&mut self) -> bool {
+        if self.context() != Context::Game
+            || !self.automatic_mouse()
+            || (self.view.movie == pinch64_player::MovieStatus::Watching && !self.view.practicing)
+            || self.view.hold.is_some()
+            || self.view.rewind.is_some()
+        {
+            return false;
+        }
+        self.mouse.announced = false;
+        self.mouse.accepted = true;
+        self.mouse.attempted = false;
+        true
+    }
+
     pub(super) fn follow_mouse(&mut self, ui: &AppWindow) {
         if !self
             .view
@@ -143,6 +172,13 @@ impl Desktop {
             return;
         }
         let messages = ui.global::<crate::PlayerMessages>();
+        if self.automatic_mouse() && !self.mouse.accepted {
+            if !self.mouse.announced && !self.mouse.attempted && self.current_notice().is_none() {
+                self.mouse.announced = true;
+                self.tell(messages.get_mouse_offer());
+            }
+            return;
+        }
         if !self.mouse.attempted {
             ui.window().with_winit_window(|w| {
                 if let Ok(handle) = w.window_handle() {
@@ -204,6 +240,14 @@ fn capture_feedback_waits_for_the_progress_notice() {
     desktop.follow_mouse(&ui);
     assert!(!desktop.mouse.attempted);
     desktop.view.practicing = true;
+    desktop.follow_mouse(&ui);
+    assert!(!desktop.mouse.attempted);
+    assert_eq!(
+        desktop.notice(),
+        ui.global::<crate::PlayerMessages>().get_mouse_offer()
+    );
+    desktop.notice = None;
+    assert!(desktop.accept_mouse_capture());
     desktop.tell("Continue available".into());
     desktop.follow_mouse(&ui);
     assert_eq!(desktop.notice(), "Continue available");

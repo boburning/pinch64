@@ -114,6 +114,8 @@ pub enum RoomProblem {
     Port,
     /// So many cheat codes make no room, or these ports or this delay.
     Terms,
+    /// The room protocol only carries ordinary controllers.
+    SpecialDevice,
     /// None of the cheats to host with is in their file any more.
     NoCheats,
     /// The game has no cartridge save to start from.
@@ -338,6 +340,9 @@ impl Machine {
         progress: Option<&RoomProgress>,
         rendered: bool,
     ) -> Result<Self, Problem> {
+        if pinch64_host::AutoPak::special_device((&image).into(), [true; 4]).is_some() {
+            return Err(Problem::Room(RoomProblem::SpecialDevice));
+        }
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
         let cheats = match cheats {

@@ -1070,7 +1070,13 @@ Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
 Each port accepts one Pak. For a cartridge alone, `cartridge run` and
 `cartridge room` use the [verified port 1 Rumble Pak recommendation](HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-when the slot is unassigned. Headless leaves other omitted slots empty and
+when the slot is unassigned. For [special devices](HARDWARE_RESEARCH.md#special-devices),
+a solo cartridge run can also select a Voice Recognition Unit, an N64 Mouse
+or an empty Transfer Pak. Use `--no-auto-devices` for a pad-only comparison.
+A script naming a controller keeps it. To drive a mouse with a script use
+`--mouse PORT`, and to script speech use `--voice-unit PORT` with `--say`.
+Movies name the devices and their ports. Rooms refuse these configurations
+before play. Headless leaves other omitted slots empty and
 does not infer Paks from the header. An empty declared start stays empty.
 Use `--no-pak` to leave port 1 empty in a run. A mouse there or a scripted
 port 1 Pak change without a declared start also suppresses Auto. Movies

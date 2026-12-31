@@ -358,6 +358,12 @@ export component SetupPanel inherits FocusScope {
                 : @tr("This game’s saved connections and Paks are damaged. The game will follow the profile, and you can choose its own again. {}", root.repair-effect))
             : root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
+            : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.voice
+                ? @tr("This game needs the Voice Recognition Unit for speech. Auto uses port 4 when it’s free. Keep controller 1 for the menus.")
+            : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.mouse
+                ? @tr("This game can use an N64 Mouse. Auto uses port 2 when it’s free and keeps controller 1 for the menus. Click in the game to use the mouse. Esc releases the pointer.")
+            : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.transfer
+                ? @tr("This game can use a Transfer Pak on controller 1. Auto leaves it empty. Choose a Game Boy cartridge on Home to use it.")
             : root.setup.game && root.accessory && root.setup.ports[root.seat].automatic == SetupChoice.rumble
                 ? @tr("Auto offers a Rumble Pak because this game is known to use one on controller {}. Empty ports use no Pak.", root.seat + 1)
             : root.setup.game ? root.pak-hint

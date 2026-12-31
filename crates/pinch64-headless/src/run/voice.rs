@@ -14,7 +14,7 @@ pub struct VoiceOptions {
     /// this option does not go with `--movie`. Traces do not record the
     /// unit.
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4), conflicts_with_all = ["movie", "verify_trace"])]
-    voice_unit: Option<u8>,
+    pub(super) voice_unit: Option<u8>,
     /// Before request N, or the first later request at which the unit is
     /// listening and its dictionary holds the word, say dictionary word
     /// WORD (counted from 0 in the order the game loaded them) or `none`
@@ -76,8 +76,12 @@ pub struct VoiceRun {
 
 impl VoiceOptions {
     /// Plug in the unit and plan the utterances.
-    pub fn start(&self, session: &mut CartridgeSession) -> Result<Option<VoiceRun>, String> {
-        let Some(port) = self.voice_unit else {
+    pub fn start(
+        &self,
+        session: &mut CartridgeSession,
+        automatic: Option<u8>,
+    ) -> Result<Option<VoiceRun>, String> {
+        let Some(port) = self.voice_unit.or(automatic) else {
             return Ok(None);
         };
         let port =

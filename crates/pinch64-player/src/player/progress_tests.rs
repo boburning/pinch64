@@ -313,6 +313,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
     let before = listing();
     let open = |pak: PakChoice| {
         let request = OpenGame {
+            reserved_pads: [false; 4],
             card_serial: 42,
             start: Start::Paused,
             eeprom_mode: EepromMode::Timed,
@@ -2089,6 +2090,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
     let image = || CartridgeImage::from_bytes(fs::read(&game).unwrap()).unwrap();
     let boot = |add_on: Option<AddOn>| {
         let request = OpenGame {
+            reserved_pads: [false; 4],
             card_serial: 42,
             start: Start::Paused,
             eeprom_mode: EepromMode::Timed,
@@ -3908,6 +3910,7 @@ fn waiting_game(profile: &Path) -> Active {
 
 fn switch_settings(expansion: Option<bool>) -> SwitchSettings {
     SwitchSettings {
+        reserved_pads: [false; 4],
         expansion,
         presence: [Presence::Auto; gamepad::PORTS],
         session_ports: 0,

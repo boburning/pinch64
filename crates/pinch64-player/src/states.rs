@@ -1092,6 +1092,12 @@ fn go_on_reader(
         for (port, saved) in game_boys.as_chunks::<32>().0.iter().enumerate() {
             if let Some(ports) = transfers
                 && ports[port].is_some() != (mounted[port] == PakChoice::Transfer as u8)
+                // Auto leaves no recent override for an empty Transfer Pak.
+                // The actual launch still verifies every mounted slot.
+                && !(ports[port].is_none() && pinch64_host::AutoPak::special_device(
+                    pinch64_host::AutoPakGame { sha256: game, has_save: true, uses_rumble: false },
+                    [true; PORTS],
+                ) == Some((port, pinch64_host::SpecialDevice::EmptyTransfer)))
             {
                 return Ok(false);
             }
