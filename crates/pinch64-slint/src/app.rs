@@ -44,7 +44,7 @@ mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
-mod mouse;
+pub(crate) mod mouse;
 mod open_with;
 mod pointer;
 mod progress;

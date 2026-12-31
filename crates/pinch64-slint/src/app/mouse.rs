@@ -19,13 +19,14 @@ use std::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[derive(Default)]
 pub(super) struct Capture {
     input: Option<Arc<Mutex<Input>>>,
     attempted: bool,
     announced: bool,
+    failed: bool,
 }
 
 #[derive(Default)]
@@ -35,6 +36,8 @@ struct Input {
     left: bool,
     right: bool,
     ready: bool,
+    #[cfg(windows)]
+    removed: bool,
     ticks: u64,
     advanced: Option<Instant>,
     heartbeat: Option<Instant>,
@@ -43,6 +46,10 @@ struct Input {
 impl Input {
     fn update(&mut self, ticks: u64) {
         let now = Instant::now();
+        #[cfg(windows)]
+        if self.removed {
+            return;
+        }
         self.heartbeat = Some(now);
         if self.ticks != ticks || self.advanced.is_none() {
             self.ticks = ticks;
@@ -81,6 +88,7 @@ impl Capture {
         }
         self.attempted = false;
         self.announced = false;
+        self.failed = false;
     }
 
     pub(super) fn escape(&mut self, player: &Player) {
@@ -92,6 +100,8 @@ impl Capture {
         self.attempted = true;
         let input = Arc::new(Mutex::new(Input::default()));
         input.lock().unwrap().update(ticks);
+        #[cfg(windows)]
+        windows::listen(&input);
         let shared = input.clone();
         let id = match handle {
             #[cfg(target_os = "linux")]
@@ -137,7 +147,7 @@ impl Desktop {
                     self.mouse.start(handle.as_raw(), self.view.guest_ticks);
                 }
             });
-        } else if !self.mouse.running() {
+        } else if !self.mouse.running() && !self.mouse.failed {
             return;
         }
         if let Some(input) = &self.mouse.input
@@ -152,12 +162,16 @@ impl Desktop {
                 sample
             };
             self.player.mouse_motion(dx, dy, left, right);
-            if ready && !self.mouse.announced {
+            if ready && !self.mouse.announced && self.current_notice().is_none() {
                 self.mouse.announced = true;
                 self.tell(messages.get_mouse_held());
             }
         } else {
             self.mouse.escape(&self.player);
+            self.mouse.failed = self.current_notice().is_some();
+            if self.mouse.failed {
+                return;
+            }
             self.tell_fitting(
                 messages.get_mouse_failed(),
                 messages.get_mouse_brief(),
@@ -165,4 +179,28 @@ impl Desktop {
             );
         }
     }
+}
+
+#[test]
+fn capture_feedback_waits_for_the_progress_notice() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let (ui, app) = super::setup::folder::tests::connect(&root.path().join("profile"), false, None);
+    let mut desktop = app.borrow_mut();
+    desktop.view.phase = pinch64_player::Phase::Playing;
+    desktop.view.installed_paks[0] = pinch64_player::PakChoice::Mouse;
+    desktop.focused = true;
+    desktop.game_focused = true;
+    desktop.tell("Continue available".into());
+    desktop.follow_mouse(&ui);
+    assert_eq!(desktop.notice(), "Continue available");
+    assert_eq!(desktop.told.0, "Continue available");
+    assert!(desktop.mouse.failed);
+    desktop.notice = None;
+    desktop.follow_mouse(&ui);
+    assert_eq!(
+        desktop.notice(),
+        ui.global::<crate::PlayerMessages>().get_mouse_failed()
+    );
+    assert!(!desktop.mouse.failed);
 }

@@ -3473,6 +3473,9 @@ impl Player {
                 && self.pause_on_disconnect
                 && !primary_missing
                 && still_missing
+                // A mouse in seat one makes the lost pad irrelevant.
+                // Anywhere else it makes this a multiplayer setup.
+                && !view.installed_paks.contains(&PakChoice::Mouse)
                 && presence[0] != Presence::Empty
                 && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
             {
@@ -7340,6 +7343,27 @@ mod tests {
             assert!(requests.try_recv().is_err());
             drop(other);
             player.exchange.output.lock().unwrap().phase = Phase::Home;
+            player.observe(true);
+        }
+        for port in [0, 1] {
+            let primary = attach();
+            {
+                let mut output = player.exchange.observation();
+                output.phase = Phase::Playing;
+                output.active_presence = [Auto; 4];
+                output.installed_paks[port] = PakChoice::Mouse;
+            }
+            assert!(player.observe(true).pause_on_disconnect);
+            drop(primary);
+            let view = player.observe(true);
+            assert_eq!(view.missing_gamepads, 1);
+            assert_eq!(view.pending, Pending::None);
+            assert!(requests.try_recv().is_err());
+            {
+                let mut output = player.exchange.observation();
+                output.phase = Phase::Home;
+                output.installed_paks[port] = PakChoice::NoPak;
+            }
             player.observe(true);
         }
         // In a room too, where nothing is pending.
