@@ -28,6 +28,7 @@ crc32fast.workspace = true
 pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 
 [build-dependencies]
+pinch64-catalog = { path = "../pinch64-catalog" }
 # The host build digest in session contracts.
 sha2.workspace = true
 

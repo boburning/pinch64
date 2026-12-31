@@ -527,6 +527,11 @@ impl Script {
         self.ports[1..].iter().any(|changes| !changes.is_empty())
     }
 
+    /// A script naming a port owns its input, including explicit disconnection.
+    pub fn names_port(&self, port: usize) -> bool {
+        !self.ports[port].is_empty()
+    }
+
     /// Whether any line disconnects controller 1.
     pub fn disconnects_primary(&self) -> bool {
         self.ports[0].iter().any(|(_, state)| state.is_none())

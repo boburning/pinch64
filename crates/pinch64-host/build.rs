@@ -55,7 +55,46 @@ fn main() {
         hash.update((feature.len() as u64).to_le_bytes());
         hash.update(feature.as_bytes());
     }
+    let images = special_images();
+    for (id, image) in images {
+        hash.update(id);
+        hash.update(image);
+    }
     let digest: [u8; 32] = hash.finalize().into();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out.join("special.rs"), format!("{images:?}")).expect("writable OUT_DIR");
     std::fs::write(out.join("host_build.rs"), format!("{digest:?}")).expect("writable OUT_DIR");
+}
+
+// Reuse the public identities without copying a second catalog into the host.
+// See docs/HARDWARE_RESEARCH.md for the independent device observations.
+fn special_images() -> [(&'static str, [u8; 32]); 4] {
+    println!("cargo:rerun-if-changed=../../site/catalog/manifest.json");
+    println!("cargo:rerun-if-changed=../../site/catalog/n64-big-endian.dat");
+    let (manifest, rows) =
+        pinch64_catalog::load_catalog(Path::new("../..")).expect("public catalog");
+    assert_eq!(
+        manifest.version, "20261112-143258",
+        "recheck special device identities before updating the catalog"
+    );
+    let mut seen = std::collections::HashSet::new();
+    [
+        ("0283", "NPGE"),
+        ("0165", "CDZJ"),
+        ("0576", "NPOE"),
+        ("0583", "NP3E"),
+    ]
+    .map(|(id, serial)| {
+        let row = rows
+            .iter()
+            .find(|row| row.id == id)
+            .expect("qualified revision");
+        assert_eq!(row.serial, serial);
+        assert_eq!(row.sha256.len(), 64);
+        let digest = std::array::from_fn(|i| {
+            u8::from_str_radix(&row.sha256[i * 2..i * 2 + 2], 16).expect("full image identity")
+        });
+        assert!(seen.insert(digest));
+        (id, digest)
+    })
 }

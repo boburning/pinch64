@@ -70,7 +70,7 @@ pub use pinch64_rdp::{
     FrontendNegotiation, PendingScanout, QueueLock, RdpDevice, RdpError, RenderScale,
     RetainedImage, Scanout, ScanoutImage,
 };
-pub use ports::PortPresence;
+pub use ports::{PortPresence, SpecialDevice};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 #[cfg(any(target_os = "linux", windows))]

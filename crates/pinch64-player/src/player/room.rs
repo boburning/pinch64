@@ -1570,6 +1570,17 @@ impl Run {
 }
 
 #[cfg(test)]
+pub(super) fn check_upgrade(bytes: Vec<u8>) {
+    let image = CartridgeImage::from_bytes(bytes).unwrap();
+    let mut machine = Machine::boot((image, None), None, None, false).unwrap();
+    assert_eq!(
+        super::PakChoice::installed(&machine.session),
+        [super::PakChoice::NoPak; 4]
+    );
+    machine.run(Default::default(), 0);
+}
+
+#[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
 

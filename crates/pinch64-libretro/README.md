@@ -225,13 +225,24 @@ and **frontend** to suppress the inner quarter of travel once. Use analog
 dead zone 0.0 with **frontend** for no drift correction in either layer.
 Small movements can still round to zero during axis conversion.
 
+A frontend that explicitly assigns a controller or None before load
+reserves that port against automatic voice or mouse selection. Close and
+reload after changing the device. Pointer capture belongs to the frontend.
+
+Auto can also select an empty Transfer Pak on controller 1 for the
+[qualified revision of game 3](../../docs/HARDWARE_RESEARCH.md#special-devices).
+Choose `none` for the previous empty slot. The subsystem remains the only
+way to supply a Game Boy cartridge.
+
 ### Voice Recognition Unit
 
 For games that use the Voice Recognition Unit, choose **Voice Recognition
 Unit** under **Quick Menu → Core Options** (`pinch64_voice_unit`):
 `controller 4` (where those games expect it), `controller 3` or
-`controller 2`. Close and reload the game to apply a change. The default,
-`off`, also applies to missing or unknown values.
+`controller 2`. Close and reload the game to apply a change. The default
+`auto` selects port 4 for the [qualified revision](../../docs/HARDWARE_RESEARCH.md#special-devices)
+when its Pak option is Auto and the GameShark button is off. Choose `off`
+to restore the ordinary controller. Missing or unknown values act as `off`.
 
 The unit takes that controller port: the port gets no controller input and
 no Pak, whatever its Pak option says, and a live Pak change there shows a
@@ -263,8 +274,10 @@ mapping leaves free, labelled in **Port 1 Controls**:
 
 For games that use the N64 Mouse, choose **N64 Mouse** under **Quick Menu →
 Core Options** (`pinch64_mouse`): `controller 1` to `controller 4`. Close
-and reload the game to apply a change. The default, `off`, also applies to
-missing or unknown values. The mouse is not plugged in, with a logged
+and reload the game to apply a change. The default `auto` selects port 2 for the
+[qualified revision](../../docs/HARDWARE_RESEARCH.md#special-devices) when its
+Pak option is Auto. Choose `off` to restore the ordinary controller.
+Missing or unknown values act as `off`. The mouse is not plugged in, with a logged
 warning, when the Voice Recognition Unit option names the same port, or
 when a Transfer Pak subsystem puts a Game Boy cartridge in that controller
 or the [Bio Sensor](#bio-sensor) option holds controller 1.

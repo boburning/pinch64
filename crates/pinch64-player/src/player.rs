@@ -667,6 +667,8 @@ pub struct Observation {
     pub space: [Option<PakSpace>; gamepad::PORTS],
     pub notes: [[PakNote; 16]; gamepad::PORTS],
     pub voice: Option<VoiceFeedback>,
+    /// An automatic device yielded to a recorded setup.
+    pub recorded_layout: bool,
     pub installed_paks: [PakChoice; gamepad::PORTS],
     pub gamepad_revision: u32,
     /// A bit for each port whose left stick is tilted at least half way, on
@@ -791,6 +793,20 @@ pub enum GameChoice {
 }
 
 impl PakChoice {
+    fn recommendations(game: AutoPakGame, reserved: [bool; 4]) -> [Self; 4] {
+        use pinch64_host::{AutoPak, SpecialDevice};
+        let mut choices = AutoPak::at_launch(game).map(Self::automatic);
+        if let Some((port, device)) = AutoPak::special_device(game, [true; 4]) {
+            choices[port] = match device {
+                SpecialDevice::EmptyTransfer => Self::Transfer,
+                _ if reserved[port] => Self::NoPak,
+                SpecialDevice::RequiredVoice => Self::Voice,
+                SpecialDevice::OptionalMouse => Self::Mouse,
+            };
+        }
+        choices
+    }
+
     fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
         match recommendation {
             pinch64_host::AutoPak::Empty => Self::NoPak,
@@ -1023,6 +1039,7 @@ pub enum RecentStart {
 }
 
 pub struct OpenGame {
+    reserved_pads: [bool; gamepad::PORTS],
     remembered: Transfers,
     transfer_game: Option<Box<[u8; 32]>>,
     card_serial: u64,
@@ -1077,6 +1094,7 @@ impl OpenGame {
     /// Nothing of this player's or its profile's comes into a room.
     fn for_room(game: PathBuf) -> Self {
         Self {
+            reserved_pads: [false; 4],
             remembered: Default::default(),
             transfer_game: None,
             card_serial: 0,
@@ -1101,6 +1119,7 @@ impl OpenGame {
 /// The effective next launch in this window. Live swaps and the
 /// running session's controller presence do not affect these choices.
 struct LaunchPorts {
+    auto_device: Option<(usize, PakChoice)>,
     presence: [Presence; gamepad::PORTS],
     paks: [PakChoice; gamepad::PORTS],
     assigned: [Option<usize>; gamepad::PORTS],
@@ -1148,6 +1167,7 @@ impl LaunchPorts {
                 home_presence[port],
             )
         });
+        let mut auto_device = None;
         let mut assigned = [None; gamepad::PORTS];
         // Retain the setup choice without locking a card for a port
         // explicitly disabled for the whole session.
@@ -1167,11 +1187,36 @@ impl LaunchPorts {
                 saved.and_then(PakPreference::decode).unwrap_or(home)
             };
             match preference {
-                PakPreference::Auto => automatic[port],
+                PakPreference::Auto => {
+                    let device = automatic[port];
+                    if game_ports.is_none()
+                        && matches!(
+                            device,
+                            PakChoice::Voice | PakChoice::Mouse | PakChoice::Transfer
+                        )
+                    {
+                        // Unreadable settings may conceal a saved assignment.
+                        return PakChoice::NoPak;
+                    }
+                    if matches!(device, PakChoice::Voice | PakChoice::Mouse)
+                        && (presence[port] == Presence::Connected
+                            || requested_paks.contains(&PakPreference::Manual(device)))
+                    {
+                        return PakChoice::NoPak;
+                    }
+                    if matches!(
+                        device,
+                        PakChoice::Voice | PakChoice::Mouse | PakChoice::Transfer
+                    ) {
+                        auto_device = Some((port, device));
+                    }
+                    device
+                }
                 PakPreference::Manual(choice) => choice,
             }
         });
         Self {
+            auto_device,
             presence,
             paks,
             assigned,
@@ -1395,6 +1440,7 @@ struct Output {
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
+    recorded_layout: bool,
     installed_paks: [PakChoice; gamepad::PORTS],
     transfers: Transfers,
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
@@ -1478,6 +1524,12 @@ const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
 pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
 impl Output {
+    fn publish_ports(&mut self, session: &CartridgeSession, auto: Option<(usize, PakChoice)>) {
+        self.installed_paks = PakChoice::installed(session);
+        self.recorded_layout =
+            auto.is_some_and(|(p, _)| self.installed_paks[p] == PakChoice::NoPak);
+    }
+
     fn picture(&self) -> Picture {
         if self.pictured {
             Picture::Shown
@@ -1709,6 +1761,17 @@ impl Exchange {
                 y: input.y as i8,
             },
         ))
+    }
+
+    // Opening and archive selection dispatch before the first SDL pump.
+    // The event thread holds output until it has published those pads,
+    // including their saved order. Read the sample after that handoff.
+    fn reserve_opening_pads(&self, reserved: &mut [bool; gamepad::PORTS]) {
+        let _opening = self.output.lock().unwrap();
+        let input = self.input.lock().unwrap();
+        for (port, pad) in input.gamepads.iter().enumerate() {
+            reserved[port] |= pad.is_some() || input.missing_pads & (1 << port) != 0;
+        }
     }
 
     fn observation(&self) -> std::sync::MutexGuard<'_, Output> {
@@ -2249,6 +2312,7 @@ impl Player {
         cancel: Arc<AtomicBool>,
     ) -> impl FnOnce() -> Result<SwitchIdentity, SwitchRefusal> + Send + 'static + use<> {
         let settings = SwitchSettings {
+            reserved_pads: self.reserved_pads(),
             expansion: self.expansion,
             presence: self.presence,
             session_ports: self.session_ports,
@@ -2361,6 +2425,7 @@ impl Player {
             return false;
         };
         let mut request = OpenGame {
+            reserved_pads: self.reserved_pads(),
             transfer_game: game
                 .patched
                 .or(game.digest)
@@ -2687,6 +2752,18 @@ impl Player {
                     .unwrap_or(PakPreference::Manual(PakChoice::NoPak));
             }
         }
+    }
+
+    fn reserved_pads(&self) -> [bool; gamepad::PORTS] {
+        std::array::from_fn(|port| {
+            self.sdl.as_ref().is_some_and(|io| {
+                io.missing & (1 << port) != 0
+                    || io
+                        .gamepads
+                        .as_ref()
+                        .is_some_and(|pads| pads.pad(port).is_some())
+            })
+        })
     }
 
     pub fn gamepad_name(&self, port: usize) -> Option<String> {
@@ -3484,8 +3561,9 @@ impl Player {
                 output.active_presence
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
-            let automatic =
-                pinch64_host::AutoPak::at_launch(output.auto_pak_game).map(PakChoice::automatic);
+            // Help describes what the game supports even when a reserved
+            // controller rules it out for the next launch.
+            let automatic = PakChoice::recommendations(output.auto_pak_game, [false; 4]);
             let mut next_paks = self.requested_paks;
             let mut next_overrides = self.session_paks;
             if output.phase == Phase::Paused {
@@ -3505,7 +3583,7 @@ impl Player {
                     next_paks,
                     next_overrides,
                     output.game_ports,
-                    automatic,
+                    PakChoice::recommendations(output.auto_pak_game, self.reserved_pads()),
                 );
                 (
                     Some(next.plans()),
@@ -3608,6 +3686,7 @@ impl Player {
                     cards: output.cards,
                     space: output.space,
                     notes: output.notes,
+                    recorded_layout: output.recorded_layout,
                     installed_paks: output.installed_paks,
                     voice: output.voice.feedback.clone(),
                     gamepad_revision: 0,
@@ -5032,7 +5111,7 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
+            PakChoice::recommendations((&image).into(), request.reserved_pads),
         );
         if ports.disabled_transfer(request.requested_paks) {
             return Err(Problem::TransferPortEmpty);
@@ -5052,7 +5131,8 @@ impl Active {
                 request.game_boys.each_ref().map(Option::is_some),
                 &request.remembered,
             )
-            .is_some_and(|mounted| {
+            .is_some_and(|mut mounted| {
+                mounted.1 = ports.auto_device;
                 crate::states::launch_left_off(
                     &request.profile,
                     &expected,
@@ -5065,11 +5145,14 @@ impl Active {
             }
         }
         let LaunchPorts {
+            auto_device,
             presence,
             paks,
             assigned,
         } = ports;
-        let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
+        let (mut session, mut progress, cheats) =
+            Self::boot(image, request, hardware, paks, assigned)?;
+        progress.auto_device = auto_device;
         let engine = EngineChoice::at_launch();
         session.set_engine(engine.engine());
         let double = game_display.in_use(request.display).double_resolution;
@@ -5268,7 +5351,25 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         *exchange.mouse.lock().unwrap() = Default::default();
-        self.session.reset();
+        // Restart is a fresh launch. Recording already captured the live ports.
+        let restore_auto = self.progress.auto_device.filter(|(p, _)| {
+            self.movie.is_none() && PakChoice::installed(&self.session)[*p] == PakChoice::NoPak
+        });
+        if restore_auto == Some((0, PakChoice::Transfer)) {
+            self.session
+                .reset_with_accessory(Some(pinch64_host::Accessory::TransferPak(None)));
+        } else {
+            self.session.reset();
+            match restore_auto {
+                Some((port, PakChoice::Voice)) => {
+                    self.session.attach_voice_unit(port);
+                }
+                Some((port, PakChoice::Mouse)) => {
+                    self.session.attach_mouse(port);
+                }
+                _ => {}
+            }
+        }
         self.settled();
         self.progress.restarted();
         self.rewind.clear();
@@ -5602,6 +5703,9 @@ impl Active {
 
     /// Continue from a state that [`Self::refusal`] has nothing against.
     fn go_to(&mut self, state: &State) -> Result<(), StateResult> {
+        let change = state
+            .mounted
+            .change(Mounted::new(&self.session, &self.progress));
         let State {
             snapshot: state,
             cheats,
@@ -5614,7 +5718,7 @@ impl Active {
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
-        let restored = self.session.restore(state);
+        let restored = self.session.restore_recorded(state, change);
         self.session.set_cheats(chosen);
         match restored {
             Ok(()) => {
@@ -6147,6 +6251,7 @@ fn run(
                     &game.session,
                     &game.movies,
                     number,
+                    game.progress.auto_device,
                     exchange,
                     requests,
                     wake,
@@ -6336,13 +6441,20 @@ fn run(
                 let mut digest = [0; 32];
                 let mut board = None;
                 let mut auto_pak_game = AutoPakGame::default();
+                let mut explicit_transfers = [false; 4];
                 let mut renderer_refusal = None;
-                let mut result = prepared.and_then(|(request, image)| {
+                let mut result = prepared.and_then(|(mut request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
                     auto_pak_game = AutoPakGame::from(&image);
+                    if pinch64_host::AutoPak::special_device(auto_pak_game, [true; 4]).is_some() {
+                        exchange.reserve_opening_pads(&mut request.reserved_pads);
+                    }
+                    explicit_transfers = request
+                        .requested_paks
+                        .map(|choice| choice == PakPreference::Manual(PakChoice::Transfer));
                     // Resolve the normalized image before opening progress.
                     // Keep the board available even if loading needs recovery.
                     let plan = LaunchHardware::for_play(
@@ -6396,11 +6508,21 @@ fn run(
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.auto_pak_game = auto_pak_game;
-                        output.installed_paks = PakChoice::installed(&session.session);
+                        output.publish_ports(&session.session, session.progress.auto_device);
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         output.game_boy_saves = session.progress.game_boy_saves();
                         output.transfers = session.progress.transfers(&session.session);
+                        // An automatic empty Pak is not a remembered manual
+                        // override. Resolve it anew after a settings change.
+                        for (slot, explicit) in Arc::make_mut(&mut output.transfers)
+                            .iter_mut()
+                            .zip(explicit_transfers)
+                        {
+                            if !explicit && matches!(slot, Some(Transfer::Empty)) {
+                                *slot = None;
+                            }
+                        }
                         exchange.audio.begin_session();
                         session.begin(&start, went_on, &mut output);
                         active = Some(session);
@@ -6568,11 +6690,16 @@ fn run(
                         .progress
                         .change_pak(&mut active.session, port, choice, card);
                 }
+                if matches!(result, PakResult::Inserted | PakResult::Removed)
+                    && active.progress.auto_device.is_some_and(|(p, _)| p == port)
+                {
+                    active.progress.auto_device = None;
+                }
                 let mut output = exchange.output.lock().unwrap();
                 output.save_blocked = active.save_blocked;
                 output.conflicts = active.conflicts;
                 output.writes = active.writes;
-                output.installed_paks = PakChoice::installed(&active.session);
+                output.publish_ports(&active.session, active.progress.auto_device);
                 output.cards = active.progress.cards();
                 output.left_off = active.continues_from();
                 let inserted = (result == PakResult::Inserted).then_some(port);
@@ -6622,6 +6749,7 @@ fn run(
                 }
                 active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
+                output.publish_ports(&active.session, active.progress.auto_device);
                 output.vulkan = VulkanDevice::attached(&active.session);
                 if active.movie.is_some() {
                     if active.session.halted().is_some() {
@@ -6731,6 +6859,7 @@ fn run(
                         output.states[slot] = active.state_files.saved(slot);
                     }
                     if result.moved() {
+                        output.publish_ports(&active.session, active.progress.auto_device);
                         // Unread guest motion came from the snapshot. Host
                         // motion queued before the load belongs to the old run.
                         *exchange.mouse.lock().unwrap() = Default::default();
@@ -6885,6 +7014,7 @@ fn read_cheats(
 /// accessories. Title settings are read for the destination's played image.
 #[derive(Clone)]
 struct SwitchSettings {
+    reserved_pads: [bool; gamepad::PORTS],
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
@@ -7010,7 +7140,7 @@ fn check_switch(
     {
         let (ports, game_ports) = check_ports(
             played,
-            pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
+            PakChoice::recommendations((&image).into(), settings.reserved_pads),
         )?;
         let Some(expected) = left_off else {
             return Ok(SwitchIdentity::Image {
@@ -7028,7 +7158,7 @@ fn check_switch(
         {
             return Err(SwitchRefusal::LeftOff);
         }
-        let Some(mounted) = Mounted::for_recent(
+        let Some(mut mounted) = Mounted::for_recent(
             ports.paks,
             ports.assigned,
             settings.game_boys,
@@ -7036,6 +7166,7 @@ fn check_switch(
         ) else {
             return Err(SwitchRefusal::LeftOff);
         };
+        mounted.1 = ports.auto_device;
         if !crate::states::preflight_left_off(profile, image, cheats, hardware, mounted, cartridges)
         {
             return Err(SwitchRefusal::LeftOff);
@@ -7361,6 +7492,64 @@ mod tests {
         session.run_field(ControllerState::default());
         output.inspect_progress(&session, None);
         assert_eq!(output.card_risk, CardRisk::Format(1));
+    }
+
+    #[test]
+    fn opening_pump_reserves_a_new_pad_before_auto_replaces_a_controller() {
+        let exchange = Exchange::default();
+        let mut reserved = [true, false, false, false];
+        std::thread::scope(|scope| {
+            let opening = exchange.observation();
+            let worker = scope.spawn(|| exchange.reserve_opening_pads(&mut reserved));
+            let mut input = exchange.input.lock().unwrap();
+            input.gamepads[1] = Some(ControllerState::default());
+            input.missing_pads = 1 << 3;
+            drop(input);
+            drop(opening);
+            worker.join().unwrap();
+        });
+        assert_eq!(reserved, [true, true, false, true]);
+    }
+
+    #[test]
+    fn automatic_devices_respect_port_ownership_and_leave_the_menu_pad() {
+        use PakChoice::*;
+        use PakPreference::{Auto, Manual};
+        let plan = |presence, paks, requested, automatic| {
+            LaunchPorts::resolve(
+                presence,
+                0,
+                requested,
+                0,
+                Some(GamePorts {
+                    presence: [None; 4],
+                    paks,
+                }),
+                automatic,
+            )
+        };
+        let detect = [Presence::Auto; 4];
+        let devices = [Transfer, Mouse, NoPak, Voice];
+        let chosen = plan(detect, [None; 4], [Auto; 4], devices);
+        assert_eq!(chosen.paks, devices);
+        assert!(chosen.presence[0].present(true));
+        let mut connected = detect;
+        connected[1] = Presence::Connected;
+        let manual = plan(
+            connected,
+            [GamePorts::card_code(2), None, None, Some(0)],
+            [Auto; 4],
+            devices,
+        );
+        assert_eq!(manual.assigned[0], Some(2));
+        assert_eq!(manual.paks, [Controller, NoPak, NoPak, NoPak]);
+        let moved = plan(
+            detect,
+            [None; 4],
+            [Manual(NoPak), Auto, Manual(Mouse), Auto],
+            devices,
+        );
+        assert_eq!(moved.paks, [NoPak, NoPak, Mouse, Voice]);
     }
 
     #[test]

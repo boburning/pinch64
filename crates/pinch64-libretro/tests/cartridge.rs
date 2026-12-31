@@ -3254,11 +3254,11 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
             (
                 "pinch64_voice_unit".to_owned(),
-                "Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); off|controller 4|controller 3|controller 2".to_owned()
+                "Voice Recognition Unit (reload game, controller 1 Select picks a word, L3 says it); auto|off|controller 4|controller 3|controller 2".to_owned()
             ),
             (
                 "pinch64_mouse".to_owned(),
-                "N64 Mouse (reload game, reads the frontend's mouse for that port); off|controller 1|controller 2|controller 3|controller 4".to_owned()
+                "N64 Mouse (reload game, reads the frontend's mouse for that port); auto|off|controller 1|controller 2|controller 3|controller 4".to_owned()
             ),
             (
                 "pinch64_bio_sensor".to_owned(),
