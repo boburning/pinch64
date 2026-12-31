@@ -797,6 +797,7 @@ impl Machine {
     fn sync_fast(&mut self) -> Result<bool, ExecutionExit> {
         let traffic = std::mem::take(&mut self.fast_state().traffic);
         self.yields.broken |= traffic != 0;
+        self.note_sync();
         if traffic != 0
             && let Some(dp) = self.dp.as_mut()
         {

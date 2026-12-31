@@ -503,7 +503,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     const SLOT: u32 = 0x200;
     const OTHER_PAGE: u32 = 0x1300;
     const FAR_CALL: u32 = 3 << 26 | FAR_STEP >> 2 & 0x03ff_ffff;
-    let rounds: [(&str, Vec<u32>); 15] = [
+    let rounds: [(&str, Vec<u32>); 18] = [
         ("nothing more", vec![]),
         (
             "a running RSP",
@@ -516,6 +516,23 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
             ],
         ),
         ("a step in the bank of the picture", vec![FAR_CALL, 0]),
+        ("sound beside a picture in a bank of its own", vec![]),
+        (
+            "sound beside such a bank and two stores to MI's mask",
+            [
+                vec![immediate(SW, T5, ZERO, 0xc), immediate(ADDIU, 0, T7, 30)],
+                delay(T7).to_vec(),
+            ]
+            .concat(),
+        ),
+        (
+            "sound from a word that each round sets and clears",
+            vec![
+                immediate(ADDIU, 0, T7, 1),
+                immediate(SW, T4, T7, MASK),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
         ("a count in a register", vec![immediate(ADDIU, S2, S2, 1)]),
         (
             "a count in memory",
@@ -585,7 +602,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
             ],
         ),
         (
-            "lines that replace each other",
+            "lines that replace each other beside drawing",
             vec![immediate(LW, T4, T7, 0x2000), immediate(LW, T4, T7, 0x4000)],
         ),
         (
@@ -600,24 +617,51 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     std::thread::scope(|scope| {
         for (name, in_round) in &rounds {
             scope.spawn(move || {
+                let mut in_pass = Vec::new();
+                match *name {
+                    "a running RSP" => put(&mut in_pass, 0xa404, 0x10, &[1]),
+                    name if name.starts_with("sound") => {
+                        // About 44 kHz, from a page that no round writes or
+                        // around the word at `MASK`.
+                        let buffer = if name.contains("beside") {
+                            [0x13_0000, 0x3000]
+                        } else {
+                            [0x10_01f8, 0x18]
+                        };
+                        put(&mut in_pass, 0xa450, 8, &[1]);
+                        put(&mut in_pass, 0xa450, 0x10, &[1103, 15]);
+                        put(&mut in_pass, 0xa450, 0, &buffer);
+                    }
+                    "lines that replace each other beside drawing" => {
+                        put(&mut in_pass, 0x8011, 0, FILL.as_flattened());
+                        put(&mut in_pass, 0xa410, 0, &[0x11_0000, 0x11_0040]);
+                    }
+                    _ => {}
+                }
                 // Else in the bank of all the code.
-                let picture = if in_round.contains(&FAR_CALL) {
+                let picture = if name.contains("bank") {
                     0x20_0000
                 } else {
                     0x4_0000
                 };
-                let words = yielding_guest(in_round, picture, *name == "a running RSP");
+                let words = yielding_guest(&in_pass, in_round, picture);
                 let run = |request: Option<u64>| {
-                    let mut machine = fast_machine(&words);
+                    let mut run = Run {
+                        machine: fast_machine(&words),
+                        host: Host::default(),
+                        color: 0x1234_5678,
+                        pauses: 0,
+                    };
+                    assert!(run.machine.set_rdp_output(RdpOutput::Host));
                     let mut seen = Vec::new();
                     for index in 0..240 {
                         // To a guest time, or by a number of instructions.
                         let mut left = 3001 + index * 7;
-                        let at = machine.observe_cpu().time.ticks() + 8009;
+                        let at = run.machine.observe_cpu().time.ticks() + 8009;
                         let event_at = (index % 4 == 0).then_some(GuestTime::from_ticks(at));
                         loop {
                             let budget = if event_at.is_some() { u64::MAX } else { left };
-                            let report = machine.run(RunRequest {
+                            let report = run.machine.run(RunRequest {
                                 stop_at: None,
                                 instruction_budget: budget.min(request.unwrap_or(u64::MAX)),
                                 event_at,
@@ -625,6 +669,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                             left = left.saturating_sub(report.retired);
                             match report.exit {
                                 ExecutionExit::EventDue { .. } => break,
+                                ExecutionExit::RdpOutputPending => run.draw(),
                                 ExecutionExit::BudgetExhausted
                                 | ExecutionExit::InterruptDelivered => {}
                                 exit => panic!("{name}: {exit:?}"),
@@ -633,9 +678,9 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                                 break;
                             }
                         }
-                        let cpu = machine.observe_cpu();
-                        let sums = [S0, S1, S2, S4].map(|at| cpu.register(at as u8).unwrap());
-                        seen.push((sums, machine.state_digest()));
+                        let sums = [S0, S1, S2, S4].map(|at| run.register(at));
+                        let sound = format!("{:?}", run.machine.take_audio());
+                        seen.push((sums, sound, run.machine.state_digest()));
                     }
                     seen
                 };

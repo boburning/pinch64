@@ -26,6 +26,10 @@ pub(crate) struct Yields {
     pub(super) slice: u64,
     /// The current round can't repeat, whatever it leaves.
     pub(super) broken: bool,
+    /// When the devices caught up in the current round, and how often. A
+    /// store to MI's mask has them do so before it and after it.
+    syncs: [u64; 4],
+    synced: usize,
     /// Where the rounds followed start, or [`Self::NOWHERE`].
     pc: u64,
     /// ERETs that can still lead elsewhere, or back with a change.
@@ -40,14 +44,37 @@ pub(crate) struct Yields {
     written: Vec<u64>,
 }
 
+/// A round that repeats.
+#[derive(Clone, Copy)]
+struct Round {
+    ticks: u64,
+    instructions: u64,
+    /// How long before its end the devices caught up, and how often.
+    syncs: [u64; 4],
+    synced: usize,
+}
+
+impl Round {
+    /// The last time before `due`, and the first from then on, at which rounds
+    /// that follow one that ended at `end` have the devices catch up.
+    fn syncs_around(&self, due: u64, end: u64) -> (u64, u64) {
+        self.syncs[..self.synced]
+            .iter()
+            .fold((0, u64::MAX), |(before, after), sync| {
+                let first = end - sync;
+                let next = first + (due - first).div_ceil(self.ticks) * self.ticks;
+                (before.max(next - self.ticks), after.min(next))
+            })
+    }
+}
+
 /// What a round can read, at its start.
 struct Kept {
     time: u64,
     retired: u64,
     /// The next device edge.
     edge: u64,
-    /// The time and instructions of a round that repeats.
-    round: Option<(u64, u64)>,
+    round: Option<Round>,
     state: State,
     /// Every page that a round writes, and its bytes.
     written: Vec<u64>,
@@ -62,6 +89,7 @@ struct State {
     cop1: crate::cop1::Cop1,
     cop0: Cop0,
     stall: Option<crate::cpu_stall::CpuStall>,
+    /// Equal ones are empty: these steps add none, and the buffer drains.
     stores: [u8; 4],
     mi: Option<crate::mi::MipsInterface>,
     interrupts: u8,
@@ -79,6 +107,8 @@ impl Default for Yields {
         Self {
             slice: 0,
             broken: false,
+            syncs: [0; 4],
+            synced: 0,
             pc: Self::NOWHERE,
             tries: 0,
             due: 0,
@@ -104,7 +134,8 @@ impl Yields {
 
 /// Whether a round with this exact step can repeat: ERET, a move of Status or
 /// EPC, a COP1 operation, or LW or SW of MI_INTR_MASK. These read only what
-/// [`State`] holds.
+/// [`State`] holds, and take the same time whenever they run. Reads of other
+/// RCP registers don't.
 pub(super) fn repeats(word: u32, gpr: &[u64; 32]) -> bool {
     match word >> 26 {
         0x10 => {
@@ -162,7 +193,15 @@ impl Machine {
             return 0;
         }
         self.start_round();
-        self.pass_rounds(request, retired)
+        let passed = self.pass_rounds(request, retired);
+        if passed == 0 {
+            // Rounds too long for the time between two edges never pass.
+            self.yields.tries -= 1;
+            if self.yields.tries == 0 {
+                self.give_up_yields();
+            }
+        }
+        passed
     }
 
     /// Forget the rounds followed, at the end of a request.
@@ -177,6 +216,15 @@ impl Machine {
         }
     }
 
+    /// The devices catch up now.
+    pub(super) fn note_sync(&mut self) {
+        let yields = &mut self.yields;
+        if let Some(sync) = yields.syncs.get_mut(yields.synced) {
+            *sync = self.cpu.time.ticks();
+        }
+        yields.synced = yields.synced.saturating_add(1);
+    }
+
     fn give_up_yields(&mut self) {
         self.leave_yields();
         let yields = &mut self.yields;
@@ -187,7 +235,7 @@ impl Machine {
     fn start_round(&mut self) {
         let hidden = self.hidden_rdram.as_mut();
         let (_, pages) = hidden.expect("the fast engine needs it").values_and_pages();
-        self.yields.broken = false;
+        (self.yields.broken, self.yields.synced) = (false, 0);
         self.yields.written.resize(pages.len(), 0);
         for (all, page) in self.yields.written.iter_mut().zip(pages) {
             *all |= std::mem::take(page);
@@ -263,7 +311,12 @@ impl Machine {
         let edge = self.device_deadlines.idle;
         // A device that acted may have done so for this round alone.
         if edge == kept.edge && now < edge {
-            kept.round = Some((now - kept.time, retired - kept.retired));
+            kept.round = Some(Round {
+                ticks: now - kept.time,
+                instructions: retired - kept.retired,
+                syncs: self.yields.syncs.map(|sync| now.saturating_sub(sync)),
+                synced: self.yields.synced,
+            });
         }
         (kept.time, kept.retired, kept.edge) = (now, retired, edge);
         self.yields.kept = Some(kept);
@@ -272,13 +325,29 @@ impl Machine {
 
     fn pass_rounds(&mut self, request: &RunRequest, retired: u64) -> u64 {
         let kept = self.yields.kept.as_ref().expect("compared");
-        let Some((ticks, instructions)) = kept.round else {
+        let Some(round) = kept.round else {
             return 0;
         };
+        let (ticks, instructions) = (round.ticks, round.instructions);
+        // The slice goes on past AI samples. Between the rounds they find what
+        // they would within one, unless a round writes what the AI plays.
+        let playing = self
+            .cartridge_ai
+            .as_ref()
+            .and_then(|ai| ai.rdram_spans()[0]);
+        let playing = playing.map_or(0..0, |(start, bytes, _)| {
+            start as usize..start as usize + bytes as usize
+        });
+        let passes_samples = round.synced <= round.syncs.len()
+            && pages(&kept.written)
+                .all(|page| page.end <= playing.start || playing.end <= page.start);
         let now = self.cpu.time.ticks();
-        let edge = self
+        let mut edge = self
             .slice_edge(self.cpu.time)
             .min(request.event_at.map_or(u64::MAX, GuestTime::ticks));
+        if !passes_samples {
+            edge = edge.min(self.device_deadlines.idle);
+        }
         let budget = request.instruction_budget - retired;
         // An exact step closes the open RDRAM row of the bank that it came
         // from. VI reads can open one there again as they pass. So the last
@@ -289,21 +358,31 @@ impl Machine {
             return 0;
         }
         let (passed, count) = (rounds * ticks, rounds * instructions);
-        let time = now + passed;
         // The devices last caught up as the round did it, after a store to MI.
         let slice = self.yields.slice + passed;
-        self.catch_up_devices(GuestTime::from_ticks(slice));
+        // A sample closes the rows that VI reads before it opened, so have
+        // them catch up as the rounds would, before and with each sample.
+        while self.device_deadlines.idle <= slice {
+            let (before, with) = round.syncs_around(self.device_deadlines.idle, now);
+            self.catch_up_at(before);
+            self.catch_up_at(with);
+        }
+        self.catch_up_at(slice);
         self.start_slice(GuestTime::from_ticks(slice));
-        let stores = self.store_buffer.remaining(now);
-        self.store_buffer = crate::cpu_stall::StoreBuffer::restore(time, stores);
         self.cop0.as_mut().expect("compared").tlb.advance_by(count);
-        self.pass_fast_time(time);
+        self.pass_fast_time(now + passed);
         let yields = &mut self.yields;
         (yields.tries, yields.pause, yields.due) = (Yields::TRIES, Yields::PAUSE, 0);
         let kept = yields.kept.as_mut().expect("compared");
-        (kept.time, kept.retired) = (time, retired + count);
+        (kept.time, kept.retired) = (now + passed, retired + count);
         kept.edge = self.device_deadlines.idle;
         count
+    }
+
+    /// Bring the devices to `tick` with the CPU there.
+    fn catch_up_at(&mut self, tick: u64) {
+        self.cpu.time = GuestTime::from_ticks(tick);
+        self.catch_up_devices(self.cpu.time);
     }
 }
 

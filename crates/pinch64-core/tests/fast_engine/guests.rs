@@ -762,17 +762,18 @@ pub fn polling_guest(in_wait: u32) -> Vec<u32> {
     words
 }
 
-/// Waits, as a thread that yields to itself, for a word that a timer interrupt
-/// or a PI DMA changes. Each round turns interrupts off, saves a register in
-/// memory, runs `in_round`, moves MI's mask, Status and EPC as
-/// a thread switch does and returns by ERET. The word at `MASK` goes to MI's
-/// mask, where zero changes nothing. S0 sums COUNT after each wait. The VI reads a picture
-/// at `picture`.
+/// The word at this offset goes to MI's mask in each round of
+/// [`yielding_guest`]. Zero changes nothing.
 pub const MASK: u32 = 0x204;
 /// A function that takes an exact step, in another bank of RDRAM.
 pub const FAR_STEP: u32 = 0x8028_0000;
 
-pub fn yielding_guest(in_round: &[u32], picture: u32, runs_rsp: bool) -> Vec<u32> {
+/// Waits, as a thread that yields to itself, for a word that a timer interrupt
+/// or a PI DMA changes. Each round turns interrupts off, saves a register in
+/// memory, runs `in_round`, moves MI's mask, Status and EPC as a thread switch
+/// does and returns by ERET. S0 sums COUNT after each wait. `in_pass` runs
+/// before each wait. The VI reads a picture at `picture`.
+pub fn yielding_guest(in_pass: &[u32], in_round: &[u32], picture: u32) -> Vec<u32> {
     const TAKEN: u32 = 0x100;
     let mut words = vec![mtc0(ZERO, STATUS)];
     let handler = [
@@ -825,9 +826,6 @@ pub fn yielding_guest(in_round: &[u32], picture: u32, runs_rsp: bool) -> Vec<u32
     ];
     put(&mut words, 0xa400, 0x1000, &rsp);
     put(&mut words, 0xa408, 0, &[0]);
-    if runs_rsp {
-        put(&mut words, 0xa404, 0x10, &[1]);
-    }
     words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
     words.extend([
         immediate(LUI, 0, T4, 0x8010),
@@ -842,6 +840,7 @@ pub fn yielding_guest(in_round: &[u32], picture: u32, runs_rsp: bool) -> Vec<u32
         mtc0(T0, STATUS),
     ]);
     let pass = words.len();
+    words.extend(in_pass);
     let entry = |word: usize| LOAD + 4 * word as u32;
     // Every other wait is for the DMA's last word.
     words.extend([
