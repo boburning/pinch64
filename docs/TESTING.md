@@ -1068,7 +1068,13 @@ same across engines.
 For a recording with controller accessories, supply the same starting media.
 Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
 `--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
-Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
+Each port accepts one Pak. For a cartridge alone, `cartridge run` and
+`cartridge room` use the [verified port 1 Rumble Pak recommendation](HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+when the slot is unassigned. Headless leaves other omitted slots empty and
+does not infer Paks from the header. An empty declared start stays empty.
+Use `--no-pak` to leave port 1 empty in a run. A mouse there or a scripted
+port 1 Pak change without a declared start also suppresses Auto. Movies
+record the concrete slot and rooms compare it before play. Mounting a Pak leaves
 the script's pad connections unchanged. For a Transfer Pak start, supply
 `--transfer-pak PORT=GB_ROM` with the same Game Boy ROM and, when the start
 names a `gbsave`, `--game-boy-save PORT=FILE` with the same save file.

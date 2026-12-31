@@ -4526,6 +4526,24 @@ fn a_mixed_pak_replay_uses_the_recorded_ports_and_bytes() {
 }
 
 #[test]
+fn an_explicit_empty_primary_slot_does_not_empty_other_ports() {
+    let scratch = Scratch::new("empty-primary");
+    let rom = scratch.file("idle.z64", &image(&[video(), IDLE.to_vec()].concat(), &[]));
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "1", "--no-pak", "--port-rumble-pak", "2"],
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(report["paks"][0].is_null());
+    assert_eq!(report["paks"][1]["kind"], "rumble");
+    let (output, _) = run_json(
+        &rom,
+        &["--fields", "1", "--no-pak", "--transfer-pak", "1=none"],
+    );
+    assert!(!output.status.success());
+}
+
+#[test]
 fn a_primary_rumble_recording_reports_only_its_own_pak() {
     let scratch = Scratch::new("primary-rumble-replay");
     let rom = scratch.file(

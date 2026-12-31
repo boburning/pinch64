@@ -795,7 +795,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         // Clap refuses a save and an SD card with --disk-drive.
         boot_disk_drive(options, bytes, accessories[0].take())
     } else {
-        boot_cartridge(options, bytes, save, movie_cartridge, accessories[0].take())
+        boot_cartridge(
+            options,
+            bytes,
+            save,
+            movie_cartridge,
+            accessories[0].take(),
+            script.as_ref().and_then(|(_, script, _)| script.start()),
+        )
     }?;
     // A drive alone has no cartridge to resolve; its line names the
     // television the console booted with.
@@ -2610,11 +2617,21 @@ fn boot_cartridge(
     save: Option<Box<[u8]>>,
     movie_cartridge: Option<pinch64_host::movie::Cartridge>,
     accessory: Option<pinch64_host::Accessory>,
+    start: Option<&Start>,
 ) -> Result<Booted, String> {
     let image = pinch64_core::CartridgeImage::from_bytes(bytes)
         .map_err(pinch64_host::CartridgeLoadError::Image)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    let accessory = accessory.or_else(|| {
+        if options.mouse.mouse == Some(1)
+            || options.disk_drive_ipl.is_some()
+            || !options.paks.auto_rumble(start.is_some())
+        {
+            return None;
+        }
+        paks::verified_rumble(image.sha256(), start)
+    });
     // Compare before boot, which refuses a save that does not fit the board
     // this build resolves, so that the reason names the movie.
     let cartridge = pinch64_host::movie::Cartridge::of(&image);
