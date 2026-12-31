@@ -575,6 +575,42 @@ fn pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_pa
 }
 
 #[test]
+fn pi_dma_leaves_the_zeros_that_the_header_checksum_proves_at_their_end() {
+    // The image ends at the odd address 0x1000_1803. Its checksum makes the
+    // ROM zeros up to 0x1010_1000, where a page of open bus starts.
+    let start = start_rom_open_bus(0x1010_0ff8, 16);
+    let program = [start.as_slice(), &WAIT_AND_READ].concat();
+    let mut image = vec![0; PAYLOAD_START];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    // From the Python package ipl3checksum 1.3.1, for CIC 6102/7101.
+    image[0x10..0x18].copy_from_slice(&0x4d8e_5ded_5401_a2c5_u64.to_be_bytes());
+    for (bytes, word) in image[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&program)
+    {
+        *bytes = word.to_be_bytes();
+    }
+    image.extend([1, 2, 3]);
+    let mut machine = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(image).unwrap(),
+        VirtualAddress(ENTRY),
+    )
+    .unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+        instruction_budget: 400,
+        event_at: None,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, 16),
+        Some(&[0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, 0x10, 0, 0x10, 0, 0x10, 0][..])
+    );
+}
+
+#[test]
 fn pi_dma_past_the_image_end_stops_where_an_is_viewer_board_answers() {
     // An even image ending 0x100 bytes below the IS-Viewer window: a
     // transfer from 16 bytes before its end that reaches the window stops
