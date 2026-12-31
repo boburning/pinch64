@@ -485,8 +485,8 @@ cost rules](#december-28-speed-direction-for-native-builds) for native work.
 [#2394](#december-29-one-replaced-service-experiment) has its own scope.
 The [December 31 amendment](#december-31-automatic-compilation-is-the-current-main-route) changed the
 main development route to automatic compilation, deferred routine expansion of the prepared-build
-catalogue and set the rule for adopting compiled CPU code. Where an earlier section and that
-amendment differ, the amendment governs.
+catalogue and set the rule for adopting compiled CPU code. Where an earlier section differs
+from the owner's decisions in that amendment, those decisions govern.
 [D34](#d34-delivery-boundaries) governs what ships on the base runtime.
 The original gates below explain those decisions.
 
@@ -838,22 +838,24 @@ results stay as the record of that date.
   main development route.
 - **Current main route.** Pinch64's main route for developing native execution of game CPU code
   is the Fast engine compiling busy functions automatically, with no per-game preparation
-  required. "Required" is meant as written: optional preparation, caching, learned metadata,
-  better generated code and alternative execution architectures remain open under
-  [D35](#d35-delivery-boundaries). This does not make today's Fast implementation or compiler
-  design the permanent endpoint.
+  required. "Required" is meant as written: optional preparation, caching, learned metadata or
+  better generated code can complement automatic execution. These and alternative execution
+  architectures remain open under [D35](#d35-delivery-boundaries). This does not make today's
+  Fast implementation or compiler design the permanent endpoint.
 - **Prepared builds.** Routine expansion of the CPU-only prepared-build catalogue is deferred
   now, as an investment decision. It does not wait for equivalence to be established game by
   game. It is not a finding that prepared builds are inferior, or that their equivalence with
   automatic compilation has been demonstrated. An additional prepared build serves a meaningful
   research question or consumer. Being unmeasured is not reason enough.
-- **What continues.** Catalogue compatibility testing and useful gameplay routes. Reusable
-  program knowledge, discovery, validation and cost records. Preparation research that addresses
-  a specific uncertainty, and comparisons that could establish where prepared execution deserves
-  further investment. Whether preparation adds value counts compilation and other resource costs
-  beside speed. Scene transitions and hosts that restrict compiling while a game runs are
-  examples, and start-up, resource use and the quality of the code are possible benefits too.
-  Research does not need to show a benefit before it can investigate one.
+- **What continues.** Compatibility testing across the game catalog and useful gameplay
+  routes. Reusable program knowledge, discovery, validation and cost records. Preparation
+  research that addresses a specific uncertainty, and comparisons that could establish where
+  prepared execution deserves further investment. Research remains open to establish whether
+  preparation improves particular workloads or hosts. Scene transitions and hosts that restrict
+  compiling while a game runs are examples, and start-up, resource use and the quality of the
+  code are possible benefits too. Whether preparation adds value counts compilation and other
+  resource costs beside speed. Research does not need to show a benefit before it can
+  investigate one.
   [#3](https://github.com/boburning/pinch64/issues/3) and
   [#4](https://github.com/boburning/pinch64/issues/4) stay active. Further games are chosen
   for the information, capability or reusable knowledge they can contribute.
@@ -863,7 +865,7 @@ results stay as the record of that date.
 - **Earlier speed conditions.** The [December 27](#december-27-catalogue-scope) and
   [December 29](#december-29-one-replaced-service-experiment) conditions that a native build
   show a real speed gain apply to the prepared-build programme. Automatic CPU compilation
-  follows the adoption rule below and no other.
+  follows the adoption rule below.
 - **Adoption of compiled CPU code** is a separate decision. It remains off for players until
   qualification demonstrates useful player benefit within the proposed shipping scope, with no
   unresolved material correctness or pacing regressions. Meaningful lower power, steadier
@@ -873,7 +875,7 @@ results stay as the record of that date.
   power tradeoffs are reported explicitly. A lower instruction count alone does not establish
   player benefit, and an inconclusive comparison does not establish harmlessness. The
   [known pacing regression](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)
-  is addressed first, or the shipping scope is qualified for it. No universal "never worse" rule
+  is addressed first, or the shipping scope is limited accordingly. No universal "never worse" rule
   applies: measurement noise or a single resource tradeoff must not become an indefinite
   blocker. This rests on the existing measurement policy, with no new approval framework and no
   arbitrary threshold. Enabling it remains the owner's decision.
@@ -914,8 +916,11 @@ games, device and measure it names and no more.
 - **Heavy games with compiled code.** In six heavy games in the finished player on the Steam
   Deck the process used 2 to 13% less time a field in play, and power fell by about 30% and 20%
   in two of them. One game lost about 0.27 s once in each run, where lateness passed the point
-  at which the player resets its clock. The cause is not settled
+  at which the player resets its clock
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)).
+  A later [reading of the kept data](https://github.com/boburning/pinch64/issues/2584#issuecomment-8266923405)
+  found no stall there and less slow play with compiled code in that game. Its measures were
+  chosen after seeing the results, so it is a reading and no qualification.
   In six other games on the owner's Windows PC it changed nothing a player would notice and
   did 4 to 12% less work a field
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260710440)).
@@ -924,8 +929,12 @@ games, device and measure it names and no more.
   used the same drawing library, in three opening scenes without input
   ([#1264](https://github.com/boburning/pinch64/issues/1264#issuecomment-8265675609)).
   So that preview shows no speed lead in those scenes. It sets no ceiling on better native
-  execution. The cause is
-  [being measured](https://github.com/boburning/pinch64/issues/4#issuecomment-8265665649).
+  execution. A [cost split](https://github.com/boburning/pinch64/issues/4#issuecomment-8267048154)
+  of the same three games puts most of the difference in the cost of each CPU instruction: about
+  2 to 4 ns in the other core, which compiles them with memory access inline, against about 10
+  to 13 ns interpreted here. Trials that gave up timing accuracy saved 7 to 22% of the thread
+  and left most of the gap, and the RSP cost about the same on both sides. That split is one
+  timing run a side on a cloud host, without input.
 - **Learned plans.** With the research runtime, plans learned from one input ran 98.48 to 99.97%
   of retired instructions as compiled code in held-out play of the same eight games
   ([#3](https://github.com/boburning/pinch64/issues/3#issuecomment-8264802676)). That is coverage

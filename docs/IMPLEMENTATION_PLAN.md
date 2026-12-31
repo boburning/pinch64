@@ -1041,7 +1041,7 @@ and [graphics-first disposition](DECISIONS.md#d33-delivery-boundaries).
    landed the opt-in headless runtime and [public trial](../tools/bench/README.md#run-the-public-native-trial).
    This covered public regression checks only. The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md)
    compared the two superseded drafts.
-3. Grow the catalogue, choosing cheap bring-ups first. The
+3. Grow the catalogue, choosing cheap bring-ups first. Superseded: the
    [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
    deferred routine expansion of CPU-only prepared builds. A further prepared build
    serves a research question or consumer, and further games are chosen for the
