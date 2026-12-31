@@ -76,9 +76,9 @@ impl Machine {
             None => ahead.origin = Some(Box::new(rsp.clone())),
         }
         self.rsp_blocks.save_lead_issues();
-        ahead.current = CurrentView::default();
-        if let Some(dp) = &self.dp {
-            dp.current_view(&mut ahead.current, end / 2);
+        match &self.dp {
+            Some(dp) => dp.current_view(&mut ahead.current, end / 2),
+            None => ahead.current = CurrentView::default(),
         }
         let to = rsp.run_foreseen(from, end, RSP_WORD, &ahead.current, &mut self.rsp_blocks);
         ahead.span = (to > from).then_some((from, to));

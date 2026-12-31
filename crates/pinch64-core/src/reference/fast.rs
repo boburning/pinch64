@@ -56,9 +56,9 @@
 //!   but the RSP and the devices stay where they are and the slice goes on. It
 //!   ends there if the step lets a waiting interrupt in;
 //! * a Status write or ERET that opens or closes the CPU's gate for the RCP's
-//!   interrupts ends the slice first, if a running RSP owes a word and could
-//!   raise one that MI admits. It can't while all the words that it owes
-//!   depend on nothing but itself and DPC_CURRENT ([`ahead`]);
+//!   interrupts ends the slice first, if MI admits those of a running RSP and
+//!   it owes a word that the CPU or a device could notice or that depends on
+//!   one. A read of DPC_CURRENT is no such word ([`ahead`]);
 //! * a CPU that only waits for an interrupt goes on to the next edge above,
 //!   which can be past the slice's end;
 //! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at

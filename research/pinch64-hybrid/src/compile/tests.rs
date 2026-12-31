@@ -25,7 +25,7 @@ fn refuse_incomplete_or_changed_builds_before_loading() {
             "missing" => fs::remove_file(dir.join("index")).unwrap(),
             "index" => flip(dir.join("index")),
             "version" => flip(manifest),
-            "profile" => fs::write(dir.join("profile"), "fast 7\n").unwrap(),
+            "profile" => fs::write(dir.join("profile"), "fast 8\n").unwrap(),
             "link" => {
                 let copy = dir.join("copy");
                 fs::rename(&library, &copy).unwrap();

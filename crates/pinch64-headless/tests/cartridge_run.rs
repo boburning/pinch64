@@ -780,7 +780,7 @@ fn exact_timing() -> Value {
 /// The fixed costs of the fast engine's current profile, in guest clocks.
 fn fast_profile() -> Value {
     serde_json::json!({
-        "name": "fast", "version": 6,
+        "name": "fast", "version": 7,
         "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
