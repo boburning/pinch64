@@ -30,6 +30,10 @@ const PACKAGE: &[&str] = &[
     "--no-default-features",
     "--features",
     "player",
+    "-p",
+    "pinch64-host",
+    "--features",
+    "pinch64-host/compiled-cpu",
 ];
 const NATIVE: &[&str] = &["sdl3-src", "sdl3-sys", "aws-lc-sys"];
 
