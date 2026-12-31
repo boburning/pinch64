@@ -1287,6 +1287,7 @@ impl Machine {
             converts: false,
             converted: None,
             stepped_banks: 0,
+            created: false,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             status: cop0.status,
@@ -1308,6 +1309,7 @@ impl Machine {
             .converted
             .and_then(|(fd, left)| (left == burst.left).then_some(fd));
         let stepped_banks = burst.stepped_banks;
+        self.yields.broken |= burst.created;
         let (status, write_latch) = (burst.status, burst.write_latch);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
@@ -1375,6 +1377,7 @@ impl Machine {
                     // End the slice before catching up. If its last RSP word
                     // needs drawing, the retry still has to sample interrupts
                     // even though the RSP now owes no whole word.
+                    self.yields.gated = true;
                     self.fast_state().slice_end = 0;
                     return Progress::Used(0);
                 }

@@ -492,6 +492,7 @@ impl Bench {
             converts: false,
             converted: None,
             stepped_banks: 0,
+            created: false,
             full_fpr: probe.status & FR != 0,
             publish: None,
             turn: None,

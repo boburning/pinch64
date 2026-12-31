@@ -16,7 +16,8 @@
 //! A running RSP goes ahead for this, and rounds pass up to the first word that
 //! could be noticed. The round that meets it runs. What repeats after it is the
 //! same as before, unless the word wrote or drew over memory that a round
-//! reads. As a round fills no line, that is in the lines that the caches hold.
+//! reads. A round that fills no line and creates none reads only lines that the
+//! caches hold.
 
 use std::ops::Range;
 
@@ -34,6 +35,9 @@ pub(crate) struct Yields {
     pub(super) slice: u64,
     /// The current round can't repeat, whatever it leaves.
     pub(super) broken: bool,
+    /// The devices caught up in the current round for what the RSP was about to
+    /// do. Rounds that pass don't do that.
+    pub(super) gated: bool,
     /// When the devices caught up in the current round, and how often. A
     /// store to MI's mask has them do so before it and after it.
     syncs: [u64; 4],
@@ -147,6 +151,7 @@ impl Default for Yields {
         Self {
             slice: 0,
             broken: false,
+            gated: false,
             syncs: [0; 4],
             synced: 0,
             pc: Self::NOWHERE,
@@ -346,7 +351,8 @@ impl Machine {
     fn start_round(&mut self) {
         let hidden = self.hidden_rdram.as_mut();
         let (_, pages) = hidden.expect("the fast engine needs it").values_and_pages();
-        (self.yields.broken, self.yields.synced) = (false, 0);
+        let yields = &mut self.yields;
+        (yields.broken, yields.gated, yields.synced) = (false, false, 0);
         self.yields.written.resize(pages.len(), 0);
         for (all, page) in self.yields.written.iter_mut().zip(pages) {
             *all |= std::mem::take(page);
@@ -428,7 +434,7 @@ impl Machine {
         let now = self.cpu.time.ticks();
         let edge = self.device_deadlines.idle;
         // A device that acted may have done so for this round alone.
-        if edge == kept.edge && now < edge {
+        if edge == kept.edge && now < edge && !self.yields.gated {
             kept.round = Some(Round {
                 ticks: now - kept.time,
                 instructions: retired - kept.retired,

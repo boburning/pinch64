@@ -503,7 +503,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
     const SLOT: u32 = 0x200;
     const OTHER_PAGE: u32 = 0x1300;
     const FAR_CALL: u32 = 3 << 26 | FAR_STEP >> 2 & 0x03ff_ffff;
-    let rounds: [(&str, Vec<u32>); 23] = [
+    let rounds: [(&str, Vec<u32>); 25] = [
         ("nothing more", vec![]),
         (
             "a running RSP",
@@ -537,6 +537,29 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 addu(S2, S2, T7),
                 immediate(ADDIU, 0, T7, 0),
             ],
+        ),
+        (
+            // Create Dirty Exclusive, then Hit Invalidate.
+            "a running RSP that changes a line that each round creates and drops",
+            vec![
+                immediate(LUI, 0, T7, 0x8012),
+                immediate(CACHE, T7, 0x0d, 0x240),
+                immediate(LW, T7, T7, 0x244),
+                immediate(ANDI, T7, T7, 0x400),
+                addu(S2, S2, T7),
+                immediate(LUI, 0, T7, 0x8012),
+                immediate(CACHE, T7, 0x11, 0x240),
+                immediate(ADDIU, 0, T7, 0),
+            ],
+        ),
+        (
+            // Each switch opens and closes the CPU's gate for its interrupts.
+            "sound beside a bank and an RSP that reads the RDP's clock",
+            [
+                vec![immediate(ORI, T0, T0, 0x400), immediate(ADDIU, 0, T7, 4)],
+                delay(T7).to_vec(),
+            ]
+            .concat(),
         ),
         (
             "a running RSP that draws over a word",
@@ -668,21 +691,25 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                             put(before, 0xa400, 0x1014, task);
                         };
                         if name.contains("changes") {
-                            // The delay slot at `FAR_STEP`: as it was, or one
-                            // that counts.
-                            let (at, slots) = if name.contains("only") {
+                            let (high, at, slots) = if name.contains("only") {
                                 put(&mut before, FAR_STEP >> 16, 0x20, &[JR_RA, 0]);
-                                (0x18, [0, mfc0(T7, EPC), 0, mfc0(T7, STATUS)])
+                                let moves = [0, mfc0(T7, EPC), 0, mfc0(T7, STATUS)];
+                                (FAR_STEP >> 16, 0x18, moves)
+                            } else if name.contains("creates") {
+                                (0x8012, 0x240, [0, 0, 0, 0x400])
                             } else {
+                                // The delay slot at `FAR_STEP`: as it was, or
+                                // one that counts.
                                 let counts = immediate(ADDIU, S2, S2, 1);
-                                (8, [immediate(ADDIU, 0, T7, 0), 0, counts, 0])
+                                let slots = [immediate(ADDIU, 0, T7, 0), 0, counts, 0];
+                                (FAR_STEP >> 16, 8, slots)
                             };
-                            put(&mut before, FAR_STEP >> 16, at, &slots[..2]);
+                            put(&mut before, high, at, &slots[..2]);
                             // Its line leaves the data cache again.
                             before.push(immediate(LW, T0, T1, 0x2000 + at));
                             let send = [
                                 mtc0(3, 0),
-                                immediate(LUI, 0, 2, FAR_STEP >> 16 & 0x1fff),
+                                immediate(LUI, 0, 2, high & 0x1fff),
                                 immediate(ORI, 2, 2, at),
                                 mtc0(2, 1),
                                 immediate(ADDIU, 0, 2, 7),
@@ -733,6 +760,26 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                         put(&mut in_pass, 0xa450, 8, &[1]);
                         put(&mut in_pass, 0xa450, 0x10, &[1103, 15]);
                         put(&mut in_pass, 0xa450, 0, &buffer);
+                        if name.contains("clock") {
+                            // Reads it many times, then waits.
+                            let task = [
+                                immediate(ADDIU, 0, 4, 144),
+                                mfc0(6, 12),
+                                immediate(ADDIU, 4, 4, 0xffff),
+                                immediate(BNE, 4, 0, 0xfffd),
+                                0,
+                                immediate(ADDIU, 0, 4, 468),
+                                immediate(ADDIU, 4, 4, 0xffff),
+                                immediate(BNE, 4, 0, 0xfffe),
+                                0,
+                                2 << 26,
+                                0,
+                            ];
+                            put(&mut before, 0xa400, 0x1000, &task);
+                            // MI lets the interrupt of the SP in.
+                            put(&mut in_pass, 0xa430, 0xc, &[2]);
+                            put(&mut in_pass, 0xa404, 0x10, &[1]);
+                        }
                     }
                     "lines that replace each other beside drawing" => {
                         put(&mut in_pass, 0x8011, 0, FILL.as_flattened());
@@ -746,6 +793,8 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 } else {
                     0x4_0000
                 };
+                // Wrong rounds rarely leave a trace there.
+                let requests = if name.contains("clock") { 900 } else { 240 };
                 let words = yielding_guest(&before, &in_pass, in_round, picture);
                 let run = |request: Option<u64>| {
                     let mut run = Run {
@@ -757,7 +806,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                     assert!(run.machine.set_rdp_output(RdpOutput::Host));
                     run.machine.set_rdp_deferral(name.contains("draws"));
                     let mut seen = Vec::new();
-                    for index in 0..240 {
+                    for index in 0..requests {
                         // To a guest time, or by a number of instructions.
                         let mut left = 3001 + index * 7;
                         let at = run.machine.observe_cpu().time.ticks() + 8009;
@@ -790,8 +839,8 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                     seen
                 };
                 let expected = run(Some(1));
-                let [_, waits, _, timers] = expected[239].0;
-                assert!(waits > 20 && timers > 20, "{name}: {:?}", expected[239].0);
+                let [_, waits, _, timers] = expected.last().unwrap().0;
+                assert!(waits > 20 && timers > 20, "{name}: {timers}");
                 for request in [None, Some(1_009)] {
                     let actual = run(request);
                     let first = expected.iter().zip(&actual).position(|(a, b)| a != b);

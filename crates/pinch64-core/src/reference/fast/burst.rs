@@ -127,6 +127,8 @@ pub(super) struct Burst<'a> {
     /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
     /// or a move of Status came. An exact step's fetch closes the bank's row.
     pub stepped_banks: u8,
+    /// Create Dirty Exclusive has added a line, which costs no fill.
+    pub created: bool,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
@@ -1595,6 +1597,7 @@ impl Burst<'_> {
             },
             // Create Dirty Exclusive.
             0x0d => {
+                self.created |= !held;
                 *data = if held { *data } else { data_line } | CHANGED;
                 match (changed, held) {
                     (true, true) => cpu_stall::DATA_LINE_KEPT_DIRTY,

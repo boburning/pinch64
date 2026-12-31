@@ -9,6 +9,9 @@
 //! to the slice's end or a word that the CPU or a device could notice or that
 //! depends on one. Until then no such change has to wait for it.
 //!
+//! Rounds of a thread that yields to itself ([`super::yields`]) pass up to such
+//! a word too, so for them it can go past the slice's end.
+//!
 //! [`super::FastState::rsp_time`] keeps the time that the guest has brought it
 //! to. The words run ahead change only SP memory and RSP state. Before the CPU
 //! accesses those or writes the DPC, and at a request's end, the RSP returns to

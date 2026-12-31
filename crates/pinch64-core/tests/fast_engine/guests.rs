@@ -58,6 +58,7 @@ pub const COUNT: u32 = 9;
 pub const COMPARE: u32 = 11;
 pub const STATUS: u32 = 12;
 pub const EPC: u32 = 14;
+pub const CACHE: u32 = 47;
 
 /// Fill 64 by 24 pixels at 0x200000 with a color.
 pub const FILL: [[u32; 2]; 8] = [
@@ -662,7 +663,6 @@ pub fn list_guest() -> Vec<u32> {
 /// CACHE that writes a line back and at a store in a delay slot, and takes
 /// timer interrupts, which S4 counts. S2 sums where they arrive.
 pub fn noting_guest(mixed: bool) -> Vec<u32> {
-    const CACHE: u32 = 47;
     const HIT_WRITEBACK_INVALIDATE_D: u32 = 0x15;
     let mut words = vec![mtc0(ZERO, STATUS)];
     let next_interrupt = [
