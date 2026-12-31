@@ -95,11 +95,24 @@ fn seeded_programs_match_fast_across_live_rows_and_code_replacement() {
         eprintln!("seed {seed}");
         let (words, plan) = program(seed);
         let pc = CODE + 4 * ENTRY as u64;
-        let mut m = control_at(&words, pc);
-        let mut machine = boot(&words);
-        assert_eq!(machine.run(until(pc)).exit, ExecutionExit::ReachedPc);
-        let mut c = CartridgeCpu::request(machine).unwrap();
-        c.set_cpu_functions(Some(Arc::new(Prepared::compile(&plan).unwrap())));
+        let code = Arc::new(Prepared::compile(&plan).unwrap());
+        let start = || {
+            let mut machine = boot(&words);
+            assert_eq!(machine.run(until(pc)).exit, ExecutionExit::ReachedPc);
+            let mut c = CartridgeCpu::request(machine).unwrap();
+            c.set_cpu_functions(Some(code.clone()));
+            (control_at(&words, pc), c)
+        };
+        if seed == 1 {
+            // Neither replacement gets a request boundary to force a fresh lookup.
+            let (mut m, mut c) = start();
+            let n = (TARGET + 7 - ENTRY) as u64;
+            super::super::compare_fast(&mut m, &mut c, n, false);
+            assert_eq!(c.observe_cpu().register(20), Some(seed));
+            assert_eq!(c.observe_cpu().register(21), Some(66));
+            assert_eq!(c.cpu_share().unwrap().compiled, 21);
+        }
+        let (mut m, mut c) = start();
         let mut retired = 0;
         let mut interrupts = 0;
         let mut q = Numbers(seed);
