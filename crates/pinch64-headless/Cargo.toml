@@ -59,5 +59,6 @@ compiled-cpu = ["pinch64-host/compiled-cpu"]
 rdp = ["pinch64-host/rdp"]
 # `cartridge room`: play a script with another process over the network.
 room = ["dep:pinch64-room"]
-# Build `pinch64-trainer` for `crates/pinch64-package/src/training.rs`.
+# Build `pinch64-trainer` for `crates/pinch64-package/src/training.rs`. Runs
+# compile RSP blocks on the emulation thread, so that profiles repeat.
 trainer = []

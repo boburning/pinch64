@@ -1095,6 +1095,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     } else if options.code_record.is_some() {
         session.enable_code_record();
     }
+    // Two builds of a package have to train the same profile.
+    #[cfg(all(feature = "trainer", feature = "native-rsp"))]
+    session.compile_rsp_in_place();
     #[cfg(feature = "native-rsp")]
     let track_rsp = options.rsp_block_stats || options.require_rsp_segment;
     #[cfg(feature = "native-rsp")]
