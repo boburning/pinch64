@@ -105,7 +105,6 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
     }
     if movie.drive().is_some()
         || movie.devices() != &Default::default()
-        || movie.voice().is_some()
         || !movie.paks().is_empty()
         || movie.cheats().is_some()
         || movie.halt().is_some()
@@ -145,6 +144,7 @@ struct Playback {
     session: CartridgeSession,
     script: Script,
     verifier: TraceVerifier,
+    said: std::iter::Peekable<std::vec::IntoIter<SayEvent>>,
     mixer: Mixer,
 }
 
@@ -169,7 +169,11 @@ impl Playback {
         if movie.render() != Render::Scale(scale.factor()) {
             return Err(WrongHardware);
         }
-        let (script, _, _, lines) = movie.into_parts();
+        let (script, voice, _, lines) = movie.into_parts();
+        let port = voice.as_ref().map(|unit| usize::from(unit.port - 1));
+        if port != game.machine().voice_unit_port() {
+            return Err(WrongHardware);
+        }
         let id: String = image.sha256().iter().map(|b| format!("{b:02x}")).collect();
         if script.program() != Some(id.as_str()) {
             return Err(WrongGame);
@@ -248,7 +252,7 @@ impl Playback {
                     _,
                 ) => return Err(TransferPak),
                 (Some(Pak::Rumble), PakChoice::Rumble) => Some(Accessory::RumblePak),
-                (None, PakChoice::NoPak) => None,
+                (None, PakChoice::NoPak | PakChoice::Voice) => None,
                 _ => return Err(WrongHardware),
             };
         }
@@ -267,6 +271,11 @@ impl Playback {
         {
             return Err(Media);
         }
+        if let Some(port) = port
+            && !session.attach_voice_unit(port)
+        {
+            return Err(WrongHardware);
+        }
         session.set_engine(game.requested_engine());
         let renderer =
             pinch64_host::Renderer::scaled(RdpDevice::Own, hardware.expansion_pak, scale)
@@ -280,6 +289,11 @@ impl Playback {
             session,
             script,
             verifier: TraceVerifier::new(lines),
+            said: voice
+                .map(|unit| unit.said)
+                .unwrap_or_default()
+                .into_iter()
+                .peekable(),
             mixer: Mixer::movie(),
         })
     }
@@ -288,6 +302,11 @@ impl Playback {
         let index = self.verifier.matched();
         let before = self.session.machine().observe_cpu().time.ticks();
         let ports = self.script.ports_at(u64::from(index));
+        if let Some(event) = self.said.next_if(|event| event.request == index)
+            && !self.session.say(event.utterance)
+        {
+            return Err(Differs(index));
+        }
         let outcome = self.session.run_field_with_ports(ports);
         self.session.finish_drawing();
         if let Some(halt) = self.session.halted() {

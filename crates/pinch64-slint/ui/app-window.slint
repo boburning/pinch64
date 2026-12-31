@@ -123,6 +123,17 @@ export global PlayerMessages {
     out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
     out property <string> game-card-drive-full: @tr("There’s not enough space for this game’s Controller Pak. Free space on the profile drive and open the game again.");
     out property <string> missing-save-with-history: @tr("The cartridge save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    out property <string> voice-room: @tr("Rooms use controllers. Replace the voice unit in Game setup on Home first.");
+    pure public function voice-conflict(keys: string) -> string { return @tr("Voice conflict with {}. Existing actions keep their bindings. Change them in Controls.", keys); }
+    pure public function voice-word(number: int, count: int) -> string { return @tr("Word {} of {}", number, count); }
+    pure public function voice-named(word: string, name: string) -> string { return @tr("{} · {}", word, name); }
+    pure public function voice-code(word: string) -> string { return @tr("{} · Sound codes only, no spelling", word); }
+    pure public function voice-heard(word: string) -> string { return @tr("Heard · {}", word); }
+    pure public function voice-missed(word: string) -> string { return @tr("Not listening · {}. Hold the game’s talk button and try again.", word); }
+    pure public function voice-missed-short(word: string) -> string { return @tr("Not listening · {}", word); }
+    out property <string> voice-empty: @tr("No words loaded · No match");
+    out property <string> voice-none: @tr("No match");
+    out property <string> voice-changed: @tr("Words changed. Pick again.");
     out property <string> mouse-room: @tr("Rooms use controllers. Replace the N64 Mouse in Game setup on Home first.");
     out property <string> mouse-failed: @tr("No relative mouse input. Try a local Windows or X11 session, or change the port on Home.");
     out property <string> mouse-brief: @tr("Mouse unavailable. Try local Windows or X11.");
@@ -184,7 +195,7 @@ export global PlayerMessages {
     // Why a game that was opened to continue is paused at its beginning.
     out property <string> left-off-older: @tr("Your save has changed since you left off, so the game didn’t go back. Resume to play from your save.");
     out property <string> left-off-take-pak: @tr("Controller 1 had no Pak where you left off. In Paks, remove its Pak. Then choose Continue where you left off.");
-    out property <string> left-off-paks: @tr("Where you left off needs the same cards, Paks, Game Boy cartridges and N64 Mouse on the same ports. Resume to play from your save, or end the game and check Game setup.");
+    out property <string> left-off-paks: @tr("Where you left off needs the same cards, Paks, Game Boy cartridges and devices on the same ports. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-version: @tr("Another version of Pinch64 kept where you left off, so it can’t continue here. Resume to play from your save.");
     out property <string> left-off-memory: @tr("Where you left off needs the console memory it was played with. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-other-game: @tr("This file has another game now, so it can’t continue where you left off. Resume to play it from its save.");
@@ -847,7 +858,7 @@ export component AppWindow inherits Window {
                         : root.screen.movie == MovieState.differs ? @tr("Movie first differed at request {}.", root.screen.movie-number)
                         : root.screen.movie == MovieState.stopped ? @tr("Movie stopped.")
                         : root.screen.movie == MovieState.wrong-game ? @tr("Open the game this movie was recorded with.")
-                        : root.screen.movie == MovieState.wrong-hardware ? @tr("Movie needs different hardware, Paks or resolution.")
+                        : root.screen.movie == MovieState.wrong-hardware ? @tr("Match the movie’s hardware, voice port, Paks and resolution.")
                         : root.screen.movie == MovieState.wrong-engine ? @tr("Movie needs a different engine or timing version.")
                         : root.screen.movie == MovieState.wrong-version ? @tr("Movie format or core version doesn’t match.")
                         : root.screen.movie == MovieState.too-large ? @tr("Movie or Game Boy save exceeds the size limit.")

@@ -59,6 +59,7 @@ mod setup;
 mod shot;
 mod switch;
 mod updates;
+mod voice;
 mod volume;
 mod window;
 #[cfg(test)]
@@ -1063,6 +1064,14 @@ impl Desktop {
                     return EventResult::PreventDefault;
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
+                    if event.state == ElementState::Pressed
+                        && self.context() == Context::Game
+                        && self.modifiers.is_empty()
+                        && function_code(&event.logical_key).is_none()
+                        && self.voice_key(key, event.repeat, *is_synthetic)
+                    {
+                        return EventResult::PreventDefault;
+                    }
                     let used = match event.state {
                         ElementState::Pressed => self.keys.press_mapped(
                             (key, &event.logical_key),
@@ -1894,6 +1903,7 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        let voice_changed = next.voice != self.view.voice;
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
@@ -1943,6 +1953,7 @@ impl Desktop {
         self.settle_volume(ui, Instant::now());
         self.show_first_keys(ui);
         self.warn_software(ui);
+        self.voice_notice(ui, voice_changed, enter_game);
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),

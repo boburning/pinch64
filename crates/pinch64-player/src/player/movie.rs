@@ -4,7 +4,7 @@
 use super::*;
 use pinch64_host::{
     Scanout,
-    movie::{Cartridge, Movie, Render, Timing},
+    movie::{Cartridge, Movie, Render, SayEvent, Timing, VoiceUnit},
     script::{Pak, Recorder, Start as Boot},
     sha256_hex,
 };
@@ -73,6 +73,7 @@ pub(super) struct Recording {
     render: Render,
     timing: Timing,
     trace: Vec<String>,
+    voice: Option<VoiceUnit>,
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -224,7 +225,22 @@ impl Recording {
             render,
             timing: Timing::of(&session.requested_engine().timing_profile()),
             trace: Vec::new(),
+            voice: session.machine().voice_unit_port().map(|port| VoiceUnit {
+                port: port as u8 + 1,
+                said: Vec::new(),
+            }),
         })
+    }
+
+    pub(super) fn say(&mut self, utterance: pinch64_host::Utterance) {
+        self.voice
+            .as_mut()
+            .expect("recording with a unit")
+            .said
+            .push(SayEvent {
+                request: self.trace.len() as u32,
+                utterance,
+            });
     }
 
     pub(super) fn record(
@@ -260,7 +276,7 @@ impl Recording {
             &script,
             Default::default(),
             &Default::default(),
-            None,
+            self.voice.as_ref(),
             &[],
             Default::default(),
             None,

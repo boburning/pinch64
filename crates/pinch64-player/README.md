@@ -15,6 +15,10 @@ repeats and waits for drawing and readback before recording each digest.
 The verifier compares guest PCM before mixing and every new picture,
 including during fast-forward. The worker holds at most 18,000 requests
 and writes at most 9 MiB of movie text. Starting media are separate.
+A voice unit replaces its controller. The worker records accepted words
+before their field requests. Desktop playback needs the same voice port
+and uses the movie’s speech in isolation. The headless verifier reads the
+port and speech from the movie.
 For each Transfer Pak use `--transfer-pak N=GAME.gb` with the original
 Game Boy image, or `--transfer-pak N=none` for an empty Pak (N = 1–4).
 If the start names `gbsave`, add `--game-boy-save N=portN.sav` using

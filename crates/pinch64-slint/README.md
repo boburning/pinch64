@@ -1331,6 +1331,21 @@ to move between cheats.
   input is unavailable, try local X11 or Windows. Other ports still work.
   Load states and Continue with the mouse on the same port. For desktop
   movies or rooms, replace the mouse on Home before starting.
+- For a **Voice Recognition Unit**, choose **Game setup** on Home, then
+  the accessory for controller 2, 3 or 4 (usually 4). It replaces that
+  controller and its Pak for this window. To move it, clear the old port
+  first. Rooms require you to remove it.
+  - While playing, press **[** or hold **Back** on controller 1 and tap
+    **D-pad Down** to cycle through loaded words and **No match**.
+    Japanese words show kana. English sound codes don’t supply a spelling,
+    so use the word number. No microphone is used.
+  - Hold the game’s own talk button first. Press **]** or use **Back**
+    with **D-pad Right**. **Heard** means the unit accepted the choice.
+    If it isn’t listening, keep holding talk and try again.
+  - Existing speed keys and Back shortcuts take priority. If a conflict
+    appears, change the listed binding in Controls. Use the same voice
+    port for states, Continue and movie playback. Movies record only
+    accepted speech.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP
@@ -1638,7 +1653,7 @@ them.
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
-state, use the same cards, Paks and Game Boy cartridges on the same
+state, use the same voice unit, mouse, cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
 controller 1 had no Pak at that point, [remove its
 Pak](#change-a-pak-during-play), load again and then put it back. A refused

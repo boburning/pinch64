@@ -160,6 +160,7 @@ impl Active {
         view.stopped = entered.err();
         view.seconds = (from.saturating_sub(now) / GUEST_TICKS_PER_SECOND) as u32;
         let mut output = exchange.observation();
+        output.voice = Default::default();
         output.rewind = Some(view);
         if view.stopped.is_none() {
             output.pictures.rewind();
