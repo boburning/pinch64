@@ -306,7 +306,10 @@ impl Cpu {
             hi: b.hi,
             lo: b.lo,
             fcsr: b.fcsr,
-            interrupts: Some(Interrupts {
+            // The C burst cannot test for a change to the IP2 gate.
+            // Leave Status moves to the scheduler while the RSP can
+            // signal. Only a gate change can force a catch-up there.
+            interrupts: (!b.rsp_can_signal).then_some(Interrupts {
                 status: &mut b.status,
                 write_latch: &mut b.write_latch,
                 cause: b.cause,
@@ -830,4 +833,39 @@ impl CartridgeCpu {
     pub fn state_digest(&self) -> [u8; 32] {
         self.machine.state_digest()
     }
+}
+
+#[test]
+fn status_cannot_hide_a_break_during_a_c_burst() {
+    let mut rom = vec![0; 4096];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    let pc = VirtualAddress(0xffff_ffff_8001_0000);
+    let mut m = Machine::cartridge_profile(
+        crate::CartridgeImage::from_bytes(rom).unwrap().into(),
+        pc,
+        crate::Television::Ntsc,
+        None,
+    );
+    m.cpu_stall = Some(Default::default());
+    m.cop0.as_mut().unwrap().status = 0x401;
+    assert!(
+        m.mi.as_mut()
+            .unwrap()
+            .write_word(PhysicalAddress(0x0430_000c), 2)
+    );
+    let rsp = m.rsp.as_mut().unwrap();
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 13));
+    assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 0x10d));
+    // The cold NOP leaves BREAK due before MTC0 zero,Status.
+    m.ram[0x10004..0x10008].copy_from_slice(&0x4080_6000u32.to_be_bytes());
+    let mut cpu = CartridgeCpu::request(m).ok().unwrap();
+    let result = cpu.run(RunRequest {
+        instruction_budget: 3,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(result.exit, ExecutionExit::InterruptDelivered);
+    assert_eq!(cpu.stats().retired, 1);
+    assert_eq!(cpu.machine.cop0.as_ref().unwrap().epc.0, pc.0 + 4);
 }

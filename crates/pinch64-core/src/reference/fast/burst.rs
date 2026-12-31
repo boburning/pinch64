@@ -19,6 +19,14 @@ use super::compiled::Compiled;
 #[cfg(feature = "compiled-cpu")]
 mod compiled;
 
+/// A running RSP can assert SP or submit SyncFull inside a slice. Closing
+/// the CPU gate must sample the old line first. Opening it must see a
+/// pending request for the Status write hazard (or immediate ERET return).
+pub(super) fn changes_rcp_gate(before: u32, after: u32) -> bool {
+    let open = |status| Cop0::interrupt_enabled(status, 1 << 10);
+    open(before) != open(after)
+}
+
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
 pub(super) const NO_READ: u32 = 1;
@@ -99,6 +107,7 @@ pub(super) struct Burst<'a> {
     pub posted_old: &'a mut [[u8; 16]; POSTED],
     pub posts: &'a mut u32,
     pub rsp_runs: bool,
+    pub rsp_can_signal: bool,
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.
     pub cached_segment: u32,
@@ -1718,6 +1727,7 @@ impl Burst<'_> {
         let status = value as u32;
         let others = !(Cop0::IE | Cop0::INTERRUPT_MASK);
         require((status ^ self.status) & others == 0)?;
+        require(!self.rsp_can_signal || !changes_rcp_gate(self.status, status))?;
         require(!Cop0::interrupt_enabled(status, self.cause))?;
         (self.status, self.write_latch) = (status, value);
         self.stall(1);

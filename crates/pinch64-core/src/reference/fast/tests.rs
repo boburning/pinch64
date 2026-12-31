@@ -9,6 +9,7 @@ use super::*;
 
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
+mod interrupts;
 mod snapshot;
 
 const RAM: usize = 0x40000;
@@ -477,6 +478,7 @@ impl Bench {
             posted_old: &mut self.posted_old,
             posts: &mut self.posts,
             rsp_runs: self.rsp_runs,
+            rsp_can_signal: false,
             cached_segment: if self.cached { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
@@ -1034,41 +1036,52 @@ fn mask_store_cannot_hide_a_syncfull_already_due_in_this_slice() {
         instruction_budget: 1,
         event_at: None,
     };
-    for tick in [120, 121, 200] {
-        // SW clears the DP mask. Start with IP2 enabled and no known DP edge.
-        let mut machine = at_a_word(i(0x2b, 8, 9, 12), IE | 1 << 10);
-        machine.cpu.gpr[8] = 0xffff_ffff_a430_0000;
-        machine.cpu.gpr[9] = 0x400;
-        let mut mi = crate::mi::MipsInterface::default();
-        assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x800));
-        machine.mi = Some(mi);
-        machine.dp = Some(Default::default());
-        machine.ram[..8].copy_from_slice(&0x2900_0000_0000_0000_u64.to_be_bytes());
-        // RSP writes END at tick 1. The one SyncFull takes 4 + 116 ticks.
-        let mut rsp = crate::rsp::Rsp::default();
-        rsp.enable_cpu_clock();
-        let words = [i(ADDIU, 0, 5, 8), 0x4085_4800, 0x0000_000d];
-        for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
-            assert!(rsp.write_local_word(PhysicalAddress(at), word));
-        }
-        assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 5));
-        machine.rsp = Some(rsp);
-        machine.cpu.time = crate::GuestTime::from_ticks(tick);
-        let (exit, retired) = machine.run_fast(&request, 0);
-        let mask = machine
-            .mi
-            .as_ref()
-            .unwrap()
-            .read_word(PhysicalAddress(0x0430_000c), 0);
-        if tick < 121 {
-            assert_eq!(mask, Some(0));
-            assert_eq!(retired, 1);
-            assert!(!machine.rcp_interrupt_requested());
-        } else {
-            assert_eq!(exit, Some(ExecutionExit::InterruptDelivered));
-            assert_eq!(mask, Some(0x20));
-            assert_eq!(retired, 0);
-            assert!(machine.rcp_interrupt_requested());
+    for (word, mi_store) in [(i(0x2b, 8, 9, 12), true), (MTC0_STATUS, false)] {
+        for tick in [120, 121, 200] {
+            // Close the MI or CPU gate with IP2 enabled and no known DP edge.
+            let mut machine = at_a_word(word, IE | 1 << 10);
+            machine.cpu.gpr[8] = 0xffff_ffff_a430_0000;
+            machine.cpu.gpr[9] = 0x400;
+            let mut mi = crate::mi::MipsInterface::default();
+            assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x800));
+            machine.mi = Some(mi);
+            machine.dp = Some(Default::default());
+            machine.ram[..8].copy_from_slice(&0x2900_0000_0000_0000_u64.to_be_bytes());
+            // RSP writes END at tick 1. The one SyncFull takes 4 + 116 ticks.
+            let mut rsp = crate::rsp::Rsp::default();
+            rsp.enable_cpu_clock();
+            let words = [i(ADDIU, 0, 5, 8), 0x4085_4800, 0x0000_000d];
+            for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
+                assert!(rsp.write_local_word(PhysicalAddress(at), word));
+            }
+            assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 5));
+            machine.rsp = Some(rsp);
+            machine.cpu.time = crate::GuestTime::from_ticks(tick);
+            let (exit, retired) = machine.run_fast(&request, 0);
+            let mask = machine
+                .mi
+                .as_ref()
+                .unwrap()
+                .read_word(PhysicalAddress(0x0430_000c), 0);
+            if tick < 121 {
+                assert_eq!(mask, Some(if mi_store { 0 } else { 0x20 }));
+                assert_eq!(retired, 1);
+                assert!(
+                    !machine
+                        .cop0
+                        .as_ref()
+                        .unwrap()
+                        .interrupt_ready(machine.rcp_interrupt_requested())
+                );
+                if mi_store {
+                    assert!(!machine.rcp_interrupt_requested());
+                }
+            } else {
+                assert_eq!(exit, Some(ExecutionExit::InterruptDelivered));
+                assert_eq!(mask, Some(0x20));
+                assert_eq!(retired, 0);
+                assert!(machine.rcp_interrupt_requested());
+            }
         }
     }
 }

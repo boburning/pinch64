@@ -224,7 +224,7 @@ fn uncached_code_checks_its_own_grant_and_stops_on_an_alias_store() {
 
         ready.set(true);
         cpu.invalidate();
-        // Fast 5 pays one instruction fill even through KSEG1, one data
+        // Fast 6 pays one instruction fill even through KSEG1, one data
         // fill, two retirements and the interlock against the original LW.
         b.budget = 91;
         let result = cpu.run(b);

@@ -48,7 +48,7 @@ enum Task {
         image: PathBuf,
         key: PathBuf,
     },
-    /// Check all nine live and replay conditions against the Fast v5 interpreter.
+    /// Check all nine live and replay conditions against the Fast v6 interpreter.
     NativeTrial(trial::Options),
     /// Learn a cartridge's code: play it natively, rebuild its map, play again.
     Learn(learn::Options),
