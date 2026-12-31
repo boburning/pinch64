@@ -452,9 +452,10 @@ anyway**, which you confirm), or by closing the window during play,
 Pinch64 exits with status 0. When the game stopped with a problem and
 you end it, Pinch64 exits at once with status 3. If the game cannot be
 opened or an archive choice is cancelled, or you copy its saves elsewhere
-because they could not be written, Pinch64 stays on Home with the
-message and exits with status 3 when you close the window or press the
-bottom face button on a gamepad, even if you play another game first. If
+because they could not be written, or a movie write failure is still
+shown when play ends, Pinch64 stays on Home with the message
+and exits with status 3 when you close the window or press the bottom
+face button on a gamepad, even if you play another game first. If
 the player's worker fails, Pinch64 also stays on Home with the message
 and exits with status 3 when you close the window. Status 2 means a
 wrong command line, 1 that Pinch64 itself could not run, for example
@@ -1401,7 +1402,8 @@ Game saves still go to your profile. The numbered folder under `movies`
 in that profile holds `input.movie` and separate copies of the starting
 save and cards, if any. **Keep these copies private.** They can remain
 even if recording fails or you stop before playing. Check for the saved
-message before closing. A crash can lose the recording.
+message before closing. If the player cannot confirm a write, check the
+folder. A complete file may already exist. A crash can lose the recording.
 
 Open without cheats or Transfer Paks, turn off Wider 3D view and use an
 image with original boot code. Rooms cannot record. See the

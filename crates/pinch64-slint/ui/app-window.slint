@@ -844,8 +844,8 @@ export component AppWindow inherits Window {
                         : root.screen.movie == MovieState.cheats ? @tr("Open the game without cheats to record.")
                         : root.screen.movie == MovieState.wider ? @tr("Turn off Wider 3D view to record.")
                         : root.screen.movie == MovieState.boot ? @tr("Recording needs original boot code and a working renderer.")
-                        : root.screen.movie == MovieState.full ? @tr("Disk full. Movie not saved.")
-                        : root.screen.movie == MovieState.storage ? @tr("Movie not saved. Check space and profile permissions.")
+                        : root.screen.movie == MovieState.full ? @tr("Disk full. Movie save unconfirmed.")
+                        : root.screen.movie == MovieState.storage ? @tr("Movie save unconfirmed. Check space and permissions.")
                         : @tr("Movie recording failed.");
                 }
             }

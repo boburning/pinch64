@@ -151,9 +151,10 @@ fn movie_controls_and_recording_notice_fit_a_small_window() {
             ..Default::default()
         });
         settle();
-        let error = ElementHandle::find_by_accessible_label(&ui, "Disk full. Movie not saved.")
-            .next()
-            .unwrap();
+        let error =
+            ElementHandle::find_by_accessible_label(&ui, "Disk full. Movie save unconfirmed.")
+                .next()
+                .unwrap();
         assert!(error.size().height > 0. && error.absolute_position().y >= 0.);
     }
 }
