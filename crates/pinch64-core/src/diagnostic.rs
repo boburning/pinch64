@@ -222,11 +222,7 @@ impl Snapshot {
         {
             return Err(SnapshotError::Incompatible);
         }
-        if !snapshot
-            .fast
-            .as_ref()
-            .is_none_or(|fast| fast.known_profile())
-        {
+        if !snapshot.fast.as_mut().is_none_or(|fast| fast.adopt()) {
             return Err(SnapshotError::OtherTiming);
         }
         // Rebuild the RI's derived decode before anything reads it; this

@@ -185,3 +185,45 @@ fn seeded_device_snapshots_continue_like_uninterrupted_execution() {
         }
     }
 }
+
+/// A state from the middle of a slice, with an RSP that runs behind the CPU
+/// and DMA, audio and video under way.
+#[test]
+fn a_state_of_an_earlier_version_goes_on_under_this_one() {
+    assert_eq!(
+        (CONTINUES, PROFILE),
+        (4, 6),
+        "check that stored state means the same in every version from CONTINUES"
+    );
+    let mut cut = 0;
+    for budget in [0, 40, 700, 5000] {
+        let (mut reference, start) = guest(&mut Rng(0x2634), Engine::Fast);
+        run(&mut reference, start + budget);
+        assert_eq!(reference.engine(), Engine::Fast);
+        let now = reference.observe_cpu().time.ticks();
+        cut += u32::from(reference.fast.as_ref().unwrap().slice_end > now);
+
+        for earlier in CONTINUES..PROFILE {
+            let current = reference.snapshot_bytes();
+            reference.fast.as_mut().unwrap().profile = earlier;
+            let bytes = reference.snapshot_bytes();
+            reference.fast.as_mut().unwrap().profile = PROFILE;
+            assert_ne!(bytes, current);
+
+            let mut resumed = console(Engine::Fast);
+            let (snapshot, _) = Snapshot::from_any_build(&bytes, &resumed).unwrap();
+            resumed.restore_owned(snapshot);
+            // It counts as this version from here on, also when saved again.
+            assert_eq!(resumed.snapshot_bytes(), current);
+            compare(&reference, &resumed);
+
+            let mut unbroken = console(Engine::Fast);
+            unbroken.restore_owned(Snapshot::from_bytes(&current, &unbroken).unwrap());
+            for budget in [1, 300, 20000] {
+                assert_eq!(run(&mut resumed, budget), run(&mut unbroken, budget));
+                compare(&unbroken, &resumed);
+            }
+        }
+    }
+    assert_ne!(cut, 0, "no state was inside a slice");
+}

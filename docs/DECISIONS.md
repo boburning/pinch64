@@ -904,7 +904,8 @@ and of speed it loses, go on.
 - Save states that name the engine and timing profile that made them. One that names neither comes from
   the exact machine. Loading one on the other engine,
   or under another timing profile, works once that case is qualified. Otherwise it is refused with a reason before
-  anything changes.
+  anything changes. States of an earlier timing profile whose stored values mean the same are
+  [qualified](https://github.com/boburning/pinch64/issues/2634).
 - The same engine in rooms as in a game alone. The owner
   [decided this on December 30, 2026](https://github.com/boburning/pinch64/issues/411#issuecomment-8221091091),
   on condition of a check at real time with the installed Windows and Linux players. The session contract
