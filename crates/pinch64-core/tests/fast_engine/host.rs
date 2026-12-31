@@ -548,7 +548,7 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
                 immediate(SW, T4, T7, SLOT),
                 immediate(BNE, T2, 0, 5),
                 immediate(LW, T4, T7, OTHER_PAGE),
-                immediate(SLTIU, T7, T2, 3),
+                immediate(SLTIU, T7, T2, 5),
                 addu(T7, T7, T2),
                 immediate(SW, T4, T7, OTHER_PAGE),
                 0,
