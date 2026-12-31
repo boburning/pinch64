@@ -4578,6 +4578,62 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
 }
 
 #[test]
+fn repeated_state_loads_continue_the_uninterrupted_audio_stream() {
+    let parts = Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: false,
+        ports: false,
+        audio: true,
+        replay: false,
+    };
+    // Both buffers span fields, so the checkpoint splits live PCM.
+    let rom = build_guest(parts, 0, 2048, false);
+    let core = Core::load(&rom).unwrap();
+    for _ in 0..RUNS {
+        core.run(1);
+        if played(&core).last().unwrap().is_some() {
+            break;
+        }
+    }
+    assert!(played(&core).last().unwrap().is_some());
+    let next_batch = || {
+        AUDIO.lock().unwrap().clear();
+        AUDIO_BATCHES.lock().unwrap().clear();
+        core.run(1);
+        let mut runs = played(&core);
+        assert_eq!(runs.len(), 1);
+        runs.pop().unwrap().expect("expected live PCM")
+    };
+    let state = serialize();
+    let expected = next_batch();
+    let mut damaged = state.clone();
+    let start = b"pinch64/libretro/audio/v1\0".len();
+    damaged[start + 20] ^= 1; // A valid sample value with a stale checksum.
+    let live = serialize();
+    assert!(!unserialize(&damaged));
+    damaged.copy_from_slice(&state);
+    damaged[start - 2] = b'2';
+    assert!(!unserialize(&damaged));
+    assert!(!unserialize(&state[..start + 1]));
+    assert_eq!(serialize(), live);
+    for _ in 0..3 {
+        assert!(unserialize(&state));
+        let actual = next_batch();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+    }
+    // A state from before the audio prefix still restores the machine,
+    // but starts interpolation from silence.
+    let legacy = state.strip_prefix(b"pinch64/libretro/audio/v1\0").unwrap();
+    assert!(unserialize(&legacy[40..]));
+    let restarted = next_batch();
+    assert_eq!(restarted[0], [0, 0]);
+    assert_ne!(expected[0], restarted[0]);
+}
+
+#[test]
 fn audio_after_a_guest_gap_starts_afresh() {
     let rom = build(Parts {
         count: false,

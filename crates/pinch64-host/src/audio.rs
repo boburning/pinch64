@@ -53,12 +53,65 @@ impl Resampler {
         }
     }
 
-    /// Forget history and phase, as after a reset or a state load: the next
+    /// Forget history and phase, as after a reset: the next
     /// batch starts a new timeline from silence.
     pub fn reset(&mut self) {
         self.window = [[0.0; 2]; 4];
         self.phase = 0.0;
         self.step = 1.0;
+    }
+
+    /// Save the interpolation history and clock for exact frontend replay.
+    /// Input samples are i16 values represented exactly in the f32 window.
+    pub fn checkpoint(&self) -> [u8; 40] {
+        let mut bytes = [0; 40];
+        bytes[..4].copy_from_slice(&(self.output_rate as u32).to_le_bytes());
+        bytes[4..12].copy_from_slice(&self.phase.to_le_bytes());
+        bytes[12..20].copy_from_slice(&self.step.to_le_bytes());
+        for (dst, &sample) in bytes[20..36]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(self.window.iter().flatten())
+        {
+            dst.copy_from_slice(&(sample as i16).to_le_bytes());
+        }
+        let checksum = crc32fast::hash(&bytes[..36]);
+        bytes[36..].copy_from_slice(&checksum.to_le_bytes());
+        bytes
+    }
+
+    /// Decode a checkpoint at the same output rate. The next conversion
+    /// rescales the phase by the old step, so neither may be non-finite.
+    pub fn from_checkpoint(output_rate: u32, bytes: &[u8; 40]) -> Option<Self> {
+        if output_rate == 0
+            || bytes[..4] != output_rate.to_le_bytes()
+            || bytes[36..] != crc32fast::hash(&bytes[..36]).to_le_bytes()
+        {
+            return None;
+        }
+        let phase = f64::from_le_bytes(bytes[4..12].try_into().unwrap());
+        let step = f64::from_le_bytes(bytes[12..20].try_into().unwrap());
+        // The last addition can round up at 1.0 before we subtract
+        // one input frame. Bound that allowance even for tiny steps.
+        if !step.is_normal()
+            || step <= 0.0
+            || !(0.0..=step + f64::EPSILON.min(step)).contains(&phase)
+        {
+            return None;
+        }
+        let mut result = Self::new(output_rate);
+        result.phase = phase;
+        result.step = step;
+        for (sample, src) in result
+            .window
+            .iter_mut()
+            .flatten()
+            .zip(bytes[20..36].as_chunks::<2>().0)
+        {
+            *sample = f32::from(i16::from_le_bytes(*src));
+        }
+        Some(result)
     }
 
     /// Append `batch` resampled to the output rate onto `output`. `ratio`
@@ -143,6 +196,36 @@ mod tests {
             clocks_per_sample: 1,
             samples,
             incomplete: false,
+        }
+    }
+
+    #[test]
+    fn checkpoint_preserves_a_rate_transition_and_rejects_invalid_clocks() {
+        let mut live = Resampler::new(OUTPUT_RATE);
+        let first = batch(
+            32000,
+            vec![[i16::MIN, i16::MAX], [1, -2], [3, 4], [-5, 6], [7, 8]],
+        );
+        live.process(&first, 1.0, &mut Vec::new());
+        let bytes = live.checkpoint();
+        assert!(Resampler::from_checkpoint(44100, &bytes).is_none());
+        let mut restored = Resampler::from_checkpoint(OUTPUT_RATE, &bytes).unwrap();
+        let next = batch(22050, vec![[9, 10]; 8]);
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        live.process(&next, 1.0, &mut expected);
+        restored.process(&next, 1.0, &mut actual);
+        assert_eq!(actual, expected);
+
+        for (step, phase) in [
+            (0.0, 0.0),
+            (f64::INFINITY, 0.0),
+            (1.0, f64::NAN),
+            (0.5, 1.0),
+        ] {
+            live.step = step;
+            live.phase = phase;
+            assert!(Resampler::from_checkpoint(OUTPUT_RATE, &live.checkpoint()).is_none());
         }
     }
 
