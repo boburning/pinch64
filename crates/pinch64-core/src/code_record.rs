@@ -311,7 +311,7 @@ impl StoreShadow {
             let fetched = &bytes[4 * index..4 * index + 4];
             (first != 0
                 && consecutive
-                && image.read_bytes(PhysicalAddress(first), 4) == Some(fetched))
+                && image.read_image_bytes(PhysicalAddress(first), 4) == Some(fetched))
             .then_some(first)
         })
     }
@@ -535,7 +535,8 @@ impl CodeObserver {
             .zip(&mut verified)
         {
             let from_rom = origin != 0
-                && rom.read_bytes(PhysicalAddress(origin), 1) == Some(std::slice::from_ref(&byte));
+                && rom.read_image_bytes(PhysicalAddress(origin), 1)
+                    == Some(std::slice::from_ref(&byte));
             *verified = from_rom;
             match &mut run {
                 Some(extent) if from_rom && origin == extent.end => extent.end += 1,
@@ -783,6 +784,29 @@ mod tests {
         observer.copied_from_rom(at(0), 0..0x10, ROM + 0xffc, &[0; 0x10], &image());
         observer.read(at(1), 1, 0..8, &[0xfc, 0xfd, 0xfe, 0xff, 0, 0, 0, 0], &rom);
         assert_eq!(reads(&mut observer), [(1, ROM + 0xffc, 4, 1)]);
+    }
+
+    #[test]
+    fn zeros_that_the_header_checksum_proves_are_not_image_bytes() {
+        let mut bytes = vec![0; 0x1000];
+        bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+        bytes[0x10..0x18].copy_from_slice(&0xf8ca_4ddc_303a_4ddc_u64.to_be_bytes());
+        let rom = CartridgeImage::from_bytes(bytes).unwrap();
+        assert!(
+            rom.read_bytes(PhysicalAddress(ROM + 0x1000), 0x10)
+                .is_some()
+        );
+        let mut shadow = StoreShadow::new(LINE_BYTES);
+        let mut observer = observer(LINE_BYTES);
+        observer.copied_from_rom(at(0), 0..0x10, ROM + 0xff8, &[0; 0x10], &rom);
+        observer.read(at(1), 1, 4..12, &[0; 8], &rom);
+        assert_eq!(reads(&mut observer), [(1, ROM + 0xffc, 4, 1)]);
+        for (origin, address) in shadow.origins(0..LINE_BYTES).iter_mut().zip(ROM + 0xff8..) {
+            *origin = address;
+        }
+        let words = shadow.rom_words(0..LINE_BYTES, &[0; LINE_BYTES], &rom);
+        assert_eq!(words[..3], [Some(ROM + 0xff8), Some(ROM + 0xffc), None]);
+        assert!(words[3..].iter().all(Option::is_none));
     }
 
     #[test]

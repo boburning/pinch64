@@ -1995,8 +1995,10 @@ uses original bootcode fingerprints and computes cartridge header CRC1/CRC2.
 The library could not identify the pinned libdragon bootcode, and the
 header checksum requires the payload through offset `0x100fff`.
 The six-byte IPL2 check serves a different boot step over the IPL3 area.
-Its Python package 1.3.1 supplied the expected header checksums in the
-`cartridge.rs` tests. No code was taken from it.
+The ipl3checksum Python package 1.3.1 supplied the expected header
+checksums in the core's tests. No code was taken from it: `cartridge.rs`
+computes the 6102/7101 sum and was checked against the IPL3 loop in
+[PeterLemon's disassembly](https://github.com/PeterLemon/N64/blob/master/BOOTCODE/BOOTCODE.asm).
 
 ### IPL2 IMEM residue (owner-approved firmware exception)
 

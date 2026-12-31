@@ -188,7 +188,9 @@ fn checked_area_is_zero_filled(bytes: &[u8]) -> bool {
     bytes[0x10..0x18] == ipl3_checksum(sums)
 }
 
-/// The header checksum the 6102/7101 IPL3 computes over the MiB after itself.
+/// The header checksum the 6102/7101 IPL3 computes over the MiB after itself,
+/// following the loop at `A40005F0` in the
+/// [disassembly by PeterLemon](https://github.com/PeterLemon/N64/blob/master/BOOTCODE/BOOTCODE.asm).
 fn ipl3_checksum(words: &[[u8; 4]]) -> [u8; 8] {
     const SEED: u32 = 0xf8ca_4ddc;
     let (mut sum, mut carries, mut xor) = (SEED, SEED, SEED);
@@ -201,7 +203,7 @@ fn ipl3_checksum(words: &[[u8; 4]]) -> [u8; 8] {
         xor ^= word;
         let turned = word.rotate_left(word & 0x1f);
         rotated = rotated.wrapping_add(turned);
-        ordered ^= if ordered > word { turned } else { sum ^ word };
+        ordered ^= if ordered >= word { turned } else { sum ^ word };
         mixed = mixed.wrapping_add(rotated ^ word);
     }
     let [a, b, c, d] = (sum ^ carries ^ xor).to_be_bytes();
@@ -290,6 +292,16 @@ impl CartridgeImage {
     ) -> Option<&[u8]> {
         let start = usize::try_from(address.0.checked_sub(CARTRIDGE_ROM_BASE)?).ok()?;
         self.rom.get(start..start.checked_add(length)?)
+    }
+
+    /// Like [`Self::read_bytes`], for bytes the image itself holds.
+    pub(crate) fn read_image_bytes(
+        &self,
+        address: crate::PhysicalAddress,
+        length: usize,
+    ) -> Option<&[u8]> {
+        let start = usize::try_from(address.0.checked_sub(CARTRIDGE_ROM_BASE)?).ok()?;
+        self.bytes().get(start..start.checked_add(length)?)
     }
 
     pub fn sha256(&self) -> [u8; 32] {
@@ -524,6 +536,16 @@ mod tests {
             assert_eq!(image.bytes(), given);
             assert_eq!(image.sha256(), <[u8; 32]>::from(Sha256::digest(&given)));
         }
+    }
+
+    #[test]
+    fn a_payload_word_equal_to_the_running_value_takes_the_rotated_branch() {
+        // IPL3 compares with `sltu`, so equal values rotate. The checksum is
+        // from ipl3checksum 1.3.1, for one word equal to the seed.
+        let mut given = short_image(0x1004, 0x095e_d665_d4e4_0130_u64.to_be_bytes());
+        given[0x1000..].copy_from_slice(&0xf8ca_4ddc_u32.to_be_bytes());
+        let image = CartridgeImage::from_bytes(given).unwrap();
+        assert_eq!(rom_at(&image, 0x1004, 4), Some(&[0; 4][..]));
     }
 
     #[test]

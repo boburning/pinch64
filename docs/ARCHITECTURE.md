@@ -1871,11 +1871,12 @@ hardware capture covers this, so it is an extrapolation of ares's
 model, not a measurement. An odd-sized image has no qualified end, and
 such a transfer still stops.
 
-The mounted image keeps its exact size, with one exception below. Pinch64
-neither mirrors it nor pads it, so no byte past the image is ROM. Those
-addresses decode as unpopulated Domain 1 space, except where an attached
-device such as the IS-Viewer board answers or stops. Retail carts exist whose ROM is not
-a power of two in size, such as the 12 MiB carts that the
+The mounted image keeps its exact size, with one exception below.
+Pinch64 neither mirrors it nor pads it, so no byte past the image is
+ROM. Those addresses decode as unpopulated Domain 1 space, except where
+an attached device such as the IS-Viewer board answers or stops. Retail
+carts exist whose ROM is not a power of two in size, such as the 12 MiB
+carts that the
 [dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
 given, since nothing records what its missing bytes held.
@@ -1883,9 +1884,12 @@ given, since nothing records what its missing bytes held.
 The exception is an image that ends inside the 1 MiB from `0x1000` that
 IPL3 sums and compares with the header. There the header does record what
 the missing bytes held. If the 6102/7101 checksum of the image followed by
-zeros equals the header's, the ROM reads as zeros up to `0x101000`, and
-the game starts. Otherwise the image is mounted as given, and IPL3 refuses
-it. The image's bytes, size and SHA-256 stay those of the file.
+zeros equals the header's, the ROM reads as zeros up to `0x101000`, so
+the check passes. Those zeros are ROM to every guest access, including a
+DMA toward the cartridge. Any other short image is mounted as given. That
+includes one whose checksum follows the 6103, 6105 or 6106 rule, which
+Pinch64 does not compute. The image's bytes, size and SHA-256 stay those
+of the file, and code recording names only bytes that the file holds.
 
 Past the image, pinned
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L7-L18)
