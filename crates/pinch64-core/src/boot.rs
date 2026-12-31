@@ -31,11 +31,12 @@ const IPL2_IMEM_RESIDUE: [u32; 8] = [
     0x3c0b_b000,
 ];
 
-/// Retail cartridge CIC families that the cold IPL2 handoff authenticates.
+/// Cartridge CIC families that the cold IPL2 handoff authenticates: the
+/// retail ones and 5167.
 ///
 /// IPL2 hashes the cartridge IPL3 with the CIC's seed and compares the
 /// six-byte result with the checksum the CIC reports. NTSC and PAL chips
-/// of one family share both values, except 6101 and 7102. Region still
+/// of one family share both values, except 6101, 7102 and 5167. Region still
 /// comes from the cartridge header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeCic {
@@ -51,17 +52,20 @@ pub enum CartridgeCic {
     Nus6105,
     /// CIC-NUS-6106 and CIC-NUS-7106.
     Nus6106,
+    /// CIC-NUS-5167, on cartridges converted from 64DD disks.
+    Nus5167,
 }
 
 impl CartridgeCic {
     /// Every supported family, in identification order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Nus6102,
         Self::Nus6101,
         Self::Nus7102,
         Self::Nus6103,
         Self::Nus6105,
         Self::Nus6106,
+        Self::Nus5167,
     ];
 
     /// The seed IPL2 receives from the CIC and passes to IPL3 in `s6`.
@@ -71,6 +75,7 @@ impl CartridgeCic {
             Self::Nus6103 => 0x78,
             Self::Nus6105 => 0x91,
             Self::Nus6106 => 0x85,
+            Self::Nus5167 => 0xdd,
         }
     }
 
@@ -83,6 +88,7 @@ impl CartridgeCic {
             Self::Nus6103 => [0x58, 0x6f, 0xd4, 0x70, 0x98, 0x67],
             Self::Nus6105 => [0x86, 0x18, 0xa4, 0x5b, 0xc2, 0xd3],
             Self::Nus6106 => [0x2b, 0xba, 0xd4, 0xe6, 0xeb, 0x74],
+            Self::Nus5167 => [0x08, 0x3c, 0x6c, 0x77, 0xe0, 0xb1],
         }
     }
 
@@ -95,6 +101,7 @@ impl CartridgeCic {
             Self::Nus6103 => "6103/7103",
             Self::Nus6105 => "6105/7105",
             Self::Nus6106 => "6106/7106",
+            Self::Nus5167 => "5167",
         }
     }
 
@@ -104,7 +111,7 @@ impl CartridgeCic {
     }
 
     fn identify_with(mut checksum: impl FnMut(u8) -> [u8; 6]) -> Option<Self> {
-        let mut computed: Vec<(u8, [u8; 6])> = Vec::with_capacity(4);
+        let mut computed: Vec<(u8, [u8; 6])> = Vec::with_capacity(5);
         Self::ALL.into_iter().find(|cic| {
             let seed = cic.seed();
             let value = match computed.iter().find(|(known, _)| *known == seed) {
@@ -4429,13 +4436,14 @@ mod tests {
     // Seeds and IPL2 checksums from the pinned ares CIC table
     // (ares/n64/cic/cic.cpp at 99a40a48677075c4b6b120ef69c656fe48fbed98)
     // and N64brew PIF-NUS checksum information, rev. 5759.
-    const PUBLISHED_CICS: [(CartridgeCic, u8, u64); 6] = [
+    const PUBLISHED_CICS: [(CartridgeCic, u8, u64); 7] = [
         (CartridgeCic::Nus6101, 0x3f, 0x45cc_73ee_317a),
         (CartridgeCic::Nus6102, 0x3f, 0xa536_c0f1_d859),
         (CartridgeCic::Nus7102, 0x3f, 0x4416_0ec5_d9af),
         (CartridgeCic::Nus6103, 0x78, 0x586f_d470_9867),
         (CartridgeCic::Nus6105, 0x91, 0x8618_a45b_c2d3),
         (CartridgeCic::Nus6106, 0x85, 0x2bba_d4e6_eb74),
+        (CartridgeCic::Nus5167, 0xdd, 0x083c_6c77_e0b1),
     ];
 
     fn checksum_bytes(value: u64) -> [u8; 6] {
@@ -4475,9 +4483,9 @@ mod tests {
         });
         assert_eq!(identified, None);
         seeds.sort_unstable();
-        assert_eq!(seeds, [0x3f, 0x78, 0x85, 0x91]);
-        // The 64DD and Aleck64 seeds stay outside cartridge boot.
-        for seed in [0xac, 0xdd, 0xde] {
+        assert_eq!(seeds, [0x3f, 0x78, 0x85, 0x91, 0xdd]);
+        // The Aleck64 and US 64DD seeds stay outside cartridge boot.
+        for seed in [0xac, 0xde] {
             assert!(CartridgeCic::ALL.iter().all(|cic| cic.seed() != seed));
         }
     }
@@ -4490,6 +4498,27 @@ mod tests {
             CartridgeCic::identify(&cartridge),
             Some(CartridgeCic::Nus6102)
         );
+    }
+
+    #[test]
+    fn a_5167_boots_as_a_cartridge_with_the_64dd_seed() {
+        // ares gives 5167 the cartridge type and the seed of the 8303 disk
+        // drive, whose handoff has s3 = 1. Only the X105 answers a challenge.
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let cartridge = Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap());
+        let machine = Machine::start_ipl3_as(
+            cartridge,
+            CartridgeCic::Nus5167,
+            crate::Television::Ntsc,
+            None,
+            EepromMode::Timed,
+        )
+        .unwrap();
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        for (register, expected) in [(19, 0), (20, 1), (21, 0), (22, 0xdd), (23, 1)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
     }
 
     #[test]

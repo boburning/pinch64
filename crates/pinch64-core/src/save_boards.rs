@@ -91,6 +91,26 @@ pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveC
     }
 }
 
+/// The game ID that names the board of a cartridge with this header ID.
+///
+/// The first character is the medium: `N` for a cartridge and `C` for one that
+/// a 64DD disk can expand. Some patches change a game's `N` to `C`, and the
+/// game still expects its own board. So a `C` ID without a board of its own
+/// stands for the `N` ID, if that one has a board. This is Pinch64's own rule:
+/// ares gives such an ID no save.
+pub(crate) fn board_id(id: [u8; 3], region: u8, revision: u8) -> [u8; 3] {
+    let [medium, title @ ..] = id;
+    let cartridge = [b'N', title[0], title[1]];
+    if medium == b'C'
+        && retail_save(id, region, revision).is_none()
+        && retail_save(cartridge, region, revision).is_some()
+    {
+        cartridge
+    } else {
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +139,28 @@ mod tests {
                 b"NAF", b"NCC", b"NCK", b"NJF", b"NM6", b"NPF", b"NPN", b"NZS"
             ]
         );
+    }
+
+    #[test]
+    fn an_unlisted_expandable_cartridge_stands_for_its_cartridge() {
+        for (id, region, expected) in [
+            (b"CPY", b'E', b"NPY"),
+            (b"CD6", b'Z', b"ND6"),
+            (b"CK4", b'J', b"NK4"),
+            // Only the Japanese release has a save.
+            (b"C3H", b'J', b"N3H"),
+            (b"C3H", b'E', b"C3H"),
+            // Listed. NP2 and NPS are other games.
+            (b"CP2", b'J', b"CP2"),
+            (b"CPS", b'J', b"CPS"),
+            // The Randnet modem has no save under either medium.
+            (b"CMD", b'J', b"CMD"),
+            (b"C00", b'E', b"C00"),
+            // Another medium.
+            (b"DPY", b'E', b"DPY"),
+            (b"NPY", b'E', b"NPY"),
+        ] {
+            assert_eq!(board_id(*id, region, 0), *expected, "{id:?}");
+        }
     }
 }

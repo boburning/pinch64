@@ -351,6 +351,14 @@ impl CartridgeImage {
         )
     }
 
+    /// The game ID that names this retail board: the header's, or for a `C` ID
+    /// without a board of its own, the `N` ID of the same game.
+    pub fn board_id(&self) -> [u8; 3] {
+        let header = self.header();
+        let [id @ .., region] = header.game_code;
+        crate::save_boards::board_id(id, region, header.version)
+    }
+
     /// Whether the cartridge has a Joybus real-time clock: an ED homebrew
     /// header with bit 0 of byte `0x3F` set, as libdragon's
     /// `ed64romconfig --rtc` writes it, or the retail board of game ID
@@ -360,7 +368,7 @@ impl CartridgeImage {
         if self.rom[0x3c..0x3e] == *b"ED" {
             return self.rom[0x3f] & 1 != 0;
         }
-        self.header().game_code[..3] == *b"NAF"
+        self.board_id() == *b"NAF"
     }
 
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
@@ -382,8 +390,8 @@ impl CartridgeImage {
         }
 
         let header = self.header();
-        let [id @ .., region] = header.game_code;
-        crate::save_boards::retail_save(id, region, header.version)
+        let region = header.game_code[3];
+        crate::save_boards::retail_save(self.board_id(), region, header.version)
             .map(|config| (config, SaveSource::HeaderHint))
     }
 
@@ -488,6 +496,7 @@ mod tests {
             Some(SaveConfiguration::Flash(Model::Mx29l1100)),
             "the clock board keeps its FlashRAM"
         );
+        assert!(image(b"CAFJ", 0).has_joybus_clock());
         assert!(!image(b"NSME", 0).has_joybus_clock());
         // An ED header decides by its own flag.
         assert!(image(b"NEDJ", 0x51).has_joybus_clock());

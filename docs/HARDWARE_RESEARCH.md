@@ -126,6 +126,10 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
   `NRA`, `NS3` and `NWQ`. A game that loses only extras, such as ghosts, isn't
   listed. A game that says so later than 1,500 fields in would be missed.
+- **Changed medium.** Some patches change the ID's first character from `N` to
+  `C`. An unlisted `C` ID uses the save chip, accessory and clock facts of its
+  `N` ID (`CartridgeImage::board_id`). `CP2` and `CPS` are listed, because
+  they are other games than `NP2` and `NPS`.
 - **Scope.** A header ID covers every release and patch that keeps it, so this
   is no recommendation for an exact image.
 
