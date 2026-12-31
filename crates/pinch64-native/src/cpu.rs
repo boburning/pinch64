@@ -78,8 +78,10 @@ pub trait Host<'a>: Sized {
 
     /// A COP1 word other than a branch or an access. Its waits were taken from
     /// `left` at the most that [`most_float_clocks`] says, but not counted in
-    /// `stalls`.
-    fn float(&mut self, word: u32) -> bool;
+    /// `stalls`. `FORMAT` and `FUNCTION`: its bits 25 to 21, and from 16 on
+    /// its low 6, both already looked up in [`FLOATS`]. For a comparison that
+    /// is 0x30. `FORMAT` is [`ANY_FLOAT`] for a word that is not among them.
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool;
 
     /// DIV, DIVU, DDIV or DDIVU. Its waits are already taken and counted.
     fn divide(&mut self, word: u32) -> bool;
@@ -136,9 +138,32 @@ impl Layout {
 
 type Helper = unsafe extern "C" fn(*mut c_void, u64, u64) -> u32;
 
-/// What compiled code calls: accesses by the primary opcode from 0x20, and
-/// then the other calls of a [`Host`].
-type Helpers = [Helper; 36];
+/// What compiled code calls: accesses by the primary opcode from 0x20, then
+/// the other calls of a [`Host`], and then [`FLOATS`].
+type Helpers = [Helper; 36 + FLOATS.len()];
+
+/// The format of a COP1 word that has no call of its own.
+pub const ANY_FLOAT: u32 = 32;
+
+/// Gives a macro the formats and functions of the COP1 words that games use
+/// often. Each has its own call, which then need not look at the word.
+macro_rules! floats {
+    ($with:ident) => {
+        $with! {
+            (0, 0) (1, 0) (4, 0) (5, 0)
+            (16, 0) (16, 1) (16, 2) (16, 3) (16, 4) (16, 5) (16, 6) (16, 7)
+            (16, 0x0d) (16, 0x21) (16, 0x24) (16, 0x30)
+            (17, 0) (17, 1) (17, 2) (17, 3) (17, 4) (17, 5) (17, 6) (17, 7)
+            (17, 0x0d) (17, 0x20) (17, 0x24) (17, 0x30)
+            (20, 0x20) (20, 0x21)
+        }
+    };
+}
+
+macro_rules! names {
+    ($($name:tt)*) => { [$($name),*] };
+}
+const FLOATS: [(u32, u32); 30] = floats!(names);
 
 /// Places in [`Helpers`].
 mod helper {
@@ -149,6 +174,17 @@ mod helper {
 
     pub fn access(opcode: u32) -> usize {
         opcode as usize - 0x20
+    }
+
+    pub fn float(word: u32) -> usize {
+        let function = match (word >> 21 & 31, word & 63) {
+            (..16, _) => 0,
+            (_, 0x30..) => 0x30,
+            (_, function) => function,
+        };
+        let name = (word >> 21 & 31, function);
+        let place = super::FLOATS.iter().position(|&float| float == name);
+        place.map_or(FLOAT, |place| STATUS + 1 + place)
     }
 }
 
@@ -172,7 +208,7 @@ struct Calls<H>(std::marker::PhantomData<H>);
 
 impl<'a, H: Host<'a>> Calls<H> {
     const ALL: Helpers = {
-        let mut all = [Self::refuse as Helper; 36];
+        let mut all = [Self::refuse as Helper; 36 + FLOATS.len()];
         all[0x00] = Self::access::<0x20>;
         all[0x01] = Self::access::<0x21>;
         all[0x02] = Self::access::<0x22>;
@@ -193,9 +229,20 @@ impl<'a, H: Host<'a>> Calls<H> {
         all[0x1d] = Self::access::<0x3d>;
         all[0x1f] = Self::access::<0x3f>;
         all[helper::LINE] = Self::line;
-        all[helper::FLOAT] = Self::float;
+        all[helper::FLOAT] = Self::float::<ANY_FLOAT, 0>;
         all[helper::DIVIDE] = Self::divide;
         all[helper::STATUS] = Self::status;
+        macro_rules! calls {
+            ($(($format:literal, $function:literal))*) => {
+                [$(Self::float::<$format, $function> as Helper),*]
+            };
+        }
+        let floats = floats!(calls);
+        let mut place = 0;
+        while place < floats.len() {
+            all[helper::STATUS + 1 + place] = floats[place];
+            place += 1;
+        }
         all
     };
 
@@ -217,9 +264,14 @@ impl<'a, H: Host<'a>> Calls<H> {
         unsafe { call(host, |host: &mut H| host.line(pc as u32)) }
     }
 
-    unsafe extern "C" fn float(host: *mut c_void, word: u64, _: u64) -> u32 {
+    unsafe extern "C" fn float<const FORMAT: u32, const FUNCTION: u32>(
+        host: *mut c_void,
+        word: u64,
+        _: u64,
+    ) -> u32 {
+        let run = |host: &mut H| host.float::<FORMAT, FUNCTION>(word as u32);
         // SAFETY: As above.
-        unsafe { call(host, |host: &mut H| host.float(word as u32)) }
+        unsafe { call(host, run) }
     }
 
     unsafe extern "C" fn divide(host: *mut c_void, word: u64, _: u64) -> u32 {

@@ -7,7 +7,7 @@ use super::{
     Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED, Word,
     page_of, require, sign,
 };
-use pinch64_native::cpu::{Code, Host, Layout, State, most_float_clocks};
+use pinch64_native::cpu::{ANY_FLOAT, Code, Host, Layout, State, most_float_clocks};
 use std::mem::offset_of;
 
 /// What a burst needs to run compiled functions.
@@ -292,14 +292,24 @@ impl Burst<'_> {
         Ok(())
     }
 
-    fn float_compiled(&mut self, word: Word) -> Done {
+    /// `FORMAT` and `FUNCTION` as for [`Host::float`].
+    #[inline(always)]
+    fn float_compiled<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: Word) -> Done {
+        // Nothing changes but that the compiler knows these bits.
+        let word = match FORMAT {
+            ANY_FLOAT => word,
+            0..16 => Word(word.0 & !(31 << 21) | FORMAT << 21),
+            _ if FUNCTION == 0x30 => Word(word.0 & !(31 << 21) | FORMAT << 21 | 0x30),
+            _ => Word(word.0 & !(31 << 21 | 63) | FORMAT << 21 | FUNCTION),
+        };
         require(self.cop1)?;
         match word.rs() {
             0..8 => return self.move_float(word, self.b(word)),
             // The interpreter follows what such a conversion leaves.
             16 | 17 if self.converts && word.0 & 63 == 0x24 => return Err(Refused),
-            16 => self.single_operation(word)?,
-            _ => self.other_operation(word)?,
+            16 if word.0 & 63 < 4 => self.single_operation(word)?,
+            _ if FORMAT == ANY_FLOAT => self.other_operation(word)?,
+            _ => self.other_operation_here(word)?,
         }
         self.left += i64::from(most_float_clocks(word.0));
         Ok(())
@@ -356,8 +366,8 @@ impl<'a> Host<'a> for Burst<'a> {
         self.left + self.compiled.kept >= 0
     }
 
-    fn float(&mut self, word: u32) -> bool {
-        self.float_compiled(Word(word)).is_ok()
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool {
+        self.float_compiled::<FORMAT, FUNCTION>(Word(word)).is_ok()
     }
 
     fn divide(&mut self, word: u32) -> bool {

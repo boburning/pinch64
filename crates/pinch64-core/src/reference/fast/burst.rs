@@ -1667,6 +1667,11 @@ impl Burst<'_> {
 
     #[inline(never)]
     fn other_operation(&mut self, word: Word) -> Done {
+        self.other_operation_here(word)
+    }
+
+    #[inline(always)]
+    fn other_operation_here(&mut self, word: Word) -> Done {
         let (format, function) = (word.rs(), word.0 & 63);
         let (ft, fs, fd) = (word.rt(), word.rd(), word.sa());
         let a = self.fpr[self.double(fs)];
