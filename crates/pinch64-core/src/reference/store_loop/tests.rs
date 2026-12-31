@@ -737,7 +737,7 @@ fn cached_store_loop_respects_an_event_before_the_delay_slot() {
 #[test]
 fn cached_store_loop_stops_before_a_device_tick_even_without_an_interrupt() {
     let mut machine = warm_loop(true);
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     for (reg, value) in [
         (1, 0x2700),
         (2, 320),

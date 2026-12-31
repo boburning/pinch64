@@ -316,7 +316,7 @@ fn busy_poll_records_every_written_halfword_and_audio_frame() {
     m.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(
         vec![1; m.ram.len() / 2].into(),
     ));
-    m.cartridge_ai = Some(Ai::cartridge(false));
+    m.cartridge_ai = Some(Ai::cartridge(crate::Television::Ntsc));
     m.enable_ai_activity();
     m.ram[0x2000..0x2080].fill(0xaa);
     // Each beat carries one silent stereo frame and one nonzero frame

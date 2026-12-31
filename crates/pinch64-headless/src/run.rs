@@ -801,7 +801,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A drive alone has no cartridge to resolve; its line names the
     // television the console booted with.
     let cartridge = cartridge.unwrap_or_else(|| {
-        pinch64_host::movie::Cartridge::disk_drive_alone(session.machine().uses_pal_video_clock())
+        pinch64_host::movie::Cartridge::disk_drive_alone(session.machine().television())
     });
     // The drive and the disk changes go into a recorded movie, and a
     // replay's must match before the first request.

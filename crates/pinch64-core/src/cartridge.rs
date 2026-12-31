@@ -21,11 +21,55 @@ pub(crate) const LINEAR_SRAM_BYTES: usize = 128 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootTelevision {
     PalDestination,
+    MpalDestination,
     NtscDefault,
     NtscRegionFree,
 }
 
+/// Effective console, independent of the reason for choosing it.
+/// Discriminants are the IPL2 s4 values (OS_TV_*).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Television {
+    Pal = 0,
+    Ntsc = 1,
+    Mpal = 2,
+}
+
+impl Television {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pal => "PAL",
+            Self::Ntsc => "NTSC",
+            Self::Mpal => "PAL-M",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pal => "pal",
+            Self::Ntsc => "ntsc",
+            Self::Mpal => "mpal",
+        }
+    }
+
+    pub fn clock_hz(self) -> u32 {
+        match self {
+            Self::Pal => crate::m1::PAL_VIDEO_HZ,
+            Self::Ntsc => crate::m1::NTSC_VIDEO_HZ as u32,
+            Self::Mpal => 48_628_316,
+        }
+    }
+}
+
 impl BootTelevision {
+    pub fn console(self) -> Television {
+        match self {
+            Self::PalDestination => Television::Pal,
+            Self::MpalDestination => Television::Mpal,
+            Self::NtscDefault | Self::NtscRegionFree => Television::Ntsc,
+        }
+    }
+
     pub fn is_pal(self) -> bool {
         self == Self::PalDestination
     }
@@ -206,6 +250,7 @@ impl CartridgeImage {
             return BootTelevision::NtscRegionFree;
         }
         match header.game_code[3] {
+            b'B' => BootTelevision::MpalDestination,
             b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z' => {
                 BootTelevision::PalDestination
             }

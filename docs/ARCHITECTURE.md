@@ -1475,9 +1475,9 @@ families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
-Other destinations use the NTSC default. An `ED` homebrew header with
+Destination `B` selects Brazilian PAL-M (MPAL). Other destinations use the NTSC default. An `ED` homebrew header with
 the region-free flag also uses that default. The ordinary revision byte
-does not override its destination. This selects one of the two existing
+does not override its destination. This selects one of the three
 console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
 and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
 
@@ -1505,7 +1505,7 @@ header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
 boot arguments specify a cartridge, cold reset, the identified family's
 seed and the PIF version flag. The NTSC entry supplies television type 1
-and the PAL entry supplies type 0. The CPU stack pointer starts at
+and the PAL entry supplies type 0. PAL-M supplies type 2. The CPU stack pointer starts at
 `0xFFFFFFFFA4001FF0`, `t3` and `ra` hold the IPL2 values above, and
 guest time starts at this handoff. Other volatile GPRs, DMEM
 below offset 0x40 and IMEM past its first eight words start at zero in
@@ -1554,6 +1554,40 @@ later boot stages and normal frontend launch are separate. See
 the [Mupen64Plus boot handoff comparator](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c),
 and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/README.md).
 
+#### Brazilian PAL-M console
+
+**Documented software behavior.** The
+[MPAL PIF disassembly](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/pifrom.s#L134-L177)
+sets `s4` to [OS_TV_MPAL (2)](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PR/os_system.h#L57-L61)
+and ORs 4 into the version bit in `s7`.
+[IPL3](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s#L889-L905)
+and the [libdragon COMPAT fixture](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c#L357-L375)
+publish those as osTvType and osVersion at physical 0x300 and 0x314.
+[System initialization](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/os/initialize.c#L109-L115)
+reads osTvType to select the SDK
+[48,628,316 Hz clock](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PR/rcp.h#L576-L578).
+[VI initialization](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/io/vi.c)
+also reads osTvType and chooses [MPAL LAN1](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/vimodes/vimodempallan1.c#L15-L28).
+[osAiSetFrequency](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/io/aisetfreq.c#L40-L65)
+uses osViClock to choose a divisor and writes one less to DACRATE.
+
+**Model and inference.** The header chooses a virtual console. Real IPL2
+gets its type from the console. With the existing PIF bit of 1 the MPAL
+version is 5. Preserve the existing NTSC and PAL version of 1 even though
+the PAL disassembly also sets high bits. Keep the shared IPL2 residue and
+return address approximation. Guest programming controls the actual cadence.
+Under the line model below, LAN1 has 263 lines, 262 of 3090 clocks and a
+leap line of 3097 once and 3098 four times per five fields. That gives
+486,283,160 / 8,126,778 fields per second. AI divides the same oscillator
+by DACRATE + 1. The paused player shows the active console beside memory.
+State loading compares both stored clocks. Movies and room contracts use
+`mpal` alongside the unchanged `ntsc` and `pal`. A previous destination B
+run recorded as NTSC cannot resume as MPAL. Existing build checks still apply.
+
+**Evidence limits.** The authored tests observe emulator registers, guest
+RAM, cadence and audio. No physical MPAL measurements, analog color output,
+retail game or MPAL-specific boot residue are qualified here.
+
 ### Supported cartridge boot variants
 
 This is the M2-02 statement of what normal boot supports. Normal boot
@@ -1573,7 +1607,7 @@ never count as retail boot compatibility.
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
 | Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. The standalone player alone [makes an exception](#changed-boot-code). |
-| Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
+| Region | NTSC, PAL or Brazilian PAL-M by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | Analog video encoding. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
@@ -1639,7 +1673,7 @@ All of these work before a machine starts.
 
 - `pinch64-core`: `CartridgeImage::check_layout` and `from_bytes`
   (format and identity), `CartridgeCic::identify` (CIC family),
-  `CartridgeImage::boot_television` (PAL destination, region-free ED or
+  `CartridgeImage::boot_television` (PAL or PAL-M destination, region-free ED or
   NTSC default), `CartridgeImage::save_board` (device, capacity, FlashRAM
   model where applicable, and ED declaration or retail header hint),
   `CartridgeImage::supports_buffered_eeprom` and
@@ -4018,7 +4052,7 @@ and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/
 
 The normalized homebrew `ED` header selects a 32-KiB SRAM board when
 the high nibble of ROM offset `0x3F` is 3. Direct entry and the
-authenticated NTSC/PAL IPL3 profiles initialize this storage to `ff`.
+authenticated NTSC/PAL/PAL-M IPL3 profiles initialize this storage to `ff`.
 `load_cartridge_test_program_with_sram` selects the same board with
 caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
@@ -6094,7 +6128,7 @@ locked ROM readback, and physical serial timing remain uncovered. See
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
-authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
+authenticated NTSC/PAL/PAL-M IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
 and ordinary headers without a recognized retail ID (below) keep the generic
 cartridge path. The explicit
@@ -6429,8 +6463,8 @@ An empty queue after completion raises no new IRQ.
 AI samples physical RDRAM at the modeled frame boundary and presents signed
 big-endian 16-bit stereo PCM through the existing capture API, one batch per
 contiguous rate. The field clock
-is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
-49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
+is 48,681,818 Hz for direct test programs and authenticated NTSC entry,
+49,656,530 Hz for PAL and 48,628,316 Hz for PAL-M. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
 uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
@@ -6528,8 +6562,8 @@ values back to IPL3 entry and across regions and CIC families is an
 inference. Raw power-on state and warm resets remain unqualified.
 
 The line counter follows the comparator's whole-line model in video clocks,
-48,681,818 Hz for direct tests and authenticated NTSC entry and 49,656,530 Hz
-for authenticated PAL entry. Ceiling conversion of the cumulative clock count
+48,681,818 Hz for direct tests and authenticated NTSC entry, 49,656,530 Hz
+for PAL and 48,628,316 Hz for PAL-M. Ceiling conversion of the cumulative clock count
 to nominal CPU ticks places each line start. A line starts after the
 instruction at that tick, so a read on that tick still sees the previous
 line. Guest time zero is the clock origin. The initial interval is 0x800

@@ -1714,7 +1714,7 @@ halt ends, it writes a `pinch64-movie 2` text file. Line 2 is `core` and the SHA
 identifies the core build's sources and features (the snapshot schema).
 Line 3 is `render off`, or the `--render-scale` used with `--render`;
 rendering writes guest memory, so it is part of the run. Line 4,
-`cartridge save KIND television ntsc|pal clock no|yes`, is what the core
+`cartridge save KIND television ntsc|pal|mpal clock no|yes`, is what the core
 resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no

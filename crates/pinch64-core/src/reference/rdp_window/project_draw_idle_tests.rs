@@ -37,7 +37,7 @@ fn setup_pair(start: u64, pair: [u32; 2], microcode: &[u32]) -> Machine {
     assert_eq!(machine.cpu.pc, BRANCH);
 
     machine.cpu.time = GuestTime::from_ticks(start);
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2);
     vi.write(3, 2);
     vi.write(6, 525);
@@ -540,7 +540,7 @@ fn pending_draw_setup(start: u64, pair: &[u32], microcode: &[u32]) -> Machine {
     assert_eq!(machine.cpu.pc, BRANCH);
 
     machine.cpu.time = GuestTime::from_ticks(start);
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2);
     vi.write(3, 2);
     vi.write(6, 525);

@@ -1339,14 +1339,39 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
 }
 
 #[test]
+fn mpal_snapshot_checks_the_console_even_with_identical_image_bytes() {
+    let mut bytes = LIBDRAGON.to_vec();
+    bytes[0x3e] = b'B';
+    let image = || CartridgeImage::from_bytes(bytes.clone()).unwrap();
+    let auto = Machine::start_cartridge_ipl3(image()).unwrap();
+    let state = auto.snapshot_bytes();
+    Snapshot::from_bytes(&state, &auto).unwrap();
+    for forced in [
+        Machine::start_ntsc_6102_ipl3(image()).unwrap(),
+        Machine::start_pal_7101_ipl3(image()).unwrap(),
+    ] {
+        assert_eq!(
+            Snapshot::from_bytes(&state, &forced).err(),
+            Some(SnapshotError::Incompatible)
+        );
+        assert_eq!(
+            Snapshot::from_any_build(&forced.snapshot_bytes(), &auto).err(),
+            Some(SnapshotError::Incompatible)
+        );
+    }
+}
+
+#[test]
 fn declared_destination_selects_the_qualified_ipl3_console_profile() {
     // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
     // image revision bits do not act as homebrew region-free flags.
-    use BootTelevision::{NtscDefault, NtscRegionFree, PalDestination};
+    use BootTelevision::{MpalDestination, NtscDefault, NtscRegionFree, PalDestination};
     let pal = b"DFHILPSUWXYZ"
         .iter()
         .map(|&destination| (*b"SM", destination, 2, PalDestination, 0));
     for (id, destination, flags, profile, television) in pal.chain([
+        (*b"SM", b'B', 2, MpalDestination, 2),
+        (*b"ED", b'B', 2, NtscRegionFree, 1),
         (*b"SM", b'E', 0, NtscDefault, 1),
         (*b"SM", b'J', 0, NtscDefault, 1),
         (*b"ED", b'P', 2, NtscRegionFree, 1),
@@ -1370,6 +1395,7 @@ fn declared_destination_selects_the_qualified_ipl3_console_profile() {
             assert_eq!(cpu.time.ticks(), 0);
             assert_eq!(cpu.register(20), Some(television));
             assert_eq!(machine.uses_pal_video_clock(), television == 0);
+            assert_eq!(cpu.register(23), Some(if television == 2 { 5 } else { 1 }));
             assert_eq!(cpu.register(22), Some(0x3f));
         }
     }

@@ -166,7 +166,7 @@ impl Snapshot {
     }
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
-    /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs, RDRAM
+    /// the same television, cartridge image, PIF ROM, Transfer Pak Game Boy ROMs, RDRAM
     /// size, EEPROM mode and SummerCart64 board, with the same SD card image,
     /// and the same 64DD IPL.
     /// Bytes from another build of the core's sources are
@@ -213,7 +213,13 @@ impl Snapshot {
                 .as_ref()
                 .map(|rom| Sha256::digest(&rom[..]).into()),
         };
-        if identity != current || snapshot.ram.len() != machine.ram.len() {
+        if identity != current
+            || snapshot.ram.len() != machine.ram.len()
+            || snapshot.vi.as_ref().map(|vi| vi.clock_hz)
+                != machine.vi.as_ref().map(|vi| vi.clock_hz)
+            || snapshot.cartridge_ai.as_ref().and_then(Ai::cartridge_clock)
+                != machine.cartridge_ai.as_ref().and_then(Ai::cartridge_clock)
+        {
             return Err(SnapshotError::Incompatible);
         }
         if !snapshot
@@ -660,7 +666,7 @@ impl Machine {
         Ok(Self::cartridge_profile(
             Arc::new(cartridge),
             entry,
-            false,
+            crate::Television::Ntsc,
             None,
         ))
     }
@@ -675,7 +681,7 @@ impl Machine {
         let physical = entry
             .direct_physical(true)
             .ok_or(TestLoadError::InvalidEntry)?;
-        let mut machine = Self::console_profile(None, entry, false, None);
+        let mut machine = Self::console_profile(None, entry, crate::Television::Ntsc, None);
         if !physical.0.is_multiple_of(4) || machine.observe_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
@@ -866,17 +872,17 @@ impl Machine {
     pub(crate) fn cartridge_profile(
         cartridge: Arc<CartridgeImage>,
         entry: VirtualAddress,
-        pal: bool,
+        tv: crate::Television,
         save_contents: Option<Box<[u8]>>,
     ) -> Self {
-        Self::console_profile(Some(cartridge), entry, pal, save_contents)
+        Self::console_profile(Some(cartridge), entry, tv, save_contents)
     }
 
     /// The console with its cartridge slot holding `cartridge`, or empty.
     pub(crate) fn console_profile(
         cartridge: Option<Arc<CartridgeImage>>,
         entry: VirtualAddress,
-        pal: bool,
+        tv: crate::Television,
         save_contents: Option<Box<[u8]>>,
     ) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
@@ -908,8 +914,8 @@ impl Machine {
             si.attach_clock(crate::CartridgeClock::default(), machine.cpu.time);
         }
         machine.cartridge_si = Some(si);
-        machine.cartridge_ai = Some(Ai::cartridge(pal));
-        machine.vi = Some(crate::vi::Vi::cartridge(pal));
+        machine.cartridge_ai = Some(Ai::cartridge(tv));
+        machine.vi = Some(crate::vi::Vi::cartridge(tv));
         machine.cartridge = cartridge;
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());

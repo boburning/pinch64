@@ -621,6 +621,7 @@ pub struct Observation {
     pub pause_on_disconnect: bool,
     pub requested_expansion: Option<bool>,
     pub expansion_active: bool,
+    pub television: Option<pinch64_core::Television>,
     pub expansion_conflict: bool,
     /// See [`CartridgeSession::has_changed_boot_code`].
     pub changed_boot_code: bool,
@@ -1292,6 +1293,7 @@ struct Output {
     source_digest: [u8; 32],
     cheats: Option<Arc<GameCheats>>,
     expansion_active: bool,
+    television: Option<pinch64_core::Television>,
     expansion_conflict: bool,
     changed_boot_code: bool,
     may_be_cut_off: bool,
@@ -3211,6 +3213,7 @@ impl Player {
                     pause_on_disconnect: self.pause_on_disconnect,
                     requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
+                    television: output.television,
                     expansion_conflict: output.expansion_conflict,
                     changed_boot_code: output.changed_boot_code,
                     may_be_cut_off: output.may_be_cut_off,
@@ -5858,6 +5861,7 @@ fn run(
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
+                        output.television = Some(session.session.machine().television());
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.buffered_eeprom =
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;

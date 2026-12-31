@@ -88,7 +88,7 @@ fn vi_poll(target: u16, delay_slot: u32) -> Machine {
     machine.cop0.as_mut().unwrap().config |= 1;
     machine.cpu.gpr[3] = VI_BASE;
     machine.cartridge = Some(test_cartridge()); // Include VI in the state digest.
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2); // Enable 16-bit output.
     vi.write(6, 2); // Short interlaced field.
     vi.write(7, 1023); // 1024 VI clocks on ordinary lines.
@@ -456,7 +456,7 @@ fn ai_poll(slot: u32) -> Machine {
     machine.cartridge = Some(test_cartridge());
     assert_eq!(machine.run_integer_ir(request(1)).run.retired, 1);
     machine.cpu_stall = Some(Default::default());
-    let mut ai = Ai::cartridge(false);
+    let mut ai = Ai::cartridge(crate::Television::Ntsc);
     for (offset, value) in [(0x10, 511), (0x14, 15), (8, 1), (4, 8), (4, 8)] {
         assert!(ai.write(offset, value, 1, machine.rdram_map()));
     }

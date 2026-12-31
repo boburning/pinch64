@@ -4378,6 +4378,19 @@ fn cartridge_av_info_tracks_content_and_region() {
     check_av(REGION_NTSC, ntsc_fps, 48_000.0, cartridge_height);
 }
 
+#[test]
+fn mpal_uses_the_sixty_hz_region_and_tracks_guest_programming() {
+    let mut rom = interlaced_pal();
+    rom[0x3e] = b'B';
+    let core = Core::load(&rom).unwrap();
+    // SAFETY: loaded content and exclusive core turn.
+    assert_eq!(unsafe { retro_get_region() }, REGION_NTSC);
+    assert_eq!(core.av_info().sample_rate, 48_000.0);
+    assert_eq!(core.av_info().fps, 486_283_160.0 / 8_126_778.0);
+    core.run(10);
+    assert_eq!(core.av_info().fps, 486_283_160.0 / 8_121_824.0);
+}
+
 fn interlaced_pal() -> Vec<u8> {
     let mut code = vec![0x3c08_a440]; // lui t0, VI
     for (offset, value) in [

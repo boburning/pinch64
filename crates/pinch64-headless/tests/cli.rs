@@ -251,6 +251,14 @@ fn cartridge_inspection_json_reports_hardware_declarations_and_header_hints() {
     // expectations above. An unknown CIC must not turn a hint into verification.
     for (header, expected) in [
         (
+            b"NZTB\0",
+            serde_json::json!({
+                "television": "mpal", "television_source": "header_destination",
+                "save_board": null, "joybus_clock": false, "expansion_pak": true,
+                "expansion_use": "unspecified", "rdram_bytes": 8388608,
+            }),
+        ),
+        (
             b"NMQP\0",
             serde_json::json!({
                 "television": "pal", "television_source": "header_destination",

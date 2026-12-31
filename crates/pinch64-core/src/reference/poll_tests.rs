@@ -86,7 +86,7 @@ fn warm_poll(program: [u32; 36]) -> Machine {
 #[test]
 fn cached_poll_can_cross_video_reads_while_all_data_is_resident() {
     let mut m = warm_poll(poll_program());
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     for (reg, value) in [
         (1, 0x0fc0),
         (2, 320),
