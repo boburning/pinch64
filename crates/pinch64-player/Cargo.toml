@@ -17,6 +17,9 @@ pinch64-sdl = { path = "../pinch64-sdl" }
 png.workspace = true
 sdl3.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # Seal the save states that tests change.
 crc32fast.workspace = true

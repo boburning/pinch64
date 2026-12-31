@@ -671,6 +671,29 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
 }
 
 #[test]
+fn movie_sound_matches_normal_delivery_without_charging_pulls_to_the_game() {
+    let buffer = available_buffer();
+    let mut game = Mixer::default();
+    let mut movie = Mixer::movie();
+    let frames = Sound::MAX_QUEUE as usize + 1;
+    game.deliver(&buffer, &[batch(800)]);
+    let expected = pull_frames(&buffer, frames);
+    assert!(expected.contains(&PCM));
+    game.clear(&buffer);
+    let before = buffer.snapshot().pulls;
+    assert_eq!(before.requests, 1);
+    movie.deliver(&buffer, &[batch(800)]);
+    assert_eq!(pull_frames(&buffer, frames), expected);
+    movie.clear(&buffer);
+    let after = buffer.snapshot().pulls;
+    assert_eq!(after.requests, before.requests);
+    assert_eq!(after.missing_frames, before.missing_frames);
+    game.deliver(&buffer, &[batch(800)]);
+    pull_frames(&buffer, frames);
+    assert_eq!(buffer.snapshot().pulls.requests, 2);
+}
+
+#[test]
 fn a_reopen_between_fast_forward_batches_keeps_pulls_out_of_paced_health() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();

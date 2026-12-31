@@ -921,6 +921,15 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.movie); }
                 }
+                if !root.asking && root.progress.showing && root.paused && root.screen.movie != MovieState.recording : MenuButton {
+                    caption: @tr("Watch movie…");
+                    description: @tr("Play a recording with separate saves. Return here when it stops.");
+                    enabled: root.idle;
+                    preferred: root.progress.focus == Intent.watch;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.watch); }
+                }
                 if !root.asking && root.progress.copies : Explanation {
                     text: root.progress.copy-end
                         ? @tr("Game Boy saves go to the profile first and are excluded from the copy. After a transfer, restore the copied N64 save to keep both halves.")

@@ -159,6 +159,91 @@ fn movie_controls_and_recording_notice_fit_a_small_window() {
     }
 }
 
+#[test]
+fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
+    use app::menu::navigate;
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(32.);
+    let log = std::rc::Rc::new(std::cell::Cell::new(Intent::Quit));
+    let events = log.clone();
+    ui.on_request(move |action| events.set(action));
+    let paused = Screen {
+        paused: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    ui.set_progress(ProgressView {
+        showing: true,
+        focus: Intent::Watch,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    settle();
+    inside(&ui, "Watch movie…");
+    navigate(&ui, Phase::Paused, Pending::None, vec![Activate]);
+    assert_eq!(log.get(), Intent::Watch);
+    ui.set_screen(Screen {
+        picking_movie: true,
+        movie_choice: 9999,
+        more_movies: true,
+        ..paused.clone()
+    });
+    settle();
+    inside(&ui, "Play movie 9999");
+    navigate(&ui, Phase::Paused, Pending::None, vec![Activate]);
+    assert_eq!(log.get(), Intent::PlayMovie);
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    assert_eq!(log.get(), Intent::NextMovie);
+    ui.set_screen(Screen {
+        playing: true,
+        full: true,
+        movie: MovieState::Watching,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView::default());
+    ui.invoke_focus_game();
+    settle();
+    assert!(ui.get_game_focused());
+    let notice = ElementHandle::find_by_accessible_label(&ui, "Playing movie")
+        .next()
+        .unwrap();
+    assert!(notice.size().height > 0. && notice.size().width <= 420.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    assert_eq!(log.get(), Intent::Pause);
+    ui.set_screen(Screen {
+        movie: MovieState::Watching,
+        ..paused.clone()
+    });
+    settle();
+    inside(&ui, "Resume movie");
+    inside(&ui, "Stop movie");
+    navigate(&ui, Phase::Paused, Pending::None, vec![Next, Activate]);
+    assert_eq!(log.get(), Intent::StopMovie);
+    ui.set_screen(Screen {
+        movie: MovieState::Differs,
+        movie_number: 17999,
+        ..paused
+    });
+    settle();
+    let notice =
+        ElementHandle::find_by_accessible_label(&ui, "Movie first differed at request 17999.")
+            .next()
+            .unwrap();
+    assert!(notice.absolute_position().y >= 0. && notice.size().width <= 420.);
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());

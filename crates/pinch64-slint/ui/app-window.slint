@@ -17,6 +17,7 @@ import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, 
 export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SettingsPanel, SettingsView } from "settings-panel.slint";
 export { SettingsView }
+import { MenuButton } from "picture-rows.slint";
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
@@ -820,8 +821,8 @@ export component AppWindow inherits Window {
             // Fit the window before deciding whether a header fits.
             y: 0px;
             height: root.height;
-            if root.screen.movie != MovieState.off && !root.question
-                && (root.screen.movie == MovieState.recording || !root.screen.playing
+            if root.screen.movie != MovieState.off && !root.screen.picking-movie && !root.question
+                && (root.screen.movie == MovieState.recording || root.screen.movie == MovieState.watching || !root.screen.playing
                     || root.screen.movie == MovieState.full || root.screen.movie == MovieState.storage
                     || root.screen.movie == MovieState.failed) : Rectangle {
                 background: Theme.header;
@@ -837,6 +838,20 @@ export component AppWindow inherits Window {
                     accessible-label: self.text;
                     accessible-live-region: polite;
                     text: root.screen.movie == MovieState.recording ? @tr("Recording movie")
+                        : root.screen.movie == MovieState.watching ? (root.screen.paused ? @tr("Movie paused") : @tr("Playing movie"))
+                        : root.screen.movie == MovieState.complete ? @tr("Movie finished as recorded.")
+                        : root.screen.movie == MovieState.differs ? @tr("Movie first differed at request {}.", root.screen.movie-number)
+                        : root.screen.movie == MovieState.stopped ? @tr("Movie stopped.")
+                        : root.screen.movie == MovieState.wrong-game ? @tr("Open the game this movie was recorded with.")
+                        : root.screen.movie == MovieState.wrong-hardware ? @tr("Movie needs different hardware, Paks or resolution.")
+                        : root.screen.movie == MovieState.wrong-engine ? @tr("Movie needs a different engine or timing version.")
+                        : root.screen.movie == MovieState.wrong-version ? @tr("Movie format or core version doesn’t match.")
+                        : root.screen.movie == MovieState.too-large ? @tr("Movie exceeds the recording limits.")
+                        : root.screen.movie == MovieState.damaged ? @tr("Movie is damaged or incomplete.")
+                        : root.screen.movie == MovieState.media ? @tr("Movie’s starting save or card is missing or changed.")
+                        : root.screen.movie == MovieState.unsupported ? @tr("Choose a solo desktop recording.")
+                        : root.screen.movie == MovieState.renderer ? @tr("Movie renderer failed.")
+                        : root.screen.movie == MovieState.unreadable ? @tr("Couldn’t read input.movie. Check the movie folder.")
                         : root.screen.movie == MovieState.saved ? @tr("Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.limit ? @tr("Limit reached. Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.empty ? @tr("No play recorded. No movie saved.")
@@ -1449,7 +1464,47 @@ export component AppWindow inherits Window {
                         enabled: !root.busy;
                         back => { root.request(Intent.back); }
                     }
-                    if root.progress.details == "" : SessionPanel {
+                    if root.screen.picking-movie || root.screen.movie == MovieState.watching : PanelSurface {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 16px, movie-items.preferred-height + 24px);
+                        movie-list := ActionList {
+                            x: 10px;
+                            y: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height - 20px;
+                            content-height: movie-items.preferred-height;
+                            movie-items := VerticalLayout {
+                                width: movie-list.visible-width;
+                                padding: 4px;
+                                padding-right: 18px;
+                                spacing: 8px;
+                                if root.screen.picking-movie && root.screen.movie-choice == 0 : Text {
+                                    text: @tr("No recordings found in the movies folder.");
+                                    wrap: word-wrap;
+                                    color: Theme.text;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
+                                for item in root.screen.picking-movie
+                                    ? (root.screen.movie-choice == 0 ? [Intent.back]
+                                        : root.screen.more-movies ? [Intent.play-movie, Intent.next-movie, Intent.back]
+                                        : [Intent.play-movie, Intent.back])
+                                    : [Intent.resume, Intent.stop-movie] : MenuButton {
+                                    caption: item == Intent.play-movie ? @tr("Play movie {}", root.screen.movie-choice)
+                                        : item == Intent.next-movie ? @tr("Next movie")
+                                        : item == Intent.back ? @tr("Back")
+                                        : item == Intent.resume ? @tr("Resume movie") : @tr("Stop movie");
+                                    description: item == Intent.next-movie ? @tr("Selected movie {}", root.screen.movie-choice) : "";
+                                    enabled: !root.busy;
+                                    preferred: item == Intent.play-movie || item == Intent.resume || (item == Intent.back && root.screen.movie-choice == 0);
+                                    viewport: movie-list.bounds;
+                                    reveal(position, size) => { movie-list.reveal(position, size); }
+                                    clicked => { root.request(item); }
+                                }
+                            }
+                        }
+                    }
+                    if !root.screen.picking-movie && root.screen.movie != MovieState.watching && root.progress.details == "" : SessionPanel {
                         main-notices: root.pause-has-notices;
                         width: min(stage.width - (root.expand-question ? 8px : 32px),
                             root.question ? max(500px, 18rem) : 500px);

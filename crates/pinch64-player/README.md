@@ -36,7 +36,10 @@ Check for `movie.result` equal to `complete` and a matching final digest.
 See [Movies](../../docs/TESTING.md#movies) for compatibility and divergence.
 
 On Linux with Vulkan and SDL build inputs, run the authored SRAM and
-controller probe through the actual worker and a separate verifier process.
+controller probe through the recording and playback worker and a separate
+verifier process. Run the test with both `PINCH64_ENGINE=fast` and
+`PINCH64_ENGINE=accurate`. It checks the first altered input, rejected opens,
+pause and stop, and ordinary progress after returning.
 Use the same isolated Cargo target directory for both commands.
 
 ```sh
@@ -44,6 +47,13 @@ cargo build --locked --profile test -p pinch64-headless --features rdp,native-rs
 PINCH64_MOVIE_VERIFIER="${CARGO_TARGET_DIR:-target}/debug/pinch64" \
   cargo test --locked -p pinch64-player --lib solo_movies -- --ignored --nocapture
 ```
+
+[Playback](src/player/movie/playback.rs) keeps the active session paused.
+The second session owns its renderer and mixer. It reads the mounted image
+and bounded movie files and has no progress or state writers. The worker
+compares each request with the [same verifier](../pinch64-host/src/movie/verify.rs)
+as the CLI before presenting it. A separate picture handoff leaves the
+paused game’s last readback available when control returns.
 
 ## Who owns a request
 

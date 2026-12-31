@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Phase, WriteStateError};
+use pinch64_player::{MovieStatus, Phase, WriteStateError};
 use slint::{ComponentHandle, SharedString};
 
 use crate::{AppWindow, Intent, PlayerMessages};
@@ -96,6 +96,9 @@ impl super::Desktop {
 
     /// Say and save a change once no other followed for a moment.
     pub(super) fn settle_volume(&mut self, ui: &AppWindow, now: Instant) {
+        if self.view.movie == MovieStatus::Watching {
+            return;
+        }
         if self.volume.untold
             && self
                 .volume
@@ -204,6 +207,10 @@ mod tests {
             desktop.settle_volume(&ui, later);
             assert!(!file.exists());
             desktop.quick = None;
+            desktop.view.movie = MovieStatus::Watching;
+            desktop.settle_volume(&ui, later);
+            assert!(!file.exists(), "a paused movie must defer the save too");
+            desktop.view.movie = MovieStatus::Off;
             desktop.settle_volume(&ui, Instant::now());
             assert!(!file.exists(), "not before the last change settled");
             desktop.settle_volume(&ui, later);

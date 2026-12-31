@@ -4,29 +4,19 @@ use super::timing::Timing;
 use pinch64_core::Engine;
 use std::path::Path;
 
-/// The columns of a [`pinch64_host::trace_line`], after the request number.
-const COLUMNS: [&str; 3] = ["state", "video", "audio"];
+use pinch64_host::movie::verify::TraceVerifier;
+
 /// A trace line is at most about 230 bytes.
 const LINE_LIMIT: u64 = 256;
 /// The optional header covers the chosen profile, boot and at most one switch.
 const TIMING_LIMIT: u64 = 1024;
 
-/// The first request whose trace line or timing differs from the recording.
-struct Divergence {
-    request: u32,
-    columns: Vec<&'static str>,
-    expected: String,
-    actual: String,
-}
-
 /// A recorded trace with exactly one line per requested field.
 pub(super) struct Verifier {
     /// The option that supplied the trace, for messages.
     flag: &'static str,
-    lines: Vec<String>,
+    trace: TraceVerifier,
     pub(super) recorded_timing: Option<Timing>,
-    matched: u32,
-    divergence: Option<Divergence>,
 }
 
 impl Verifier {
@@ -76,50 +66,24 @@ impl Verifier {
     pub(super) fn new(flag: &'static str, lines: Vec<String>) -> Self {
         Self {
             flag,
-            lines,
+            trace: TraceVerifier::new(lines),
             recorded_timing: None,
-            matched: 0,
-            divergence: None,
         }
     }
 
     /// Stop at the first difference in a row or its timing. Later
     /// requests would continue from a different state or clock.
     pub(super) fn check(&mut self, request: u32, actual: &str, running: &Timing) -> bool {
-        let expected = &self.lines[request as usize];
+        debug_assert_eq!(self.trace.matched(), request);
         let timing_differs = self
             .recorded_timing
             .as_ref()
             .is_some_and(|recorded| !recorded.matches_through(request, running));
-        if expected == actual && !timing_differs {
-            self.matched += 1;
-            return false;
-        }
-        let columns = expected
-            .split(' ')
-            .zip(actual.split(' '))
-            .skip(1)
-            .zip(COLUMNS)
-            .filter_map(|((want, got), column)| (want != got).then_some(column))
-            .chain(timing_differs.then_some("timing"))
-            .collect();
-        self.divergence = Some(Divergence {
-            request,
-            columns,
-            expected: expected.clone(),
-            actual: actual.to_owned(),
-        });
-        true
+        self.trace.check(actual, timing_differs)
     }
 
     pub(super) fn result(&self) -> &'static str {
-        if self.divergence.is_some() {
-            "diverged"
-        } else if self.matched as usize == self.lines.len() {
-            "complete"
-        } else {
-            "stopped"
-        }
+        self.trace.result()
     }
 
     /// Why the run fails, if it does not match the whole trace.
@@ -127,7 +91,7 @@ impl Verifier {
         match self.result() {
             "complete" => None,
             "diverged" => {
-                let divergence = self.divergence.as_ref().expect("diverged");
+                let divergence = self.trace.divergence().expect("diverged");
                 Some(format!(
                     "{}: request {} differs in {}",
                     self.flag,
@@ -138,8 +102,8 @@ impl Verifier {
             _ => Some(format!(
                 "{}: the run stopped after {} of {} requests",
                 self.flag,
-                self.matched,
-                self.lines.len()
+                self.trace.matched(),
+                self.trace.requests()
             )),
         }
     }
@@ -148,10 +112,10 @@ impl Verifier {
         let mut text = format!(
             "Verify {} {} of {} requests matched",
             self.result(),
-            self.matched,
-            self.lines.len()
+            self.trace.matched(),
+            self.trace.requests()
         );
-        if let Some(divergence) = &self.divergence {
+        if let Some(divergence) = self.trace.divergence() {
             text += &format!(
                 "\nVerify request {} differs in {}\nVerify expected {}\nVerify actual {}",
                 divergence.request,
@@ -166,9 +130,9 @@ impl Verifier {
     pub(super) fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "result": self.result(),
-            "requests": self.lines.len(),
-            "matched": self.matched,
-            "divergence": self.divergence.as_ref().map(|divergence| serde_json::json!({
+            "requests": self.trace.requests(),
+            "matched": self.trace.matched(),
+            "divergence": self.trace.divergence().map(|divergence| serde_json::json!({
                 "request": divergence.request,
                 "columns": divergence.columns,
                 "expected": divergence.expected,

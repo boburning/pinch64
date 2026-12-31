@@ -839,6 +839,7 @@ pub enum Action {
     ResumeForPaks,
     Restart,
     RecordMovie,
+    WatchMovie(u32),
     StopMovie,
     /// In a room, go on without the players whose link is cut, or who are silent
     /// at the host.
@@ -1271,6 +1272,7 @@ impl CardRisk {
 
 #[derive(Default)]
 struct Output {
+    playback: Option<movie::PlaybackOutput>,
     movie: MovieStatus,
     settings: Option<(EditResult, Change)>,
     card_install: Option<crate::CardInstall>,
@@ -2512,6 +2514,11 @@ impl Player {
         {
             return false;
         }
+        if output.playback.is_some()
+            && !matches!(action, Action::Pause | Action::Resume | Action::StopMovie)
+        {
+            return false;
+        }
         // A room pauses and goes on when both players can, so nothing is
         // pending until then. Whatever else changes a machine would part it
         // from the other player's, which can't know of it.
@@ -2652,6 +2659,16 @@ impl Player {
                 if *port < gamepad::PORTS && output.active_presence[*port] != Presence::Empty =>
             {
                 Pending::ChangingPak
+            }
+            (Action::WatchMovie(1..=9999), Phase::Paused, Pending::None)
+                if output.movie != MovieStatus::Recording =>
+            {
+                Pending::Pausing
+            }
+            (Action::StopMovie, Phase::Playing | Phase::Paused, Pending::None)
+                if output.playback.is_some() =>
+            {
+                Pending::Pausing
             }
             (Action::RecordMovie, Phase::Paused, Pending::None)
                 if !output.save_blocked && output.movie != MovieStatus::Recording =>
@@ -2812,6 +2829,7 @@ impl Player {
         }
         // The key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
+        let active = active && self.exchange.observation().playback.is_none();
         let keyboard = if active {
             let mut state = input::controller(|key| {
                 KEY_ORDER
@@ -2954,6 +2972,9 @@ impl Player {
         if output.phase != Phase::Paused || output.pending != Pending::None {
             return false;
         }
+        if output.playback.is_some() {
+            return false;
+        }
         let Some(cheats) = &output.cheats else {
             return false;
         };
@@ -3012,6 +3033,7 @@ impl Player {
         let mut output = self.exchange.observation();
         if !matches!(output.phase, Phase::Playing | Phase::Paused)
             || output.pending != Pending::None
+            || output.playback.is_some()
             || output.room.is_some()
         {
             return false;
@@ -3168,8 +3190,11 @@ impl Player {
                     revision: Revision {
                         request: self.request,
                         session: self.session,
-                        timeline: output.timeline,
-                        field: output.fields,
+                        timeline: output.timeline + u64::from(output.playback.is_some()),
+                        field: output
+                            .playback
+                            .as_ref()
+                            .map_or(output.fields, |movie| movie.fields),
                     },
                     phase: output.phase,
                     pending: output.pending,
@@ -3283,9 +3308,21 @@ impl Player {
                     recovery_paths: output.recovery_paths.clone(),
                     save_copy: output.save_copy,
                     copy_target: output.copy_target,
-                    guest_ticks: output.guest_ticks,
-                    picture: output.picture(),
-                    frame: output.pictures.take(&self.exchange),
+                    guest_ticks: output
+                        .playback
+                        .as_ref()
+                        .map_or(output.guest_ticks, |movie| movie.ticks),
+                    picture: if output.playback.is_some() {
+                        Picture::Shown
+                    } else {
+                        output.picture()
+                    },
+                    frame: if let Some(movie) = &mut output.playback {
+                        movie.observed = true;
+                        movie.pictures.take(&self.exchange)
+                    } else {
+                        output.pictures.take(&self.exchange)
+                    },
                     movie: output.movie,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
@@ -3312,7 +3349,7 @@ impl Player {
             && pending == Pending::None
             && matches!(phase, Phase::Home | Phase::Paused | Phase::Interrupted);
         if service_io {
-            let active = live && self.input_active;
+            let active = live && self.input_active && view.movie != MovieStatus::Watching;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
@@ -5698,6 +5735,17 @@ fn run(
             game.stop_movie(exchange);
         }
         match action {
+            Action::WatchMovie(number) => {
+                let game = active.as_ref().expect("watch requires a paused game");
+                movie::watch(
+                    &game.session,
+                    &game.movies,
+                    number,
+                    exchange,
+                    requests,
+                    wake,
+                );
+            }
             Action::StopMovie => {
                 exchange.observation().pending = Pending::None;
             }
