@@ -5149,20 +5149,23 @@ fields described below.
 A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
-the DPC keeps a conservative 4 KiB page footprint of the pending output
-(`rdp_footprint.rs`). Draws cover color and depth down to the row of the
-primitive's lower edge or the scissor's, whichever is higher on the screen.
+the DPC keeps a conservative footprint of the pending output
+(`rdp_footprint.rs`). Its coarse level marks 4 KiB pages. Draws cover color
+and depth down to the row of the primitive's lower edge or the scissor's,
+whichever is higher on the screen.
 The renderer makes a pass as tall as its lowest primitive, and other draws of
 the batch add their own rows. Rectangles include the whole row of their lower
 edge, and one that is inverted or fully clipped keeps the whole scissor. For
 guest accesses the DPC also tracks up to four draw ranges, enough for a color
-and depth pair even if both wrap. Each covers the full image width from row
-zero to the exclusive lower edge, rounded up to a whole row (at least one).
-This includes tile initialization outside the primitive. Round the byte
-ranges outwards to 64 bytes to keep cache lines, native words and hidden
-halfwords together. If a new range cannot fit, the entire batch falls back to
-the page masks. Readback always retains the page bound, including the extra
-row at an integral lower edge.
+and depth pair even if both wrap. Each covers the full image width from the
+scissor's upper row to the exclusive lower edge, rounded up to a whole row
+(at least one). The renderer also loads the rows above the scissor into its
+tiles, but never uses or stores them, and Super Smash Bros. keeps variables
+there. An inverted or fully clipped rectangle keeps every row from zero.
+Round the byte ranges outwards to 64 bytes to keep cache lines, native words
+and hidden halfwords together. A fifth separate range joins the nearest one,
+gap included. Readback always retains the page bound from row zero, including the
+extra row at an integral lower edge.
 
 When Set Other Modes explicitly disables both Z comparison
 and Z update, the draw needs only the color plane. The pinned renderer
@@ -5171,9 +5174,10 @@ the shader cannot mark depth dirty. Neither the machine's dependency
 check nor host readback needs a separate depth range for such a draw.
 Keep earlier ranges, color aliases, texture reads, the Z image binding
 and render pass boundaries. Either Z control restores the full depth
-bound for subsequent draws. Texture and TLUT loads read their texels plus
-16 bytes, since paraLLEl-RDP reads
-each line in doublewords from its unaligned start. Further
+bound for subsequent draws. paraLLEl-RDP reads each line of a texture load in
+doublewords from the line's own start, so a load covers whole doublewords,
+and a TLUT load 16 bytes more. Within a page, loads are kept in 64-byte
+blocks, because games change data right behind a texture. Further
 submissions join the same deferred batch and extend its footprint. An
 incoming transfer that would overflow the capture first publishes the old
 batch, then retries before committing its DPC write. A transfer that reads
@@ -5185,7 +5189,7 @@ guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
 writes. Reads and writes that intersect a draw range, and writes to a
-page read by a texture load, make the output pending. The access stops
+block read by a texture load, make the output pending. The access stops
 before taking effect and retries after completion. A DMA start (SP, PI,
 SI or AI) whose RDRAM span conflicts does the same, and a submission
 whose footprint meets a DMA still in flight is published at once.
@@ -7226,6 +7230,33 @@ dates its last handover in guest ticks, starting over at boot or restore.
 This observation belongs to the [run report](TESTING.md#guest-timing)
 and stays out of guest state, snapshots and digests. An exact step inside
 a fast slice continues under the same profile.
+
+#### Compiled CPU functions
+
+The opt-in feature `compiled-cpu` lets the fast engine compile busy CPU
+functions while the guest runs, on its own and without per-game input
+([#2584](https://github.com/boburning/pinch64/issues/2584)). No default build,
+player, core option or release has it. A developer build of the headless tool
+turns it on with `--compile-cpu`.
+
+The guest does the same with or without it, and however late a function is
+ready. Compiled code works on the interpreter's own registers and calls its
+own loads, stores, floating point and divisions. It takes a block's time before
+the block runs, and leaves any word that needs more to the interpreter before
+that word has an effect.
+
+- [Choosing](../crates/pinch64-core/src/reference/fast/compiled.rs): transfers
+  to an address without compiled code count there. A busy address asks for the
+  function around it, and another thread compiles it from a copy of its words.
+- Validity: a function runs only while RDRAM holds the words it was made from.
+  They are compared again after anything else wrote to one of their pages.
+  Compiled stores never write to a line of code in use.
+- Lifetime: the functions belong to one `Machine` and are host state, outside
+  snapshots and digests. They survive a change of engine and a restore to the
+  same RDRAM size. All are freed when there is too much machine code.
+- [Boundary](../crates/pinch64-native/src/cpu.rs): `pinch64-native` owns the
+  machine code and all unsafe steps. The core lends it registers through a
+  safe trait, whose layout is checked.
 
 ### Research inputs and prepared code
 

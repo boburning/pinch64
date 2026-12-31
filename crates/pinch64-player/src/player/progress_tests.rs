@@ -10,6 +10,7 @@ use crate::guest;
 
 use super::*;
 
+mod mouse;
 mod movie;
 mod pak_ports;
 

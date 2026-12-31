@@ -4,7 +4,11 @@ use super::*;
 use crate::{CartridgeImage, Snapshot};
 
 fn console(engine: Engine) -> Machine {
-    let mut rom = vec![0; 4096];
+    console_with(engine, vec![0; 4096])
+}
+
+/// `rom`: a cartridge without its first word.
+pub(super) fn console_with(engine: Engine, mut rom: Vec<u8>) -> Machine {
     rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
     let mut machine = Machine::cartridge_profile(
         CartridgeImage::from_bytes(rom).unwrap().into(),

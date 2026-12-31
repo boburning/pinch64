@@ -206,7 +206,8 @@ jobs:
         # so compile it here too.
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
-          cargo clippy --locked -p pinch64-headless --features native-rsp,trainer --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-headless --features native-rsp,compiled-cpu,trainer --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-core --features native-rsp,compiled-cpu --all-targets -- -D warnings
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
       - name: Lint the opt-in whole-function compiler and interpreters
@@ -214,7 +215,7 @@ jobs:
           cargo clippy --locked -p pinch64-headless --features hybrid --all-targets -- -D warnings
           cargo clippy --locked --manifest-path research/pinch64-hybrid/Cargo.toml --workspace --all-targets -- -D warnings
 
-      - name: Execute the core without native RSP blocks and headless with them
+      - name: Execute the core without native RSP blocks and headless with them, and compiled CPU functions
         # The workspace otherwise unifies native-rsp into the core.
         # A filter matching zero cases also exits successfully.
         run: cargo xtask ci verify interpreter
@@ -407,11 +408,11 @@ jobs:
         with:
           key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Execute generated RSP code on Arm64
+      - name: Execute generated RSP and CPU code on Arm64
         # The core's comparisons with the interpreter and the backend's own
         # tests.
         run: |
-          cargo test --locked -p pinch64-core --features native-rsp --lib
+          cargo test --locked -p pinch64-core --features native-rsp,compiled-cpu --lib
           cargo test --locked -p pinch64-native
       - name: Run generated CPU functions on Arm64
         # Compile just the emitter and its tests. The research RSP needs x86.

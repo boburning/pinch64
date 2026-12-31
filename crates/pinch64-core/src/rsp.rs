@@ -594,10 +594,10 @@ impl Rsp {
             return 0;
         }
         let mut done = 0;
-        // Begin blocks only there, or the ends of slices would fill the cache
-        // with parts of others.
+        // Short slices may never fit a full loop. Let their entry PCs
+        // earn a block too, while keeping long slices on natural starts.
         #[cfg(feature = "native-rsp")]
-        let mut arrived = arrived || self.pc == 0;
+        let mut arrived = arrived || self.pc == 0 || words < blocks::MAX_WORDS as u64;
         #[cfg(not(feature = "native-rsp"))]
         let _ = arrived;
         while done < words {

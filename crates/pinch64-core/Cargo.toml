@@ -7,6 +7,8 @@ publish.workspace = true
 
 [features]
 native-rsp = ["dep:pinch64-native"]
+# A developer switch: no default feature or release enables it.
+compiled-cpu = ["dep:pinch64-native"]
 rdp-output-window = []
 
 [build-dependencies]

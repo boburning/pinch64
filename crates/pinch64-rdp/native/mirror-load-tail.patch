@@ -1,0 +1,30 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -3637,6 +3637,7 @@
+ 	{
+ 		unsigned pixel_count;
+ 		unsigned offset_pixels;
++		unsigned last_line_pixels = 0;
+ 		unsigned base_addr = info.tex_addr;
+ 
+ 		if (info.mode == UploadMode::Block)
+@@ -3648,12 +3649,18 @@
+ 		{
+ 			unsigned max_x = ((info.shi >> 2) - (info.slo >> 2)) & 0xfff;
+ 			unsigned max_y = (info.thi >> 2) - (info.tlo >> 2);
+-			pixel_count = max_y * info.tex_width + max_x + 1;
++			pixel_count = max_x + 1;
++			last_line_pixels = max_y * info.tex_width;
+ 			offset_pixels = (info.slo >> 2) + info.tex_width * (info.tlo >> 2);
+ 		}
+ 
++		// The shader reads doublewords from each line's own start, and an
++		// odd-address TLUT up to 6 bytes further.
+ 		unsigned byte_size = pixel_count << (unsigned(info.size) - 1);
+ 		byte_size = (byte_size + 7) & ~7;
++		if (info.mode == UploadMode::TLUT)
++			byte_size += 6;
++		byte_size += last_line_pixels << (unsigned(info.size) - 1);
+ 		base_addr += offset_pixels << (unsigned(info.size) - 1);
+ 		mark_pages_for_gpu_read(base_addr, byte_size);
+ 	}

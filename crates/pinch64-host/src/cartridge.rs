@@ -1119,6 +1119,9 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    /// Host policy: whether the fast engine compiles busy CPU functions.
+    #[cfg(feature = "compiled-cpu")]
+    cpu_compilation: pinch64_core::CpuCompilation,
     /// Host policy: what should run the guest.
     engine: pinch64_core::Engine,
     /// Host policy: whether 3D scenes show more from side to side.
@@ -1306,6 +1309,8 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
+            #[cfg(feature = "compiled-cpu")]
+            cpu_compilation: pinch64_core::CpuCompilation::Off,
             engine: pinch64_core::Engine::Exact,
             wider_view: false,
             #[cfg(feature = "rdp")]
@@ -1351,6 +1356,13 @@ impl CartridgeSession {
     /// Builds without `native-rsp` always interpret: there `true` is ignored.
     pub fn set_native_rsp(&mut self, enabled: bool) {
         self.native_rsp = enabled && cfg!(feature = "native-rsp");
+    }
+
+    /// Choose whether the fast engine compiles busy CPU functions in later
+    /// fields. The guest does the same either way.
+    #[cfg(feature = "compiled-cpu")]
+    pub fn set_cpu_compilation(&mut self, mode: pinch64_core::CpuCompilation) {
+        self.cpu_compilation = mode;
     }
 
     /// Choose what runs the guest in later fields: the exact engine, as at
@@ -1943,6 +1955,8 @@ impl CartridgeSession {
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
+        #[cfg(feature = "compiled-cpu")]
+        self.machine.set_cpu_compilation(self.cpu_compilation);
         self.machine.set_engine(self.engine);
         self.machine.set_wider_view(self.wider_view);
         loop {

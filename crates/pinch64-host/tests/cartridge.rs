@@ -1645,6 +1645,90 @@ mod rendered {
     }
 
     #[test]
+    fn cpu_data_above_a_scissor_or_behind_a_texture_needs_no_publication() {
+        // Super Smash Bros. counts in the rows of its depth image above the
+        // scissor. Ocarina of Time writes right behind a texture. Do both
+        // between two submissions, before the first one's effects arrive.
+        const STRIDE: u32 = 32 * 2;
+        const TEX: u32 = 0x0002_0040;
+        const BEHIND: u32 = TEX + 64;
+        let fill = |address, color| {
+            vec![
+                0x3f10_001f,
+                address, // RGBA16, width 32
+                0x2d00_0008,
+                0x0008_0010, // Scissor (0, 2) to (32, 4)
+                0x2f30_0000,
+                0, // Fill cycle
+                0x3700_0000,
+                color,
+                0x3607_c00c,
+                0, // Fill (0, 0) through (31, 3)
+            ]
+        };
+        let mut first = fill(FB, 0xf801_f801);
+        first.extend([
+            0x2700_0000,
+            0, // SyncPipe
+            0x3d10_001f,
+            TEX, // RGBA16, width 32
+            0x3510_1000,
+            0, // Eight words per line
+            0x3300_0000,
+            0x0001_f000, // Load Block, texels 0 through 31
+        ]);
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a010); // lui t0, uncached FB
+        guest.code.extend(store(4, 41));
+        guest.code.push(0x3c08_a002); // lui t0, uncached 0x2_0000
+        for offset in (0..64).step_by(4) {
+            let address = (TEX & 0xffff) + offset;
+            guest.code.extend(store(address, 0x5a5a_a5a5));
+        }
+        for (offset, list) in [(0, first), (0x80, fill(FB + 0x1000, 0x07c0_07c0))] {
+            let address = RDP_LIST + offset;
+            guest.code.push(0x3c08_a410); // lui t0, DPC
+            guest.code.extend(store(0, address));
+            guest.code.extend(store(4, address + 4 * list.len() as u32));
+            guest.data.push((address, list));
+            if offset == 0 {
+                guest.code.extend([
+                    0x3c08_a010, // lui t0, uncached FB
+                    0x8d09_0004, // lw t1, 4(t0)
+                    0x2529_0001, // addiu t1, t1, 1
+                    0xad09_0004, // sw t1, 4(t0)
+                    0x3c08_a002, // lui t0, uncached 0x2_0000
+                ]);
+                guest.code.extend(store(BEHIND & 0xffff, 0x1234_5678));
+            }
+        }
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        let read = |at, bytes| machine.observe_bytes(PhysicalAddress(at), bytes).unwrap();
+        assert_eq!(read(FB, 12), [0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 0]);
+        for (image, color) in [(FB, [0xf8, 1]), (FB + 0x1000, [7, 0xc0])] {
+            let drawn = 2 * STRIDE as usize;
+            assert_eq!(read(image + 2 * STRIDE, drawn), color.repeat(drawn / 2));
+            assert_eq!(read(image + 4 * STRIDE, 4), [0; 4]);
+        }
+        assert_eq!(read(BEHIND, 4), [0x12, 0x34, 0x56, 0x78]);
+        let tmem = &machine.rdp_state().unwrap().tmem;
+        assert_eq!(tmem[..64], [0x5a, 0x5a, 0xa5, 0xa5].repeat(16));
+        let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+        assert_eq!(
+            session.take_rdp_draws().unwrap().publications,
+            if immediate { 2 } else { 1 }
+        );
+    }
+
+    #[test]
     fn a_cpu_write_under_disabled_depth_reaches_the_next_texture_load() {
         // The fill binds no Z image. At its power-on address (zero), a
         // 640x240 depth plane would span both command lists and the texels.

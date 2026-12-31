@@ -780,10 +780,36 @@ fn exact_timing() -> Value {
 /// The fixed costs of the fast engine's current profile, in guest clocks.
 fn fast_profile() -> Value {
     serde_json::json!({
-        "name": "fast", "version": 4,
+        "name": "fast", "version": 5,
         "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
+}
+
+/// Also across a snapshot, which holds nothing of the compiled code.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compile_cpu_changes_nothing_but_its_report() {
+    let scratch = Scratch::new("compile-cpu");
+    let rom = scratch.file("green.z64", &green_image());
+    let run = ["--fast", "--fields", "6", "--roundtrip-after", "1"];
+    let (output, interpreted) = run_json(&rom, &run);
+    assert!(output.status.success(), "{interpreted}");
+    assert!(interpreted.get("cpu_compilation").is_none());
+    for mode in ["on", "check"] {
+        let run = [&run[..], &["--compile-cpu", mode]].concat();
+        let (output, mut compiled) = run_json(&rom, &run);
+        assert!(output.status.success(), "{compiled}");
+        let stats = compiled
+            .as_object_mut()
+            .unwrap()
+            .remove("cpu_compilation")
+            .unwrap();
+        assert_eq!(stats["failure"], Value::Null);
+        // With `on` this run mostly ends before a function is ready.
+        assert!(mode == "on" || stats["instructions"].as_u64() > Some(100_000));
+        assert_eq!(compiled, interpreted);
+    }
 }
 
 #[test]
@@ -911,7 +937,7 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     let exact_text = std::fs::read_to_string(&exact).unwrap();
     let text = std::fs::read_to_string(&fast).unwrap();
     assert!(!exact_text.contains("timing"));
-    assert_eq!(text.lines().nth(4), Some("timing fast 4"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 5"));
 
     for extra in [&[][..], &["--roundtrip-after", "2"]] {
         let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
@@ -930,13 +956,16 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let later = text.replacen("timing fast 4", "timing fast 5", 1);
+    let earlier = text.replacen("timing fast 5", "timing fast 4", 1);
+    let earlier = scratch.file("earlier.movie", earlier.as_bytes());
+    let later = text.replacen("timing fast 5", "timing fast 6", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
-        (fast.as_str(), &[][..], "fast 4", "exact 1"),
-        (&exact, &["--fast"], "exact 1", "fast 4"),
-        (later.to_str().unwrap(), &["--fast"], "fast 5", "fast 4"),
-        (later.to_str().unwrap(), &[], "fast 5", "exact 1"),
+        (fast.as_str(), &[][..], "fast 5", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 5"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 4", "fast 5"),
+        (later.to_str().unwrap(), &["--fast"], "fast 6", "fast 5"),
+        (later.to_str().unwrap(), &[], "fast 6", "exact 1"),
     ] {
         let saved = path("refused.state");
         let state_out = format!("4={saved}");
@@ -3190,7 +3219,7 @@ fn a_timed_trace_checks_the_requested_profile_and_the_switch() {
 
         // A different requested rule version with the very same rows.
         let mut later = timing.clone();
-        later["requested"]["version"] = 5.into();
+        later["requested"]["version"] = (profile["version"].as_u64().unwrap() + 1).into();
         std::fs::write(&trace, format!("{later}\n{rows}")).unwrap();
         refused(engine);
 

@@ -12,18 +12,34 @@ const RESEARCH: &str = "research/pinch64-hybrid/Cargo.toml";
 
 pub fn interpreter() -> Result<()> {
     passed(test(&["-p", "pinch64-core", "--lib"]), &[])?;
+    passed(
+        test(&[
+            "-p",
+            "pinch64-core",
+            "--features",
+            "compiled-cpu",
+            "--lib",
+            "reference::fast",
+        ]),
+        &["reference::fast::tests::compiled_words_match_the_exact_step_at_edge_operands"],
+    )?;
     // The same filter matches a rollback case without native RSP support.
     passed(
         test(&[
             "-p",
             "pinch64-headless",
             "--features",
-            "native-rsp",
+            "native-rsp,compiled-cpu",
             "--test",
             "cartridge_run",
+            "--",
             "rsp_",
+            "compile_cpu",
         ]),
-        &["rsp_block_stats_are_opt_in_and_report_generated_execution"],
+        &[
+            "rsp_block_stats_are_opt_in_and_report_generated_execution",
+            "compile_cpu_changes_nothing_but_its_report",
+        ],
     )
 }
 

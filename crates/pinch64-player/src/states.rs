@@ -115,7 +115,10 @@ impl Mounted {
         let mut emptied = now;
         (emptied.0[0], emptied.0[PORTS]) = (PakChoice::NoPak as u8, 0);
         Err(
-            if self == emptied && now.0[0] != PakChoice::Transfer as u8 {
+            if self == emptied
+                && now.0[0] != PakChoice::Transfer as u8
+                && now.0[0] != PakChoice::Mouse as u8
+            {
                 StateResult::TakePakOut
             } else {
                 StateResult::DifferentPaks

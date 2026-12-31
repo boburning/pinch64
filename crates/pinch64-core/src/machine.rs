@@ -245,6 +245,14 @@ pub struct Machine {
     pub(crate) fast: Option<Box<crate::reference::fast::FastState>>,
     /// Host translations of the fast engine, made at its first burst.
     pub(crate) fast_map: Option<Box<crate::reference::fast::PageMap>>,
+    /// Host policy and code: see [`Self::set_cpu_compilation`].
+    #[cfg(feature = "compiled-cpu")]
+    pub(crate) compiled_cpu: Option<
+        Box<(
+            crate::reference::fast::compiled::Compiled,
+            pinch64_native::cpu::Code,
+        )>,
+    >,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -330,6 +338,8 @@ impl Machine {
             engine_since: GuestTime::default(),
             fast: None,
             fast_map: None,
+            #[cfg(feature = "compiled-cpu")]
+            compiled_cpu: None,
         }
     }
 
@@ -353,6 +363,25 @@ impl Machine {
     #[cfg(feature = "native-rsp")]
     pub fn set_native_rsp(&mut self, enabled: bool) {
         self.rsp_blocks.set_enabled(enabled);
+    }
+
+    /// Host policy: whether the fast engine compiles busy CPU functions
+    /// (`compiled-cpu`). Guest behavior is the same either way. A change frees
+    /// the compiled code.
+    #[cfg(feature = "compiled-cpu")]
+    pub fn set_cpu_compilation(&mut self, mode: crate::CpuCompilation) {
+        let now = self.compiled_cpu.as_ref().map(|compiled| compiled.0.mode());
+        if now.unwrap_or_default() != mode {
+            self.compiled_cpu =
+                crate::reference::fast::compiled::Compiled::new(mode, self.ram.len());
+        }
+    }
+
+    /// What compiled CPU code did since it was last turned on.
+    #[cfg(feature = "compiled-cpu")]
+    pub fn cpu_compilation_stats(&self) -> Option<crate::CpuCompilationStats> {
+        let (compiled, code) = self.compiled_cpu.as_deref()?;
+        Some(compiled.stats(code))
     }
 
     /// First returned code publication error that stopped new RSP compilations

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An independent reader for Fast v4 evidence. In particular do not source
+//! An independent reader for Fast v5 evidence. In particular do not source
 //! the expected contract from the engine under test. Checkpoint replay is
 //! untimed. The separate unrecorded control only supplies host timing.
 
@@ -14,7 +14,7 @@ pub use requests::share_from_request;
 const THRESHOLD: u64 = 95;
 
 pub fn contract() -> Value {
-    json!({"drawing_percent":100,"timing":{"name":"fast","version":4,"costs":{
+    json!({"drawing_percent":100,"timing":{"name":"fast","version":5,"costs":{
         "burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3,"slice_ticks":3072
     }}})
 }

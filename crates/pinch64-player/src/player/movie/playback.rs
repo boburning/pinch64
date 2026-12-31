@@ -99,6 +99,9 @@ fn parse(text: &str) -> Result<Movie, MovieStatus> {
     if movie.core() != schema {
         return Err(WrongVersion);
     }
+    if movie.devices().mouse.is_some() {
+        return Err(Mouse);
+    }
     if movie.drive().is_some()
         || movie.devices() != &Default::default()
         || movie.voice().is_some()
@@ -149,6 +152,9 @@ impl Playback {
         let dir = root.join(number.to_string());
         if !plain(root, true) || !plain(&dir, true) {
             return Err(Unreadable);
+        }
+        if game.machine().mouse_port().is_some() {
+            return Err(Mouse);
         }
         let bytes = read(dir.join("input.movie"), MAX_BYTES)?;
         let movie = parse(std::str::from_utf8(&bytes).map_err(|_| Damaged)?)?;

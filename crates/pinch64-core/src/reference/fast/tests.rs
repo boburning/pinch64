@@ -7,6 +7,8 @@
 use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
 use super::*;
 
+#[cfg(feature = "compiled-cpu")]
+mod changed_code;
 mod snapshot;
 
 const RAM: usize = 0x40000;
@@ -362,6 +364,8 @@ struct Bench {
     rsp_runs: bool,
     /// Whether stores through KSEG0 wait in the data cache.
     cached: bool,
+    #[cfg(feature = "compiled-cpu")]
+    compiled: Option<Box<(compiled::Compiled, pinch64_native::cpu::Code)>>,
 }
 
 /// The guest's caches, and what the RSP has not reached.
@@ -390,7 +394,46 @@ impl Bench {
             posts: 0,
             rsp_runs: false,
             cached: true,
+            #[cfg(feature = "compiled-cpu")]
+            compiled: None,
         }
+    }
+
+    /// Compile code at these addresses, and run it from the next burst on
+    /// wherever RDRAM holds it. Does nothing without the feature.
+    fn compile(&mut self, code: &[(u32, &[u32])]) {
+        #[cfg(feature = "compiled-cpu")]
+        {
+            let compiled = self.compiled.get_or_insert_with(|| {
+                compiled::Compiled::new(crate::CpuCompilation::Check, RAM).expect("it is on")
+            });
+            for &(start, words) in code {
+                compiled.0.compile(&mut compiled.1, start, words);
+            }
+        }
+        #[cfg(not(feature = "compiled-cpu"))]
+        let _ = code;
+    }
+
+    /// Take over the compiled code of another.
+    #[cfg_attr(not(feature = "compiled-cpu"), expect(unused_variables))]
+    fn take_compiled(&mut self, other: &mut Self) {
+        #[cfg(feature = "compiled-cpu")]
+        {
+            self.compiled = other.compiled.take();
+        }
+    }
+
+    /// Everything but a burst's own stores may have changed RDRAM. Returns how
+    /// many instructions compiled code has completed.
+    #[cfg_attr(not(feature = "compiled-cpu"), expect(unused_variables))]
+    fn load(&mut self, ram: &[u8]) -> u64 {
+        #[cfg(feature = "compiled-cpu")]
+        if let Some((compiled, code)) = self.compiled.as_deref_mut() {
+            compiled.begin(code, ram, &mut [u64::MAX], &[(0, 0)]);
+            return compiled.stats.instructions;
+        }
+        0
     }
 
     fn caches(&self) -> Caches {
@@ -447,6 +490,12 @@ impl Bench {
             publish: None,
             turn: None,
             rounds: Rounds::new(left),
+            #[cfg(feature = "compiled-cpu")]
+            compiled: burst::Use::new(
+                self.compiled
+                    .as_deref_mut()
+                    .map(|(compiled, code)| (compiled, &*code)),
+            ),
         };
         let end = burst.run();
         let fills = (burst.fills + burst.data_fills).cast_signed();
@@ -494,6 +543,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
 /// and the time it takes with [`check_time`].
 /// Returns whether it ran to its end without an exception.
 fn compare(bench: &mut Bench, rng: &mut Rng, first: &Probe, words: &[u32]) -> bool {
+    bench.load(&first.ram);
     let mut fast = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
@@ -859,18 +909,30 @@ fn against_the_exact_step(floats: bool, programs: u32, runs: u32) {
         entries.push((at, words.clone()));
         at += 4 * words.len() as u32 + 0x40;
     }
-    let mut bench = Bench::new();
-    let mut finished = 0;
-    for _ in 0..runs {
-        for (at, words) in &entries {
-            let first = start(&mut rng, &ram, *at);
-            finished += u32::from(compare(&mut bench, &mut rng, &first, words));
+    let code: Vec<_> = entries
+        .iter()
+        .map(|(at, words)| (*at, words.as_slice()))
+        .collect();
+    let mut compiled = Bench::new();
+    compiled.compile(&code);
+    let mut ran = Vec::new();
+    for mut bench in [Bench::new(), compiled] {
+        let mut finished = 0;
+        for _ in 0..runs {
+            for &(at, words) in &code {
+                let first = start(&mut rng, &ram, at);
+                finished += u32::from(compare(&mut bench, &mut rng, &first, words));
+            }
         }
+        assert!(
+            finished > programs * runs / 4,
+            "most programs reach their end"
+        );
+        ran.push(bench.load(&ram));
     }
-    assert!(
-        finished > programs * runs / 4,
-        "most programs reach their end"
-    );
+    // The interpreter runs the rest, up to the next branch or jump.
+    let least = u64::from(4 * programs * runs);
+    assert!(ran[1] > least || !cfg!(feature = "compiled-cpu"), "{ran:?}");
 }
 
 #[test]
@@ -963,6 +1025,52 @@ fn at_a_word(word: u32, status: u32) -> Machine {
     machine.fast = Some(Box::new(FastState::new(machine.cpu.time)));
     machine.fast_state().slice_end = SLICE;
     machine
+}
+
+#[test]
+fn mask_store_cannot_hide_a_syncfull_already_due_in_this_slice() {
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    };
+    for tick in [120, 121, 200] {
+        // SW clears the DP mask. Start with IP2 enabled and no known DP edge.
+        let mut machine = at_a_word(i(0x2b, 8, 9, 12), IE | 1 << 10);
+        machine.cpu.gpr[8] = 0xffff_ffff_a430_0000;
+        machine.cpu.gpr[9] = 0x400;
+        let mut mi = crate::mi::MipsInterface::default();
+        assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x800));
+        machine.mi = Some(mi);
+        machine.dp = Some(Default::default());
+        machine.ram[..8].copy_from_slice(&0x2900_0000_0000_0000_u64.to_be_bytes());
+        // RSP writes END at tick 1. The one SyncFull takes 4 + 116 ticks.
+        let mut rsp = crate::rsp::Rsp::default();
+        rsp.enable_cpu_clock();
+        let words = [i(ADDIU, 0, 5, 8), 0x4085_4800, 0x0000_000d];
+        for (at, word) in (0x0400_1000..).step_by(4).zip(words) {
+            assert!(rsp.write_local_word(PhysicalAddress(at), word));
+        }
+        assert!(rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 5));
+        machine.rsp = Some(rsp);
+        machine.cpu.time = crate::GuestTime::from_ticks(tick);
+        let (exit, retired) = machine.run_fast(&request, 0);
+        let mask = machine
+            .mi
+            .as_ref()
+            .unwrap()
+            .read_word(PhysicalAddress(0x0430_000c), 0);
+        if tick < 121 {
+            assert_eq!(mask, Some(0));
+            assert_eq!(retired, 1);
+            assert!(!machine.rcp_interrupt_requested());
+        } else {
+            assert_eq!(exit, Some(ExecutionExit::InterruptDelivered));
+            assert_eq!(mask, Some(0x20));
+            assert_eq!(retired, 0);
+            assert!(machine.rcp_interrupt_requested());
+        }
+    }
 }
 
 /// A burst runs moves of Status as the exact step does.
@@ -1562,11 +1670,13 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
     let state = FastState::new(now);
     machine.fast = Some(Box::new(state.clone()));
     assert_eq!(decode(&machine), Ok(()));
-    machine.fast = Some(Box::new(FastState {
-        profile: PROFILE + 1,
-        ..state.clone()
-    }));
-    assert_eq!(decode(&machine), Err(crate::m1::SnapshotError::OtherTiming));
+    for profile in [PROFILE - 1, PROFILE + 1] {
+        machine.fast = Some(Box::new(FastState {
+            profile,
+            ..state.clone()
+        }));
+        assert_eq!(decode(&machine), Err(crate::m1::SnapshotError::OtherTiming));
+    }
     let damaged = [
         FastState {
             data: vec![0; DATA_LINES - 1],
@@ -1663,8 +1773,18 @@ fn check_loop_from(
     let mut last = End::Time;
     let mut first = first.clone();
     write(&mut first.ram, CODE, words);
-    for time in times {
+    let mut kept = bench();
+    kept.compile(&[(CODE, words)]);
+    let times = times.into_iter().flat_map(|time| {
+        let ways = 1 + usize::from(cfg!(feature = "compiled-cpu"));
+        [(time, false), (time, true)].into_iter().take(ways)
+    });
+    for (time, compiles) in times {
         let (mut whole, mut steps) = (bench(), bench());
+        if compiles {
+            whole.take_compiled(&mut kept);
+            whole.load(&first.ram);
+        }
         let (mut fast, mut slow) = (first.clone(), first.clone());
         let (end, count, left) = whole.burst(&mut fast, time);
         last = end;
@@ -1691,6 +1811,9 @@ fn check_loop_from(
         assert!(whole.fetched == steps.fetched && whole.data == steps.data);
         assert!(whole.caches().posted == steps.caches().posted, "{names}");
         assert_eq!(whole.written, steps.written);
+        if compiles {
+            kept.take_compiled(&mut whole);
+        }
     }
     last
 }
@@ -2540,6 +2663,144 @@ fn a_wait_for_a_dpc_status_bit_ends_when_the_bit_changes() {
         assert!(noted.copied().all(|word| word != Some(0)), "{bit:x}");
         for slice in [100, 3_000, 60_000] {
             assert!(run(slice) == stepped, "{bit:x} {slice}");
+        }
+    }
+}
+
+/// Each integer word that is compiled, with operands at the edges of what it
+/// treats alike. Random operands seldom meet these.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_words_match_the_exact_step_at_edge_operands() {
+    let values = [
+        0,
+        1,
+        2,
+        31,
+        32,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        0xffff_ffff_8000_0000,
+        0xffff_ffff_ffff_8000,
+        u64::MAX,
+        i64::MAX as u64,
+        i64::MIN as u64,
+        0x0123_4567_89ab_cdef,
+    ];
+    let mut words = Vec::new();
+    for function in [
+        0x04, 0x06, 0x07, 0x14, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a,
+        0x2b, 0x2d, 0x2f,
+    ] {
+        words.push(r(function, 5, 6, 7, 0));
+        words.push(r(function, 5, 6, 0, 0));
+    }
+    words.extend((0x18..0x20).map(|function| r(function, 5, 6, 0, 0)));
+    words.extend([
+        r(0x34, 5, 6, 0, 0),
+        r(0x11, 5, 0, 0, 0),
+        r(0x13, 5, 0, 0, 0),
+    ]);
+    words.extend([r(0x10, 0, 0, 7, 0), r(0x12, 0, 0, 7, 0)]);
+    for function in [0, 2, 3, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f] {
+        words.extend([0, 1, 31].map(|shift| r(function, 0, 6, 7, shift)));
+    }
+    for op in [8, 9, 10, 11, 12, 13, 14, 25] {
+        words.extend([0, 1, 0x7fff, 0x8000, 0xffff].map(|value| i(op, 5, 7, value)));
+    }
+    words.extend([0, 1, 0x7fff, 0x8000].map(|value| i(15, 0, 7, value)));
+    // Each branch to its second word, to add 1 or not in the slot.
+    let mut branches: Vec<_> = [4, 5, 0x14, 0x15].map(|op| i(op, 5, 6, 3)).to_vec();
+    branches.extend([6, 7, 0x16, 0x17].map(|op| i(op, 5, 0, 3)));
+    branches.extend([0, 1, 2, 3, 0x10, 0x11, 0x12, 0x13].map(|rt| i(1, 5, rt, 3)));
+
+    let mut code = Vec::new();
+    let idle = |at: u32| 2 << 26 | at >> 2 & 0x03ff_ffff;
+    for (index, &word) in words.iter().chain(&branches).enumerate() {
+        let at = CODE + 0x20 * index as u32;
+        let program = if index < words.len() {
+            vec![word, idle(at + 4), 0]
+        } else {
+            let add = i(ADDIU, 7, 7, 1);
+            vec![word, add, idle(at + 8), 0, idle(at + 16), 0]
+        };
+        code.push((at, program));
+    }
+    let mut first = blank(CODE);
+    for (at, words) in &code {
+        write(&mut first.ram, *at, words);
+    }
+    let mut bench = Bench::new();
+    let functions: Vec<_> = code.iter().map(|(at, words)| (*at, &words[..])).collect();
+    bench.compile(&functions);
+    let before = bench.load(&first.ram);
+    let mut retired = 0;
+    for (at, words) in functions {
+        first.pc = at as i32 as u64;
+        for a in values {
+            for b in values {
+                (first.gpr[5], first.gpr[6]) = (a, b);
+                (first.hi, first.lo) = (a, b);
+                let mut fast = first.clone();
+                let (end, count, _) = bench.burst(&mut fast, 1000);
+                retired += count as u64;
+                let mut exact = first.clone();
+                let report = exact.run_exact(count as u64);
+                assert_eq!(report.retired, count as u64);
+                assert!(fast == exact, "{:08x} of {a:x} and {b:x}", words[0]);
+                // An overflow or trap is for the exact step.
+                assert!(end == End::Idle || end == End::Step && count == 0);
+            }
+        }
+    }
+    let compiled = bench.load(&first.ram) - before;
+    assert!(compiled >= retired - 1000, "{compiled} of {retired}");
+}
+
+/// Addresses that cross 0x8000_0000 are not the extension of their low halves.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_addresses_keep_all_their_bits() {
+    let nops = [0; 4];
+    let end = 0x7fff_fff0;
+    let link = 3 << 26 | 0x0fff_f000 >> 2;
+    let (up, past) = (i(4, 0, 0, 0x40), 0x8000_0000);
+    let cases: [(u32, [u32; 4], i64, u64, u64); 4] = [
+        (
+            0x8000_0000,
+            [i(4, 0, 0, 0xfff0), 0, 0, 0],
+            2,
+            0xffff_ffff_7fff_ffc4,
+            0,
+        ),
+        (end, nops, 4, past, 0),
+        (end, [up, 0, 0, 0], 2, 0x8000_00f4, 0),
+        (end, [0, 0, link, 0], 4, 0x7fff_f000, past),
+    ];
+    for (at, words, time, pc, returns) in cases {
+        for compiles in [false, true] {
+            let mut bench = Bench::new();
+            let mut probe = blank(at);
+            if at == end {
+                bench.map[at as usize >> 12] = 0x3000;
+                write(&mut probe.ram, 0x3ff0, &words);
+            } else {
+                write(&mut probe.ram, at, &words);
+            }
+            if compiles {
+                bench.compile(&[(at, &words)]);
+            }
+            let before = bench.load(&probe.ram);
+            let (_, count, _) = bench.burst(&mut probe, time + FILL);
+            let compiled = bench.load(&probe.ram) - before;
+            assert_eq!(count, time, "{at:x}");
+            assert_eq!(compiled, if compiles { count as u64 } else { 0 });
+            assert_eq!(
+                (probe.pc, probe.gpr[31]),
+                (pc, returns),
+                "{at:x} {compiles}"
+            );
         }
     }
 }
