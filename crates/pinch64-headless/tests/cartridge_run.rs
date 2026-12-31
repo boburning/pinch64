@@ -3193,7 +3193,7 @@ fn a_timed_trace_checks_the_requested_profile_and_the_switch() {
 
         // A different requested rule version with the very same rows.
         let mut later = timing.clone();
-        later["requested"]["version"] = 5.into();
+        later["requested"]["version"] = (profile["version"].as_u64().unwrap() + 1).into();
         std::fs::write(&trace, format!("{later}\n{rows}")).unwrap();
         refused(engine);
 
