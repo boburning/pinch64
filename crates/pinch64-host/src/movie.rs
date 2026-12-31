@@ -7,7 +7,7 @@
 //! pinch64-movie 2
 //! core SHA256
 //! render off|1|2
-//! cartridge save KIND television ntsc|pal clock no|yes
+//! cartridge save KIND television ntsc|pal|mpal clock no|yes
 //! timing NAME VERSION
 //! program SHA256
 //! start boot ...
@@ -107,9 +107,7 @@
 
 use crate::cheats::Cheats;
 use crate::script::{Script, Start};
-use pinch64_core::{
-    BootTelevision, CartridgeImage, FlashModel, SaveDevice, TimingProfile, Utterance,
-};
+use pinch64_core::{CartridgeImage, FlashModel, SaveDevice, Television, TimingProfile, Utterance};
 
 /// The first line of a version 2 movie.
 pub const HEADER: &str = "pinch64-movie 2";
@@ -142,8 +140,8 @@ impl std::fmt::Display for Render {
 pub struct Cartridge {
     /// The save board's device and capacity in bytes, if the image has one.
     pub save: Option<(SaveDevice, usize)>,
-    /// Whether the boot code reports a PAL television.
-    pub pal: bool,
+    /// The effective boot television.
+    pub television: Television,
     /// Whether a Joybus real-time clock is fitted.
     pub clock: bool,
 }
@@ -153,21 +151,17 @@ impl Cartridge {
     pub fn of(image: &CartridgeImage) -> Self {
         Self {
             save: image.save_board().map(|board| (board.device, board.bytes)),
-            // Name every television so that a new one needs its own spelling.
-            pal: match image.boot_television() {
-                BootTelevision::PalDestination => true,
-                BootTelevision::NtscDefault | BootTelevision::NtscRegionFree => false,
-            },
+            television: image.boot_television().console(),
             clock: image.has_joybus_clock(),
         }
     }
 
     /// The line for a console booted with a 64DD and no cartridge: no save
     /// board and no clock, on the television the console booted with.
-    pub fn disk_drive_alone(pal: bool) -> Self {
+    pub fn disk_drive_alone(television: Television) -> Self {
         Self {
             save: None,
-            pal,
+            television,
             clock: false,
         }
     }
@@ -203,9 +197,10 @@ impl Cartridge {
             }
             _ => return None,
         };
-        let pal = match television {
-            "ntsc" => false,
-            "pal" => true,
+        let television = match television {
+            "ntsc" => Television::Ntsc,
+            "pal" => Television::Pal,
+            "mpal" => Television::Mpal,
             _ => return None,
         };
         let clock = match clock {
@@ -213,7 +208,11 @@ impl Cartridge {
             "yes" => true,
             _ => return None,
         };
-        let cartridge = Self { save, pal, clock };
+        let cartridge = Self {
+            save,
+            television,
+            clock,
+        };
         (cartridge.to_string() == line).then_some(cartridge)
     }
 }
@@ -232,7 +231,7 @@ impl std::fmt::Display for Cartridge {
                 write!(f, "flashram-mx29l1100-{bytes}")
             }
         }?;
-        let television = if self.pal { "pal" } else { "ntsc" };
+        let television = self.television.name();
         let clock = if self.clock { "yes" } else { "no" };
         write!(f, " television {television} clock {clock}")
     }
@@ -588,7 +587,7 @@ impl Movie {
             _ => return Err("line 3 is not `render off`, `render 1` or `render 2`".to_owned()),
         };
         let cartridge = lines.next().and_then(Cartridge::parse).ok_or(
-            "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal clock no|yes`",
+            "line 4 is not `cartridge save none|eeprom-BYTES|sram-BYTES|flashram-MODEL-BYTES television ntsc|pal|mpal clock no|yes`",
         )?;
         let timing = match lines.next_if(|line| line.starts_with("timing ")) {
             Some(line) => Some(Timing::parse(line).ok_or(
@@ -1158,7 +1157,7 @@ mod tests {
     const DIGEST: &str = "87dbc3d1060a5c16d8dfaf64ff2043d93ecdc05b828d05b96052b4cf96daad99";
     const CART: Cartridge = Cartridge {
         save: Some((SaveDevice::Eeprom, 512)),
-        pal: false,
+        television: Television::Ntsc,
         clock: false,
     };
 
@@ -1838,7 +1837,15 @@ mod tests {
             (
                 Cartridge {
                     save: None,
-                    pal: true,
+                    television: Television::Mpal,
+                    clock: false,
+                },
+                "cartridge save none television mpal clock no",
+            ),
+            (
+                Cartridge {
+                    save: None,
+                    television: Television::Pal,
                     clock: false,
                 },
                 "cartridge save none television pal clock no",
@@ -1846,7 +1853,7 @@ mod tests {
             (
                 Cartridge {
                     save: Some((SaveDevice::Sram, 98304)),
-                    pal: false,
+                    television: Television::Ntsc,
                     clock: true,
                 },
                 "cartridge save sram-98304 television ntsc clock yes",
@@ -1854,7 +1861,7 @@ mod tests {
             (
                 Cartridge {
                     save: Some((SaveDevice::FlashRam(FlashModel::Matsushita), 131072)),
-                    pal: false,
+                    television: Television::Ntsc,
                     clock: false,
                 },
                 "cartridge save flashram-matsushita-131072 television ntsc clock no",
@@ -1862,7 +1869,7 @@ mod tests {
             (
                 Cartridge {
                     save: Some((SaveDevice::FlashRam(FlashModel::Mx29l1100), 131072)),
-                    pal: true,
+                    television: Television::Pal,
                     clock: false,
                 },
                 "cartridge save flashram-mx29l1100-131072 television pal clock no",
@@ -1892,7 +1899,7 @@ mod tests {
             "cartridge save eeprom-0 television ntsc clock no",
             "cartridge save eeprom television ntsc clock no",
             "cartridge save flashram-131072 television ntsc clock no",
-            "cartridge save none television mpal clock no",
+            "cartridge save none television pal-m clock no",
             "cartridge save none television ntsc clock maybe",
             "cartridge save none television ntsc",
             "cartridge save none  television ntsc clock no",

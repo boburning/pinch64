@@ -209,7 +209,7 @@ fn count_wait_respects_an_odd_count_origin_and_timer_deadline() {
 
 #[test]
 fn count_wait_services_the_vi_deadline_before_the_slot() {
-    let mut vi = Vi::cartridge(false);
+    let mut vi = Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2); // Enable VI.
     vi.write(3, 2); // Interrupt on line 1.
     vi.write(6, 0x20d); // Progressive NTSC field.

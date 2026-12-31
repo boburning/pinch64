@@ -852,6 +852,7 @@ fn play_in(
             source_digest: session.cartridge_sha256(),
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
+            television: Some(session.machine().television()),
             expansion_active: session.hardware().expansion_pak,
             changed_boot_code: session.has_changed_boot_code(),
             may_be_cut_off: session.may_be_cut_off() && machine.patch.is_none(),

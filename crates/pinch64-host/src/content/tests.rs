@@ -63,6 +63,20 @@ pub(super) fn ready(path: &Path) -> CartridgeImage {
 }
 
 #[test]
+fn mpal_auto_keeps_memory_overrides_separate() {
+    let mut bytes = game();
+    bytes[0x3e] = b'B';
+    for request in [None, Some(false), Some(true)] {
+        let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let plan = LaunchHardware::for_play(&image, request, false);
+        assert_eq!(plan.television_description(), "PAL-M (header destination)");
+        assert_eq!(plan.hardware.expansion_pak, request.unwrap_or(true));
+        let session = CartridgeSession::boot_image(image, None, plan.hardware, None).unwrap();
+        assert_eq!(session.machine().observe_cpu().register(20), Some(2));
+    }
+}
+
+#[test]
 fn canonical_identity_hardware_and_save_match_raw_across_byte_orders() {
     let scratch = Scratch::new();
     let canonical = game();

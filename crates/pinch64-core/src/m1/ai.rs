@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crate::{PhysicalAddress, dp::DmaSpan, ri::RdramMap};
 
-use super::{CPU_HZ, NTSC_VIDEO_HZ, PAL_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
+use super::{CPU_HZ, NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
 const MAX_DMA_BYTES: usize = 0x3fff8;
 const CARRY_PAGE_BYTES: usize = 0x2000;
@@ -91,14 +91,14 @@ pub(crate) struct Ai {
 }
 
 impl Ai {
-    pub(crate) fn cartridge(pal: bool) -> Self {
+    pub(crate) fn cartridge_clock(&self) -> Option<u32> {
+        self.cartridge.as_ref().map(|fifo| fifo.clock_hz)
+    }
+
+    pub(crate) fn cartridge(tv: crate::Television) -> Self {
         Self {
             cartridge: Some(CartridgeFifo {
-                clock_hz: if pal {
-                    PAL_VIDEO_HZ
-                } else {
-                    NTSC_VIDEO_HZ as u32
-                },
+                clock_hz: tv.clock_hz(),
                 queued: None,
                 samples_before_active: 0,
                 interrupt: false,
@@ -669,9 +669,9 @@ mod tests {
             assert!(ai.write(4, 16, 0, layout)); // four frames
             assert!(ai.write(8, 1, 0, layout)); // starts at tick 1
         };
-        let mut kept = Ai::cartridge(true);
+        let mut kept = Ai::cartridge(crate::Television::Pal);
         start(&mut kept);
-        let mut plain = Ai::cartridge(true);
+        let mut plain = Ai::cartridge(crate::Television::Pal);
         start(&mut plain);
         // ceil(n * 8 * 93,750,000 / 49,656,530) = 16, 31 ticks after the start.
         assert!(kept.write(0x10, 3, 5, layout));
@@ -709,7 +709,7 @@ mod tests {
     fn due_matches_state_changes_and_a_fresh_deadline() {
         let ram = vec![0x11; 0x4000];
         let layout = RdramMap::Linear(ram.len());
-        let mut ai = Ai::cartridge(false);
+        let mut ai = Ai::cartridge(crate::Television::Ntsc);
         let encoded = |ai: &Ai| {
             let mut bytes = Vec::new();
             ai.encode_cartridge(&mut bytes);
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn empty_cartridge_entry_completes_with_dma_gated() {
         let layout = RdramMap::Linear(0);
-        let mut ai = Ai::cartridge(false);
+        let mut ai = Ai::cartridge(crate::Television::Ntsc);
         assert!(ai.write(0, 0x0080_0000, 0, layout));
         assert!(ai.write(4, 0, 0, layout));
         assert_eq!(ai.read(0x0c), Some(0x4110_0000));
@@ -789,7 +789,7 @@ mod tests {
         let mut ram = vec![0; 0x5000];
         ram[0x4400..0x4408].copy_from_slice(&[0, 0x12, 0, 0x34, 0, 0x56, 0, 0x78]);
         let layout = RdramMap::Linear(ram.len());
-        let mut ai = Ai::cartridge(false);
+        let mut ai = Ai::cartridge(crate::Television::Ntsc);
         assert!(ai.write(8, 1, 0, layout));
         assert!(ai.write(0, 0x1ff8, 0, layout));
         assert!(ai.write(4, 8, 0, layout));
@@ -861,7 +861,7 @@ mod tests {
         let mut ram = vec![0; 0x1000];
         ram[0x400..0x410].copy_from_slice(&[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8]);
         let layout = RdramMap::Linear(ram.len());
-        let mut ai = Ai::cartridge(false);
+        let mut ai = Ai::cartridge(crate::Television::Ntsc);
         assert!(ai.write(0x10, 0, 0, layout)); // one VI clock per sample
         assert!(ai.write(8, 1, 0, layout));
         assert!(ai.write(0, 0x400, 0, layout));

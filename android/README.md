@@ -146,8 +146,9 @@ APK. Record which one you actually ran.
 2. Record a named scene and a repeatable input with an observable result.
    Touch one control at a time. Arrows move the stick. A, B, Z and Start
    cover the initial route. Check actual sound by [listening or assessing
-   the real output](../docs/TESTING.md#compatibility-evidence-levels). Write counts cannot
-   establish audibility.
+   the real output](../docs/TESTING.md#compatibility-evidence-levels).
+   If sound breaks up, [check the speaker signal](#check-the-speaker-signal).
+   Write counts cannot establish audibility.
 3. Press Home during play and return. Compare the suspension and resume
    ticks and verify that input works afterwards. Look for both loss and
    recreation of the surface. Also rotate and check the controls and
@@ -175,6 +176,45 @@ Cartridge saves and cards are independent. Keep the
 together. This build has no manual card selection, recovery UI, other
 accessories, in-game diagnostic snapshots or process-death recovery.
 Use the APK only with isolated test progress.
+
+### Check the speaker signal
+
+Some Android 17 builds expose a [power meter](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-17.0.0_r1/media/libaudiohal/impl/StreamPowerLog.h#71)
+on the speaker output stream. Use it to check whether the game signal
+reaches Android's audio hardware interface. The meter cannot tell
+whether the loudspeaker made sound or how it sounded.
+
+1. Hold the [device lease](#optional-usb-smoke-check). Leave the volume
+   unchanged. In the selected USB shell, take pairs of `dumpsys audio`
+   and `dumpsys media.audio_flinger` readings a few seconds apart.
+   Bracket each reading with the phone's wall time and uptime. Reject
+   clock jumps. Keep diagnostics private and report only aggregate results.
+2. Choose a steady scene and let touch sounds drain. Leave the phone
+   untouched throughout each pair of readings. The speaker stream is
+   shared. Snapshots and playback history can miss brief sounds,
+   including [system effects](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r1/services/core/java/com/android/server/audio/AudioService.java#2181).
+   Discard intervals with any known competing sound or interruption.
+   Check the playback history and match the game's PID, UID, session
+   and port to the sole active track. Require unmuted playback, stable
+   gain and a speaker-only route. Check that writes and frames advance
+   on the same output thread. After Home and return, identify the track
+   again before comparing levels.
+3. Under that thread's `Hal stream dump`, use only fresh timestamped rows
+   of the 50 ms [signal power history](https://android.googlesource.com/platform/system/media/+/refs/tags/android-17.0.0_r1/audio_utils/PowerLog.cpp#59)
+   from the second reading. Keep row timestamps inside the gap between
+   readings, leaving room for up to ten values per row. Ignore the graph,
+   sums and overlapping one-second history. Android compresses silence.
+   Entry counts cannot measure continuous playback.
+4. Compare the changing levels in dBFS with idle, background and closed
+   readings after audio drains. Expect no active tracks or fresh
+   speaker signal in those controls. Missing or ambiguous evidence is
+   inconclusive. Measure speed and underruns in a separate undisturbed
+   interval as in [Reading a run](#reading-a-run).
+
+For a positive control, the [two-save probe](#check-both-ordinary-saves)
+feeds a [constant stereo pair](../crates/pinch64-desktop/examples/player-probe.rs)
+of 1/8 and 1/4 full scale. Its mean power is −14.1 dBFS before gain.
+Allow for mixer gain when checking for a steady level.
 
 ### Check both ordinary saves
 

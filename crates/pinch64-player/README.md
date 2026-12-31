@@ -6,6 +6,45 @@ the shared Rust service, files it writes and observations the desktop
 report can support. Keep profiles local. Use a new, isolated profile and
 authored inputs to reproduce a problem.
 
+## Verify a solo movie
+
+The [solo recorder](src/player/movie.rs) uses the shared movie v2 format.
+It binds the normalized game, launch hardware, clock, engine timing,
+renderer scale and core schema. It samples all four ports after button
+repeats and waits for drawing and readback before recording each digest.
+The verifier compares guest PCM before mixing and every new picture,
+including during fast-forward. The worker holds at most 18,000 requests
+and writes at most 9 MiB of movie text. Starting media are separate.
+A Transfer Pak timer can keep a partial second across restart that its
+file identity cannot express, so all Transfer Paks are refused.
+
+Build the headless verifier from the same revision. For a Fast run with
+8 MiB of memory, standard resolution, a save and a Controller Pak in port 1,
+use the files in the numbered movie folder. Supply the same game separately.
+
+```sh
+pinch64 cartridge run --movie input.movie --render --fast --expansion-pak \
+  --save start.sav --controller-pak port1.mpk --format json GAME.z64
+```
+
+Follow the movie header. Omit `--fast` for Exact, add `--render-scale 2`
+for `render 2` and use `--expansion-pak` and `--buffered-eeprom` only when
+named on the start line. Omit absent media. Use `--port-controller-pak 2=port2.mpk`
+for a card on port 2, likewise for 3 and 4. Use `--rumble-pak` for port 1
+or `--port-rumble-pak 4` for port 4. No output save options are needed.
+Check for `movie.result` equal to `complete` and a matching final digest.
+See [Movies](../../docs/TESTING.md#movies) for compatibility and divergence.
+
+On Linux with Vulkan and SDL build inputs, run the authored SRAM and
+controller probe through the actual worker and a separate verifier process.
+Use the same isolated Cargo target directory for both commands.
+
+```sh
+cargo build --locked --profile test -p pinch64-headless --features rdp,native-rsp --bin pinch64
+PINCH64_MOVIE_VERIFIER="${CARGO_TARGET_DIR:-target}/debug/pinch64" \
+  cargo test --locked -p pinch64-player --lib solo_movies -- --ignored --nocapture
+```
+
 ## Who owns a request
 
 [Player](src/player.rs) accepts commands and publishes observations.

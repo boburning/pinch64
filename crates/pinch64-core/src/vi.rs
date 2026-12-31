@@ -21,7 +21,7 @@ pub(crate) const REGISTER_COUNT: usize = 14;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Vi {
-    clock_hz: u32,
+    pub(crate) clock_hz: u32,
     control: u32,
     origin: u32,
     width: u32,
@@ -156,13 +156,9 @@ struct FieldStart {
 }
 
 impl Vi {
-    pub(crate) fn cartridge(pal: bool) -> Self {
+    pub(crate) fn cartridge(tv: crate::Television) -> Self {
         let mut vi = Self {
-            clock_hz: if pal {
-                m1::PAL_VIDEO_HZ
-            } else {
-                m1::NTSC_VIDEO_HZ as u32
-            },
+            clock_hz: tv.clock_hz(),
             control: 0,
             origin: 0,
             width: 0,
@@ -491,7 +487,7 @@ impl Vi {
     /// field that began at tick 0.
     #[cfg(test)]
     pub(crate) fn showing(control: u32, origin: u32, top: u32, open: bool) -> Self {
-        let mut vi = Self::cartridge(false);
+        let mut vi = Self::cartridge(crate::Television::Ntsc);
         let sides = if open { 0x006c_02ec } else { 0 };
         for (register, value) in [
             (1, origin),
@@ -561,13 +557,21 @@ impl Vi {
 }
 
 impl crate::Machine {
+    /// Effective console, including an explicit IPL3 entry override.
+    pub fn television(&self) -> crate::Television {
+        use crate::Television;
+        match &self.vi {
+            Some(vi) if vi.clock_hz == Television::Mpal.clock_hz() => Television::Mpal,
+            Some(vi) if vi.clock_hz == Television::Pal.clock_hz() => Television::Pal,
+            _ => Television::Ntsc,
+        }
+    }
+
     /// Whether the cartridge VI uses the PAL clock selected at boot.
     /// Direct-load diagnostics use NTSC. Guest VI programming still determines
     /// the actual interval between cartridge fields.
     pub fn uses_pal_video_clock(&self) -> bool {
-        self.vi
-            .as_ref()
-            .is_some_and(|vi| vi.clock_hz == m1::PAL_VIDEO_HZ)
+        self.television() == crate::Television::Pal
     }
 
     /// Mean fields per second as a ratio for a steady cartridge VI mode.
@@ -642,7 +646,7 @@ mod tests {
 
     /// The NTSC raster of Accu64 #1232/#1233 with both windows empty.
     fn ntsc() -> Vi {
-        let mut vi = Vi::cartridge(false);
+        let mut vi = Vi::cartridge(crate::Television::Ntsc);
         for (register, value) in [(6, 525), (7, 3093), (8, 0x0c15_0c15), (0, 0x3202)] {
             vi.write_at(register, value, 0);
         }

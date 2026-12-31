@@ -10,6 +10,7 @@ use crate::guest;
 
 use super::*;
 
+mod movie;
 mod pak_ports;
 
 const FLASH_BYTES: usize = 128 * 1024;
@@ -90,6 +91,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         .left_off(&session, Mounted::new(&session, &progress))
         .ok();
     Active {
+        movie: None,
+        movies: profile.join("movies"),
         presence: [Presence::Empty; gamepad::PORTS],
         session,
         refuse_capture: None,

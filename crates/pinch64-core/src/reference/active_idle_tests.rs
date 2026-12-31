@@ -850,7 +850,7 @@ fn local_rsp_prefix_leaves_the_dma_shuttle_on_its_own_tick() {
 #[test]
 fn local_rsp_prefix_keeps_the_exact_vi_field_time() {
     let mut machine = setup(0, &[IDLE_BRANCH, 0]);
-    let mut vi = crate::vi::Vi::cartridge(false);
+    let mut vi = crate::vi::Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2);
     vi.write(3, 2);
     vi.write(6, 525);
