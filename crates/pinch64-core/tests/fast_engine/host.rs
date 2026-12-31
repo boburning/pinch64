@@ -997,6 +997,49 @@ fn a_field_request_keeps_to_its_budget() {
     }
 }
 
+/// A burst refuses a SPECIAL word with a fixed field set. The step that takes
+/// over gives the plain word's results, in a loop and in a delay slot.
+#[test]
+fn a_special_word_with_a_fixed_field_set_runs_as_the_plain_one_on_both_engines() {
+    const SHIFT: u32 = 31 << 6;
+    let finish = |fixed: u32, start: fn(&[u32]) -> Machine| {
+        let words = [
+            0x3c08_8000, // lui t0, 0x8000
+            0x240a_0190, // addiu t2, zero, 400
+            0x240b_9234, // addiu t3, zero, -28108
+            0xad0b_2010, // sw t3, 0x2010(t0)
+            // loop: consume a load at once, then shift in the delay slot
+            0x8d0c_2010,         // lw t4, 0x2010(t0)
+            0x014c_6816 | fixed, // dsrlv t5, t4, t2
+            0x016d_5826 | fixed, // xor t3, t3, t5
+            0x254a_ffff,         // addiu t2, t2, -1
+            0x1540_fffb,         // bne t2, zero, loop
+            0x01cb_7021 | fixed, // addu t6, t6, t3
+            0,
+        ];
+        let mut machine = start(&words);
+        let budget = 4 + 400 * 6;
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            event_at: None,
+            instruction_budget: budget,
+        });
+        assert_eq!(
+            (report.exit, report.retired),
+            (ExecutionExit::BudgetExhausted, budget)
+        );
+        machine.observe_cpu()
+    };
+    let exact = finish(0, exact_machine);
+    assert_eq!(exact.register(10), Some(0));
+    assert_ne!(exact.register(14), Some(0));
+    let set = finish(SHIFT, exact_machine);
+    assert_eq!((set.registers(), set.time), (exact.registers(), exact.time));
+    for fixed in [0, SHIFT] {
+        assert_eq!(finish(fixed, fast_machine).registers(), exact.registers());
+    }
+}
+
 /// An aligned address must not turn a secondary cache selector into a NOP.
 #[test]
 fn unsupported_cache_stays_at_the_faulting_word_on_both_engines() {

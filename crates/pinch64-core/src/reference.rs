@@ -2559,8 +2559,17 @@ impl Machine {
         left: u64,
         right: u64,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        // The word that decodes, without the fields its operation ignores.
+        let word = if self.cop0.is_some() {
+            crate::integer_ir::plain_special(instruction)
+        } else {
+            instruction
+        };
+        if word != instruction && register_alu(&mut self.cpu.gpr, word, true) {
+            return Ok(InstructionFlow::Sequential);
+        }
         let rd = ((instruction >> 11) & 31) as usize;
-        let shift = (instruction >> 6) & 31;
+        let shift = (word >> 6) & 31;
         let funct = instruction & 63;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         if matches!(
@@ -2574,10 +2583,10 @@ impl Machine {
             return Ok(Self::reserved_instruction(instruction));
         }
         let value = match funct {
-            0x08 if instruction & 0x001f_ffc0 == 0 => {
+            0x08 if word & 0x001f_ffc0 == 0 => {
                 return self.jump(VirtualAddress(left), None, false, unsupported);
             }
-            0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
+            0x09 if word & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
                 return self.jump(VirtualAddress(left), Some(rd), false, unsupported);
             }
             0x0c if self.cop0.is_some() => {
@@ -2586,12 +2595,12 @@ impl Machine {
             0x0d if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Breakpoint));
             }
-            0x0f if self.cop0.is_some() && crate::integer_ir::sync_encoding(instruction) => {
+            0x0f if self.cop0.is_some() && crate::integer_ir::sync_encoding(word) => {
                 // NEC SYNC: the VR4300 already orders its CPU accesses.
                 return Ok(InstructionFlow::Sequential);
             }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
-                let operation = HiLoOperation::decode(instruction).ok_or(unsupported)?;
+                let operation = HiLoOperation::decode(word).ok_or(unsupported)?;
                 return self.execute_hi_lo(operation, rd, left, right, unsupported);
             }
             0x20 | 0x22 | 0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
@@ -2605,7 +2614,7 @@ impl Machine {
                 return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
             }
             0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f => {
-                DoublewordShift::decode(instruction, self.cop0.is_some())
+                DoublewordShift::decode(word, self.cop0.is_some())
                     .ok_or(unsupported)?
                     .evaluate(right, &self.cpu.gpr)
             }

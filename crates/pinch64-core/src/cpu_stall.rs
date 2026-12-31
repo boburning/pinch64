@@ -86,17 +86,18 @@ impl GprRead {
         // Extending the load rule to MFC0 Count followed by BEQ moves
         // the polling loop out of phase in Compare (signalling 2).
         let load = matches!(self, Self::Load);
+        let word = if word >> 26 == 0 {
+            crate::integer_ir::plain_special(word)
+        } else {
+            word
+        };
         match word >> 26 {
             0 => match word & 63 {
                 0 | 2 | 3 => rs == 0 || load,
-                0x0f => load && crate::integer_ir::sync_encoding(word),
-                4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
-                8 => load && word & 0x001f_ffc0 == 0, // JR
-                9 => load && word & 0x001f_07c0 == 0, // JALR
-                0x10..=0x13 | 0x18..=0x1f => {
-                    load && crate::integer_ir::HiLoOperation::decode(word).is_some()
-                }
-                0x30..=0x34 | 0x36 => load, // register trap
+                0x0f => load,
+                4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => true,
+                8 | 9 | 0x10..=0x13 | 0x18..=0x1f => load, // JR, JALR, HI/LO
+                0x30..=0x34 | 0x36 => load,                // register trap
                 _ => crate::integer_ir::DoublewordShift::decode(word, load).is_some(),
             },
             8..=14 | 0x18 | 0x19 => true,

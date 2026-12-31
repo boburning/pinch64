@@ -194,12 +194,12 @@ fn runs_word_shifts_with_full_width_sources_and_masked_counts() {
 }
 
 #[test]
-fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
+fn word_shift_lowering_preserves_portable_restrictions() {
     const NONCANONICAL_SRA: u32 = 0x0009_9103;
-    for (word, portable) in [
-        (0x0029_8100, true),  // SLL with nonzero rs
-        (0x0169_9844, false), // SLLV with nonzero shift field
-        (NONCANONICAL_SRA, true),
+    for word in [
+        0x0029_8100, // SLL with nonzero rs
+        0x0169_9844, // SLLV with nonzero shift field
+        NONCANONICAL_SRA,
     ] {
         let words = [
             0x3c08_a000, // lui t0, $a000
@@ -210,11 +210,7 @@ fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
         let mut bytes = encode(&words);
         bytes.resize(0x200, 0);
         bytes.extend(0x0123_4567_89ab_cdefu64.to_be_bytes());
-        let mut reference = if portable {
-            Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap()
-        } else {
-            Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()
-        };
+        let mut reference = Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap();
         let mut ir = Machine::new(VirtualAddress(0));
         ir.restore(&reference.snapshot());
         let result = ir.run_integer_ir(request(4));
@@ -1276,18 +1272,10 @@ fn sync_with_extra_fields_does_not_shift_into_rd() {
 }
 
 #[test]
-fn sync_preserves_portable_and_noncanonical_decode_boundaries() {
-    for (word, has_cop0) in [
-        (0x0000_000f, false),
-        (0x0000_004f, false),
-        (0x0000_008f, true),
-    ] {
+fn sync_stays_outside_the_portable_profile() {
+    for word in [0x0000_000f, 0x0000_004f] {
         let bytes = encode(&[word]);
-        let mut reference = if has_cop0 {
-            Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()
-        } else {
-            Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap()
-        };
+        let mut reference = Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap();
         let mut mixed = Machine::new(VirtualAddress(0));
         mixed.restore(&reference.snapshot());
         let before = reference.state_digest();
