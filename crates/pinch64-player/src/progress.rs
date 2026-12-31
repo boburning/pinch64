@@ -2575,15 +2575,17 @@ mod tests {
         let scratch = scratch("card-or-sram");
         let profile = scratch.0.join("profile");
         let bytes = [0x43; CONTROLLER_PAK_BYTES];
-        let active = scratch.0.join(format!("{}.sav", "ab".repeat(32)));
-        let history = active.with_added_extension("previous");
-        fs::create_dir(&history).unwrap();
-        let retained = history.join(pinch64_host::previous_save_name(&bytes));
-        for file in [&retained, &active] {
-            fs::write(file, bytes).unwrap();
-            assert_eq!(import_card(&profile, file), Err(ImportError::Cartridge));
-            assert_eq!(fs::read(file).unwrap(), bytes);
-            assert!(!profile.exists());
+        for suffix in ["", "-sram", "-cheats-sram"] {
+            let active = scratch.0.join(format!("{}{suffix}.sav", "ab".repeat(32)));
+            let history = active.with_added_extension("previous");
+            fs::create_dir(&history).unwrap();
+            let retained = history.join(pinch64_host::previous_save_name(&bytes));
+            for file in [&retained, &active] {
+                fs::write(file, bytes).unwrap();
+                assert_eq!(import_card(&profile, file), Err(ImportError::Cartridge));
+                assert_eq!(fs::read(file).unwrap(), bytes);
+                assert!(!profile.exists());
+            }
         }
         let raw = scratch.0.join("my-card.sav");
         fs::write(&raw, bytes).unwrap();

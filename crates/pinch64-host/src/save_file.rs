@@ -48,17 +48,28 @@ pub fn is_tagged(path: &std::path::Path) -> std::io::Result<bool> {
 
 /// The desktop keeps its raw per-game media and recovery copies under
 /// normalized image names. Only the corresponding player owns these files.
-pub fn manual_profile_save(path: &std::path::Path) -> bool {
+pub fn check_external_path(path: &std::path::Path) -> Result<(), String> {
+    if manual_profile_save(path) || path.canonicalize().is_ok_and(|p| manual_profile_save(&p)) {
+        return Err("use the desktop player for manual profile saves".into());
+    }
+    Ok(())
+}
+
+fn manual_profile_save(path: &std::path::Path) -> bool {
     let name = path.file_name().and_then(|s| s.to_str());
     let previous = path
         .parent()
         .and_then(std::path::Path::file_name)
         .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    let previous = previous
+        .as_deref()
         .and_then(|s| s.strip_suffix(".previous"));
     [name, previous].into_iter().flatten().any(manual_name)
 }
 
 fn manual_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     let Some((digest, suffix)) = name.strip_suffix(".sav").and_then(|s| s.split_once('-')) else {
         return false;
     };

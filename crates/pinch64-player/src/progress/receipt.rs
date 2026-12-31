@@ -159,9 +159,10 @@ fn check_card_path(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
         .unwrap_or_default();
     // 32 KiB SRAM has the same length as a card. Only reserve the
     // player's digest-based names, never infer a type from raw bytes.
-    if folder
-        .strip_suffix(".sav.previous")
-        .is_some_and(cartridge_stem)
+    if pinch64_host::save_file::check_external_path(source).is_err()
+        || folder
+            .strip_suffix(".sav.previous")
+            .is_some_and(cartridge_stem)
         || name
             .to_ascii_lowercase()
             .strip_suffix(".sav")

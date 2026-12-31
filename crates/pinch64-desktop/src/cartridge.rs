@@ -1540,6 +1540,7 @@ fn compare_save(file: &std::fs::File, baseline: Option<&[u8]>) -> std::io::Resul
 
 /// The bytes of `path`, or `None` if it does not exist.
 fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    host::save_file::check_external_path(path)?;
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1695,6 +1696,24 @@ mod tests {
             SaveComparison::Changed
         );
         assert_eq!(file.stream_position().unwrap(), 0);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn manual_cartridge_media_cannot_be_remounted_by_the_sdl_player() {
+        let dir =
+            std::env::temp_dir().join(format!("pinch64-console-media-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (suffix, size) in [("flashram", 131072), ("cheats-sram", CONTROLLER_PAK_BYTES)] {
+            let path = dir.join(format!("{}-{suffix}.sav", "ab".repeat(32)));
+            let bytes = vec![0x21; size];
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(read_existing(&path).is_err());
+            assert!(read_pak(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[cfg(any(target_os = "linux", windows))]

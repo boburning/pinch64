@@ -238,3 +238,25 @@ fn raw_manual_desktop_saves_cannot_be_used_as_auto_sram() {
         }
     }
 }
+
+#[test]
+fn manual_sram_cannot_be_mounted_as_a_controller_pak() {
+    let scratch = Scratch::new("console-card");
+    let bytes = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    let rom = scratch.file("card.z64", &bytes);
+    let data = vec![0; 32768];
+    let file = scratch.file(&format!("{}-cheats-sram.sav", sha256_hex(&bytes)), &data);
+    let history = file.with_added_extension("previous");
+    std::fs::create_dir(&history).unwrap();
+    let retained = history.join(pinch64_host::previous_save_name(&data));
+    std::fs::write(&retained, &data).unwrap();
+    for path in [file, retained] {
+        let (output, _) = run_json(
+            &rom,
+            &["--fields", "1", "--controller-pak", path.to_str().unwrap()],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("manual profile saves"));
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+    }
+}

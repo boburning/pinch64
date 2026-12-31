@@ -3283,17 +3283,9 @@ fn write_code_entries(
     out.flush()
 }
 
-fn check_save_path(path: &Path) -> Result<(), String> {
-    use pinch64_host::save_file::manual_profile_save;
-    if manual_profile_save(path) || path.canonicalize().is_ok_and(|p| manual_profile_save(&p)) {
-        return Err("use the desktop player for manual profile saves".into());
-    }
-    Ok(())
-}
-
 fn read_save(path: &Path, chip: pinch64_core::SaveChip) -> Result<Box<[u8]>, String> {
     use pinch64_host::save_file;
-    check_save_path(path)?;
+    save_file::check_external_path(path)?;
     let limit = SAVE_READ_LIMIT + save_file::overhead(chip) as u64;
     let data = crate::case::read_bounded(path, limit, "save file").map_err(|e| e.to_string())?;
     save_file::decode(chip, &data)
@@ -3308,7 +3300,7 @@ fn read_save(path: &Path, chip: pinch64_core::SaveChip) -> Result<Box<[u8]>, Str
 
 fn write_save(path: &Path, bytes: &[u8], chip: pinch64_core::SaveChip) -> Result<(), String> {
     use pinch64_host::save_file;
-    check_save_path(path)?;
+    save_file::check_external_path(path)?;
     if chip == pinch64_core::SaveChip::Auto {
         if save_file::is_tagged(path).map_err(|e| format!("--save-out: {e}"))? {
             return Err("--save-out would replace a possible manual chip save".into());
