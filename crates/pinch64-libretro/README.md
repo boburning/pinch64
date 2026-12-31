@@ -471,6 +471,13 @@ happens without a refusal before it or a load succeeds.
 
 ### States from another version
 
+Cartridge states saved during audio playback also keep the resampler’s
+last four stereo samples and its position between samples. Rewind and
+run-ahead can then continue the same 48 kHz stream. Older cores cannot
+read states with this audio prefix. Loading a compatible state without
+it starts interpolation from silence. Reset and gaps in guest audio
+still clear the history.
+
 A state holds the whole console. An ordinary load accepts a state from another
 version of Pinch64 only if both store the console in the same way, which many
 updates leave alone. The screen then shows **State from another version**. The
