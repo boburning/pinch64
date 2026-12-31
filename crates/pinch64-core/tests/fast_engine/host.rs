@@ -5,8 +5,8 @@
 
 use crate::guests::*;
 use pinch64_core::{
-    Engine, ExecutionExit, GuestTime, Machine, RdpCompletion, RdpOutput, RdpWrite, RunRequest,
-    Snapshot,
+    Engine, ExecutionExit, GuestTime, Machine, RdpCapture, RdpCompletion, RdpOutput, RdpWrite,
+    RunRequest, Snapshot,
 };
 
 #[derive(Clone)]
@@ -712,6 +712,124 @@ fn passing_the_rounds_of_a_yielding_thread_changes_nothing() {
             });
         }
     });
+}
+
+/// What waits to be drawn changes while the guest runs: a second list joins the
+/// first, the host takes one to draw it meanwhile, or a snapshot from another
+/// time comes back.
+#[test]
+fn the_guest_sees_each_picture_that_waits_to_be_drawn() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way {
+        AtOnce,
+        Later,
+        Sent,
+        Restored,
+    }
+    // The bytes of each fill, with where they go.
+    fn fills(list: &RdpCapture) -> Vec<(u32, Vec<u8>)> {
+        let (mut color, mut image, mut fills) = (0, 0, Vec::new());
+        for command in list.commands.iter() {
+            match command[0] >> 24 & 0x3f {
+                0x3f => image = command[1],
+                0x37 => color = command[1],
+                0x36 => fills.push((image, color.to_be_bytes().repeat(768))),
+                _ => {}
+            }
+        }
+        fills
+    }
+    fn finish(machine: &mut Machine, fills: &[(u32, Vec<u8>)]) {
+        let writes: Vec<_> = fills
+            .iter()
+            .map(|(address, bytes)| RdpWrite {
+                address: *address,
+                bytes,
+            })
+            .collect();
+        let completion = RdpCompletion {
+            writes: &writes,
+            hidden: &[],
+            tmem: None,
+        };
+        machine.finish_rdp_submission(completion).unwrap();
+    }
+    let sums = |way: Way| {
+        let mut machine = fast_machine(&two_pictures_guest());
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine.set_rdp_deferral(way != Way::AtOnce);
+        let (mut sent, mut kept) = (None, None);
+        let (mut waited, mut used) = (0, 0);
+        let end = 8_000_000;
+        for step in 1.. {
+            // Not in step with the passes.
+            let at = machine.observe_cpu().time.ticks() + 1_009;
+            if at > end {
+                break;
+            }
+            loop {
+                let report = machine.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: u64::MAX,
+                    event_at: Some(GuestTime::from_ticks(at)),
+                });
+                match report.exit {
+                    ExecutionExit::EventDue { .. } => break,
+                    ExecutionExit::RdpOutputPending => {
+                        let fills = sent
+                            .take()
+                            .unwrap_or_else(|| fills(&machine.take_rdp_commands().unwrap()));
+                        finish(&mut machine, &fills);
+                    }
+                    exit => panic!("{exit:?}"),
+                }
+            }
+            if machine.rdp_output_deferred() {
+                waited += 1;
+            }
+            match way {
+                Way::Sent if step % 3 == 0 => {
+                    if let Some(fills) = sent.take() {
+                        finish(&mut machine, &fills);
+                    } else if let Some(list) = machine.send_rdp_output() {
+                        sent = Some(fills(&list));
+                        used += 1;
+                    }
+                }
+                Way::Restored if machine.rdp_output_deferred() => {
+                    if kept.is_none() {
+                        kept = Some((step, machine.snapshot()));
+                    } else if kept.as_ref().is_some_and(|(at, _)| step > at + 6) {
+                        machine.restore(&kept.take().unwrap().1);
+                        used += 1;
+                        if used == 40 {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let register = |at: u32| machine.observe_cpu().register(at as u8).unwrap();
+        (register(S1), register(S2), waited, used)
+    };
+    // Each pass reads the fill's color twice.
+    let expected = |passes: u64| (2 * 0x1234_5678 * passes) as u32;
+    for way in [Way::AtOnce, Way::Later, Way::Sent, Way::Restored] {
+        let (passes, sum, waited, used) = sums(way);
+        assert_eq!(waited > 200, way != Way::AtOnce, "{waited}");
+        assert_eq!(
+            used >= 40,
+            matches!(way, Way::Sent | Way::Restored),
+            "{used}"
+        );
+        // The last pass may be under way.
+        let read = (sum as u32).wrapping_sub(expected(passes - 1));
+        assert!(
+            [0, 0x1234_5678, 2 * 0x1234_5678].contains(&read),
+            "{read:x}"
+        );
+    }
 }
 
 /// The RDP's work can be overdue when the RSP must wait for the host to draw.

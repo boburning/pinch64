@@ -460,7 +460,7 @@ impl PageMap {
     }
 
     /// Bring the entries up to date before a burst.
-    fn update(&mut self, dp: Option<&crate::dp::Dpc>) {
+    fn update(&mut self, dp: Option<&mut crate::dp::Dpc>) {
         if std::mem::take(&mut self.tlb_changed) {
             self.forget_mapped();
         }
@@ -469,21 +469,34 @@ impl PageMap {
 
     /// Follow the RDRAM pages that deferred RDP output guards. An access
     /// there tests its exact address with [`Burst::clear`].
-    fn guard(&mut self, dp: Option<&crate::dp::Dpc>) {
-        let deferred = dp.is_some_and(crate::dp::Dpc::output_deferred);
-        if !deferred && !self.any_guarded {
+    fn guard(&mut self, dp: Option<&mut crate::dp::Dpc>) {
+        let deferred = dp.as_ref().is_some_and(|dp| dp.output_deferred());
+        // Most bursts find the guards of the one before.
+        let current = if self.any_guarded {
+            dp.as_ref().is_some_and(|dp| dp.guards_followed())
+        } else {
+            !deferred
+        };
+        if current {
+            #[cfg(debug_assertions)]
+            if let Some(dp) = dp {
+                dp.guarded_pages(&mut self.wanted);
+                assert_eq!(self.wanted, self.guarded, "the guards that bursts follow");
+            }
             return;
         }
         self.any_guarded = deferred;
         match dp {
-            Some(dp) => dp.guarded_pages(&mut self.wanted),
+            Some(dp) => {
+                dp.guarded_pages(&mut self.wanted);
+                dp.follow_guards();
+            }
             None => self.wanted.fill((0, 0)),
         }
         self.follow_wanted();
     }
 
     fn follow_wanted(&mut self) {
-        // Most bursts follow none that changed a guard.
         let pages = || self.guarded.iter().zip(&self.wanted);
         if pages().fold(0, |bits, (held, now)| {
             bits | held.0 ^ now.0 | held.1 ^ now.1
@@ -1196,7 +1209,7 @@ impl Machine {
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
-        map.update(self.dp.as_ref());
+        map.update(self.dp.as_mut());
         #[cfg(feature = "compiled-cpu")]
         if let Some((compiled, code)) = self.compiled_cpu.as_deref_mut() {
             let hidden = self.hidden_rdram.as_mut();
