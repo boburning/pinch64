@@ -751,9 +751,13 @@ process death.
 - The [early game journeys](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278)
   cover one ARM64 device and system driver. They include a real document
   selection, rendered play, touch input, surface loss and return, retained
-  cartridge saves and cold reopening. The exact machine ran below real time
-  with frequent audio underruns. The linked evidence separates speaker
+  cartridge saves and cold reopening. They ran on the exact machine, below real
+  time with frequent audio underruns. The linked evidence separates speaker
   routing from listening, and VI fields from actual presentations.
+- The game activity asks for the base runtime since an [in-app comparison](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010)
+  on the same phone. Four games gave the expected states and saves and ran
+  1.3 to 2.2 times as fast as on the exact machine, still at 0.26 to 0.63
+  times console speed. Tick counts from earlier journeys do not compare.
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through
