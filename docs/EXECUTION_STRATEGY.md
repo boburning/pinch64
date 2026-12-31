@@ -282,7 +282,9 @@ the same either way.
   CTC2 still calls the core. RSP blocks remain opt-in on AArch64.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
-  Recompilation is synchronous after the usual IMEM and timing checks.
+  Recompilation is synchronous after the usual IMEM and timing checks. The
+  fast engine instead has one other thread compile both the first and the
+  larger plan. The interpreter or the first plan runs until it has.
   A rejected promotion leaves the original plan callable. A lowering
   error affects only that plan. If the host refuses code allocation or
   finalization, the machine stops building new RSP entries and promoting

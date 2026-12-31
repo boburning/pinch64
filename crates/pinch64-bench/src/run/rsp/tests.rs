@@ -135,6 +135,14 @@ fn older_host_counters_cannot_hide_slots_discarded_helpers_or_too_many_issues() 
 }
 
 #[test]
+fn the_fast_engine_can_finish_plans_that_never_run() {
+    let unused = update(&paired(), json!({"builds":3,"compiled":4,"promotions":1}));
+    assert!(validate_on(&unused).is_ok());
+    // It still can't run what was never compiled.
+    assert!(validate_on(&update(&unused, json!({"compiled":1}))).is_err());
+}
+
+#[test]
 fn a_vector_slot_can_promote_without_a_scalar_call() {
     let product = update(
         &rsp(true)["rsp_blocks"],

@@ -1832,6 +1832,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     });
     #[cfg(feature = "native-rsp")]
     let rsp_spans_out = options.rsp_spans_out.map(|path| {
+        session.finish_rsp_compilations();
         let spans = session.machine().recorded_rsp_spans();
         let written = match rsp_spans::write(path, spans) {
             Ok(()) => true,
