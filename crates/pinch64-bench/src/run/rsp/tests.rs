@@ -20,7 +20,10 @@ fn update(stats: &Value, patch: Value) -> Value {
     result
 }
 fn validate_on(stats: &Value) -> Result<Option<u64>> {
-    validate(stats, Some(Mode::On), false)
+    validate(stats, false, Some(Mode::On), false)
+}
+fn validate_fast(stats: &Value) -> Result<Option<u64>> {
+    validate(stats, true, Some(Mode::On), false)
 }
 
 #[test]
@@ -111,7 +114,10 @@ fn a_pair_needs_both_units_and_extra_clocks_for_discarded_operations() {
         "compiled":2,"promotions":1,"logic_words":1,"interpreted_words":2047,"issue_pairs":2048,
         "issued":{"generated":2049,"helpers":2047,"jumps":0,"outside":1}}),
     );
-    assert_eq!(validate(&valid, Some(Mode::On), true).unwrap(), Some(4097));
+    assert_eq!(
+        validate(&valid, false, Some(Mode::On), true).unwrap(),
+        Some(4097)
+    );
 }
 
 #[test]
@@ -143,6 +149,37 @@ fn the_fast_engine_can_finish_plans_that_never_run() {
 }
 
 #[test]
+fn the_fast_engine_can_promote_scalar_plans_and_follow_jumps() {
+    // Two runs of a scalar word, a J, its slot, a second J and its slot.
+    let long = update(
+        &paired(),
+        json!({"runs":2,"clocks":10,"block_words":10,"segment_calls":2,"interpreted_words":0,
+        "compiled":2,"promotions":1,"issue_pairs":0,
+        "issued":{"generated":6,"helpers":0,"jumps":4,"outside":1}}),
+    );
+    assert_eq!(validate_fast(&long).unwrap(), Some(11));
+    assert!(validate_on(&long).is_err());
+    let once = json!({"promotions":0,"compiled":1});
+    assert!(validate_on(&update(&long, once)).is_err());
+    for change in [
+        // A replaced plan ran before, and each J needs a slot.
+        json!({"builds":3,"compiled":6,"promotions":3}),
+        json!({"issued":{"generated":4,"helpers":0,"jumps":6,"outside":1}}),
+        json!({"issued":{"generated":6,"helpers":0,"jumps":5,"outside":1}}),
+    ] {
+        assert!(
+            validate_fast(&update(&long, change.clone())).is_err(),
+            "{change}"
+        );
+    }
+    let short = json!({"promotions":1,"compiled":2,"interpreted_words":0,"clocks":4,
+        "block_words":4,"issue_pairs":0,"runs":2,"segment_calls":2,
+        "issued":{"generated":4,"helpers":0,"jumps":0,"outside":1}});
+    assert!(validate_on(&update(&paired(), short.clone())).is_err());
+    assert!(validate_fast(&update(&paired(), short)).is_ok());
+}
+
+#[test]
 fn a_vector_slot_can_promote_without_a_scalar_call() {
     let product = update(
         &rsp(true)["rsp_blocks"],
@@ -151,7 +188,7 @@ fn a_vector_slot_can_promote_without_a_scalar_call() {
         "issued":{"generated":2,"helpers":2048,"jumps":2050,"outside":0}}),
     );
     assert_eq!(validate_on(&product).unwrap(), Some(4100));
-    assert!(validate(&product, Some(Mode::On), true).is_err());
+    assert!(validate(&product, false, Some(Mode::On), true).is_err());
     for change in [
         json!({"promotions":0}),
         json!({"promotions":2}),
