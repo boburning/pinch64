@@ -1,0 +1,229 @@
+{
+  "command": [
+    "pinch64",
+    "cartridge",
+    "run",
+    "ROM.z64",
+    "--fields",
+    "6000",
+    "--expansion-pak",
+    "--is-viewer",
+    "--until-output",
+    "Finished in",
+    "--format",
+    "json",
+    "--render"
+  ],
+  "format": "pinch64-nemu64-baseline",
+  "identity": {
+    "environment_sha256": {
+      "CARGO_HOME": "00e47e7abe2bff0eab1883112aec942e5d37cc11ad1a42aa3fb33bfaf97b444e",
+      "LD_LIBRARY_PATH": "672f65f6b6c50c29546bfcd49386bc896a4515e30d9a524f83565bdfde00c71d",
+      "RUSTUP_HOME": "61aa339753a206a3ecf48d273ffe0b866aa9e3974ddb4afa0ba8238e23f55acc",
+      "VK_ICD_FILENAMES": "3147a8c1ba1ca29aef656f93e93a9b1e0d916d7a6d6d0b9f2be2746360445baa"
+    },
+    "host": {
+      "arch": "x86_64",
+      "os": "Linux",
+      "release": "6.18.64"
+    },
+    "nemu64_revision": "2084333b19399632d9f33a734b3c053392d60b65",
+    "nemu64_source_sha256": "f262353f872514ff8c0935821c5a54a3f57d7255e74b0e9793debd51b2292fa2",
+    "options": {
+      "engine": "reference",
+      "fields": 6000,
+      "level": "timing",
+      "render": true
+    },
+    "pinch64_sha256": "23a14427f29e4053bc6db7db95b4a7e96303567e31a5e98b438d5aa1e50e7278",
+    "pinch64_source": "61f71608a14bf22e14cc8484b8f9a0b2af858d48",
+    "skip_patch_sha256": null,
+    "source_provenance": "caller-supplied",
+    "walker_sha256": "113bd310c84b704c6c6041314397890b597f74b273cb678f21f6f433e3e71ba7"
+  },
+  "nemu64_test": {
+    "repository": "https://github.com/thelemmy/nemu64-test",
+    "revision": "2084333b19399632d9f33a734b3c053392d60b65",
+    "skip_patch_sha256": null
+  },
+  "observed": {
+    "cartridge_sha256": "769b7ef178f54712a7b07c660df4bd932688ec2a2e3c4fa6841ff8d63390aa8c",
+    "execution": null,
+    "host": {
+      "arch": "x86_64",
+      "os": "linux"
+    },
+    "pinch64_version": "0.1.0",
+    "renderer": "llvmpipe (LLVM 19.1.7, 256 bits) [10005:0000, type 4], Vulkan 1.4.305, driver llvmpipe (Mesa 25.0.7-2+deb13u1 (LLVM 19.1.7), id 13, version 0x1), RDRAM imported",
+    "timing": {
+      "effective": [
+        {
+          "event": "boot",
+          "profile": {
+            "costs": {},
+            "name": "exact",
+            "version": 1
+          },
+          "request": 0,
+          "ticks": 0
+        }
+      ],
+      "requested": {
+        "costs": {},
+        "name": "exact",
+        "version": 1
+      },
+      "schema": 1
+    }
+  },
+  "summary": "Finished in 11.90s. Timing: Failed 9 of 1630 tests (99% success rate)",
+  "tests": [
+    {
+      "name": "Random (decrement)",
+      "status": "pass"
+    },
+    {
+      "name": "Random (masking)",
+      "status": "pass"
+    },
+    {
+      "name": "Count (overflow)",
+      "status": "pass"
+    },
+    {
+      "name": "Compare (signalling 2)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Repeated MFC0 COUNT",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Half cycle calibration",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Just NOPs",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Individual instructions (CPU)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: MULT/DIV to MFLO interlock",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Exceptions",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Cached loads and store (with warm cache)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: COP1 instruction (32 bit)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: COP1 instruction (64 bit)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: 4 element write-buffer for uncached memory",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: CPU register dependency",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: COP1 register dependency",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Likely branch has to count the skipped instruction",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Data cache Size",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Load Miss (with VI enabled)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Load Miss (with VI disabled)",
+      "status": "pass"
+    },
+    {
+      "name": "Timing: Load from uncached (with VI enabled)",
+      "status": "pass"
+    },
+    {
+      "failures": [
+        {
+          "input": "a0000000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0100000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0200000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0300000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0400000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0500000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0600000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0700000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        },
+        {
+          "input": "a0700000",
+          "message": "Actual: 32.0 but expected: 34.07 (+/- 1.0). Average cycle count"
+        }
+      ],
+      "name": "Timing: Load from uncached (with VI disabled)",
+      "status": "fail"
+    },
+    {
+      "name": "Timing: CACHE instruction operations",
+      "status": "pass"
+    },
+    {
+      "name": "RSP Timing: Clock CPU vs RDP",
+      "status": "pass"
+    },
+    {
+      "name": "RSP Timing: Clock must be readonly",
+      "status": "pass"
+    },
+    {
+      "name": "RSP Timing: Clock is just 24 bit",
+      "status": "pass"
+    },
+    {
+      "name": "RSP Timing: SLL",
+      "status": "pass"
+    }
+  ],
+  "version": 2
+}
