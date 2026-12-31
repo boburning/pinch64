@@ -425,6 +425,8 @@ pub(crate) struct PageMap {
     /// Pages whose entries now refuse loads and stores because deferred RDP
     /// output may depend on them.
     guarded: Vec<(u64, u64)>,
+    /// The same as of now, before the entries follow.
+    wanted: Vec<(u64, u64)>,
     any_guarded: bool,
 }
 
@@ -447,6 +449,7 @@ impl PageMap {
             mapped: Vec::new(),
             tlb_changed: false,
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
+            wanted: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
         }
     }
@@ -467,12 +470,25 @@ impl PageMap {
             return;
         }
         self.any_guarded = deferred;
-        let mut changed = false;
-        for (index, held) in self.guarded.iter_mut().enumerate() {
-            let wanted = dp.map_or((0, 0), |dp| dp.guarded_page_words(index));
+        match dp {
+            Some(dp) => dp.guarded_pages(&mut self.wanted),
+            None => self.wanted.fill((0, 0)),
+        }
+        self.follow_wanted();
+    }
+
+    fn follow_wanted(&mut self) {
+        // Most bursts follow none that changed a guard.
+        let pages = || self.guarded.iter().zip(&self.wanted);
+        if pages().fold(0, |bits, (held, now)| {
+            bits | held.0 ^ now.0 | held.1 ^ now.1
+        }) == 0
+        {
+            return;
+        }
+        for (index, (held, &wanted)) in self.guarded.iter_mut().zip(&self.wanted).enumerate() {
             let mut bits = (held.0 ^ wanted.0) | (held.1 ^ wanted.1);
             *held = wanted;
-            changed |= bits != 0;
             while bits != 0 {
                 let bit = bits.isolate_lowest_one();
                 let page = index * 64 + bits.trailing_zeros() as usize;
@@ -482,9 +498,7 @@ impl PageMap {
                 self.entries[0xa0000 + page] = entry;
             }
         }
-        if changed {
-            self.forget_mapped();
-        }
+        self.forget_mapped();
     }
 
     fn forget_mapped(&mut self) {

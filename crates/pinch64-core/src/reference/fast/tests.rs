@@ -1405,6 +1405,37 @@ fn cache_refuses_uncovered_selectors_before_any_effect() {
     }
 }
 
+/// Page 65 is loaded as a texture, then also drawn, then done with. Its
+/// entries and those of TLB pages change each time, and only then.
+#[test]
+fn page_entries_follow_each_guard_that_changes() {
+    const PAGE: u32 = 65;
+    let mut map = PageMap::new(8 << 20);
+    let free = PAGE << 12;
+    let store = NO_WRITE | GUARD_WRITE;
+    let load = NO_READ | GUARD_READ;
+    for (wanted, flags) in [
+        ((0, 2), store),
+        ((2, 2), load | store),
+        ((0, 2), store),
+        ((0, 0), 0),
+    ] {
+        map.wanted[1] = wanted;
+        for changes in [true, false] {
+            map.entries[0x403] = free;
+            map.mapped.push(0x403);
+            map.follow_wanted();
+            for segment in [0x80000, 0xa0000] {
+                let at = |page: u32| map.entries[segment + page as usize];
+                assert_eq!(at(PAGE), free | flags);
+                assert_eq!([at(1), at(PAGE + 1)], [1 << 12, (PAGE + 1) << 12]);
+            }
+            assert_eq!(map.entries[0x403] == free, !changes);
+            assert_eq!(map.mapped.is_empty(), changes);
+        }
+    }
+}
+
 /// Neither the following word nor the address in a live slot can make
 /// a refused CACHE request publication of deferred RDP output.
 #[test]

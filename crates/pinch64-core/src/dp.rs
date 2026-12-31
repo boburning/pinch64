@@ -586,12 +586,11 @@ impl Cursor {
 }
 
 /// Only capacity is reused between DPC writes. A refusal drops the buffers
-/// without committing the scheduled intakes or the incoming page maps.
+/// without committing the scheduled intakes.
 #[derive(Default)]
 struct WriteBuffers {
     added: Vec<intake::Intake>,
     fetched: Vec<intake::Fetched>,
-    incoming: RdpFootprint,
 }
 
 impl Clone for WriteBuffers {
@@ -955,11 +954,7 @@ impl Dpc {
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
         let mut buffers = self.buffers.take().unwrap_or_default();
-        let WriteBuffers {
-            added,
-            fetched,
-            incoming,
-        } = &mut *buffers;
+        let WriteBuffers { added, fetched } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
         // Commands are fetched only here, during a register write: RSP leads
         // rely on that to run while XBUS reads DMEM.
@@ -1066,20 +1061,19 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
-                incoming.clear_for(deferral.ram_bytes);
+                // Commands already deferred keep what they touch.
+                if !deferred {
+                    self.footprint.clear_for(deferral.ram_bytes);
+                }
+                debug_assert_eq!(self.footprint.ram_bytes(), deferral.ram_bytes);
                 // State changes commit below. Only an effect in this transfer
                 // needs the image state at that point in the command stream.
                 if rdram_access {
                     let mut registers = self.state.image_registers();
                     for (header, _) in framed_commands(&self.partial, fetched) {
-                        registers.observe(header, incoming);
+                        registers.observe(header, &mut self.footprint);
                     }
                 }
-                if deferred {
-                    // Even a state-only write can regroup earlier image bounds.
-                    incoming.extend(&self.footprint);
-                }
-                std::mem::swap(&mut self.footprint, incoming);
             }
             // Keep the undrained capture well inside its budget and every
             // transfer still in flight clear of the commands.
@@ -1286,17 +1280,14 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.blocks(range, access)
     }
 
-    /// Word `word` of the page bitmaps that deferred output guards.
-    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
+    /// Write the page bitmaps that deferred output guards to `words`.
+    pub(crate) fn guarded_pages(&self, words: &mut [(u64, u64)]) {
+        words.fill((0, 0));
         if self.stage == OutputStage::Deferred {
-            let (read, write) = self.footprint.guarded_page_words(word);
-            let sent = self
-                .sent
-                .as_ref()
-                .map_or((0, 0), |sent| sent.guarded_page_words(word));
-            (read | sent.0, write | sent.1)
-        } else {
-            (0, 0)
+            self.footprint.add_guarded_pages(words);
+            if let Some(sent) = &self.sent {
+                sent.add_guarded_pages(words);
+            }
         }
     }
 
@@ -2393,9 +2384,17 @@ mod capture_capacity_witness {
 
     /// The fast engine asks for an access's exact check only on the pages
     /// marked here, so none that sent or later output holds back may lack it.
+    /// Later commands also keep what earlier ones hold back.
     #[test]
-    fn the_marked_pages_hold_every_access_to_sent_and_later_output() {
+    fn the_marked_pages_hold_every_access_to_earlier_and_later_output() {
+        for send in [false, true] {
+            marked_pages_hold_every_access(send);
+        }
+    }
+
+    fn marked_pages_hold_every_access(send: bool) {
         const IMAGES: [u32; 2] = [0x10_0000, 0x30_0000];
+        const TEXTURE: u32 = 0x8000;
         let mut dp = Dpc {
             output: RdpOutput::Host,
             ..Dpc::default()
@@ -2410,6 +2409,8 @@ mod capture_capacity_witness {
                 0x2d00_0000_0000_0010,
                 0x2f30_0000_0000_0000,
                 0x3605_0028_0000_0000,
+                0x3d10_0000_0000_0000 | u64::from(image + TEXTURE),
+                0x3300_0000_0000_0000,
             ];
             let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
             for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
@@ -2417,16 +2418,24 @@ mod capture_capacity_witness {
                 let source = Submitter::Rsp.into();
                 assert!(dp.write(register, value, now, fetch, source, Some(&deferral)));
             }
-            if image == IMAGES[0] {
+            if send && image == IMAGES[0] {
                 assert!(dp.send_deferred().is_some());
             }
         }
+        let mut guarded = [(0, 0); 16];
+        dp.guarded_pages(&mut guarded);
         for image in IMAGES {
-            let page = image as usize >> 12;
-            let (read, write) = dp.guarded_page_words(page / 64);
-            for (access, marked) in [(Access::Read, read), (Access::Write, write)] {
-                assert!(dp.output_blocks(&(image as usize..image as usize + 4), access));
-                assert_ne!(marked & 1 << (page % 64), 0, "{image:#x} {access:?}");
+            // Sent commands took the texels along.
+            let loads = !send || image != IMAGES[0];
+            for (at, drawn, held) in [(image, true, true), (image + TEXTURE, false, loads)] {
+                let (at, page) = (at as usize, at as usize >> 12);
+                let (load, store) = guarded[page / 64];
+                for (access, pages, held) in
+                    [(Access::Read, load, drawn), (Access::Write, store, held)]
+                {
+                    assert_eq!(dp.output_blocks(&(at..at + 4), access), held);
+                    assert_eq!(pages >> (page % 64) & 1 != 0, held, "{at:#x} {access:?}");
+                }
             }
         }
     }

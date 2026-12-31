@@ -51,13 +51,15 @@ fn inside_function(m: &Machine) -> bool {
             _ => None,
         }
     };
+    let mut guarded = [(0, 0); 32]; // For the most RDRAM, 8 MiB.
+    if let Some(dp) = &m.dp {
+        dp.guarded_pages(&mut guarded);
+    }
     let readable = |page: usize| {
         m.rdram_map().is_identity(m.ram.len())
             && !m.mi_repeat_active()
             && !m.mi_upper_active()
-            && m.dp
-                .as_ref()
-                .is_none_or(|dp| dp.guarded_page_words(page / 64).0 & (1 << (page % 64)) == 0)
+            && guarded[page / 64].0 & (1 << (page % 64)) == 0
     };
     cpu.interpreter
         .covers_step(m.cpu.pc.0, &m.ram, translate, readable)

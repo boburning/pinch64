@@ -320,29 +320,13 @@ impl RdpFootprint {
             || end > SPACE && self.blocks(&(0..to_usize(end - SPACE)), access)
     }
 
-    /// Add the dependencies of all earlier commands in the batch.
-    pub(crate) fn extend(&mut self, other: &Self) {
-        for range in &other.planes {
-            self.add_plane(range.clone());
+    /// Add the pages that a guest load must not touch directly, and those that
+    /// a store must not: a superset, by page, of what [`Self::blocks`] refuses.
+    pub(crate) fn add_guarded_pages(&self, words: &mut [(u64, u64)]) {
+        for (word, (read, write)) in words.iter_mut().zip(self.read.iter().zip(&self.write)) {
+            word.0 |= write;
+            word.1 |= write | read;
         }
-        for page in set_bits(&other.read) {
-            self.read_blocks[page] |= other.read_blocks[page];
-        }
-        for (pages, more) in [
-            (&mut self.read, &other.read),
-            (&mut self.write, &other.write),
-        ] {
-            for (page, more) in pages.iter_mut().zip(more) {
-                *page |= more;
-            }
-        }
-    }
-
-    /// Pages that a guest load must not touch directly, and pages that a store
-    /// must not: a superset, by page, of what [`Self::blocks`] refuses.
-    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
-        let write = self.write.get(word).copied().unwrap_or(0);
-        (write, write | self.read.get(word).copied().unwrap_or(0))
     }
 
     /// Whether every byte of `range` lies in a page the commands may write.
@@ -433,30 +417,26 @@ mod tests {
     }
 
     #[test]
-    fn more_ranges_than_planes_join_the_nearest_through_batch_merges() {
-        let mut previous = RdpFootprint::new(4 * MIB);
-        // Keep two pairs of small, disjoint planes on a single page.
+    fn more_ranges_than_planes_join_the_nearest() {
+        let mut footprint = RdpFootprint::new(4 * MIB);
+        // Fill the planes with small, disjoint ranges on a single page.
         for offset in [0, 256, 512, 768] {
-            previous.draw(offset, 64, 0, 4);
+            footprint.draw(offset, 64, 0, 4);
         }
-        assert!(!previous.blocks(&(64..128), Access::Read));
-        let mut incoming = RdpFootprint::new(4 * MIB);
-        incoming.draw(1024, 64, 0, 4);
-        incoming.extend(&previous);
+        assert!(!footprint.blocks(&(64..128), Access::Read));
+        footprint.draw(1024, 64, 0, 4);
         // Everything drawn stays guarded. Only the gap that closed joins it.
         for offset in [0, 256, 512, 768, 896, 1024] {
-            assert!(incoming.blocks(&(offset..offset + 1), Access::Read));
+            assert!(footprint.blocks(&(offset..offset + 1), Access::Read));
         }
         for offset in [64, 320, 576, 1088] {
-            assert!(!incoming.blocks(&(offset..offset + 1), Access::Write));
+            assert!(!footprint.blocks(&(offset..offset + 1), Access::Write));
         }
-        let mut next = RdpFootprint::new(4 * MIB);
-        next.draw(PAGE as u32, 64, 0, 4);
-        next.extend(&incoming);
-        assert!(next.blocks(&(0..64), Access::Write));
-        assert!(!next.blocks(&(64..128), Access::Write));
-        assert!(next.blocks(&(PAGE..PAGE + 1), Access::Read));
-        assert!(!next.blocks(&(2 * PAGE..3 * PAGE), Access::Read));
+        footprint.draw(PAGE as u32, 64, 0, 4);
+        assert!(footprint.blocks(&(0..64), Access::Write));
+        assert!(!footprint.blocks(&(64..128), Access::Write));
+        assert!(footprint.blocks(&(PAGE..PAGE + 1), Access::Read));
+        assert!(!footprint.blocks(&(2 * PAGE..3 * PAGE), Access::Read));
     }
 
     #[test]
@@ -468,13 +448,11 @@ mod tests {
         let next = PAGE..PAGE + 1;
         assert!(draw.writes_cover(&next));
         assert!(!draw.blocks(&next, Access::Read));
-        let mut load = RdpFootprint::new(4 * MIB);
         observe(
             &mut ImageRegisters::default(),
-            &mut load,
+            &mut draw,
             &[[0x3d10_0000, PAGE as u32], [0x3300_0000, 0]],
         );
-        draw.extend(&load);
         assert!(draw.blocks(&(PAGE..PAGE + 1), Access::Write));
         assert!(!draw.blocks(&next, Access::Read));
     }
@@ -531,24 +509,20 @@ mod tests {
         assert!(!footprint.blocks(&(0x30_0000 - 1..0x30_0000), Access::Write));
     }
 
-    /// Bytes on the page of a texture that no load reads stay free, through
-    /// batch merges and reuse. A game can keep data right behind a texture.
+    /// Bytes on the page of a texture that no load reads stay free, also after
+    /// reuse. A game can keep data right behind a texture.
     #[test]
     fn writes_next_to_a_loaded_texture_are_free() {
         let commands = [[0x3d10_0000, 0x0010_0740], [0x3300_0000, 0x0077_f000]];
         let mut load = RdpFootprint::new(4 * MIB);
         observe(&mut ImageRegisters::default(), &mut load, &commands);
-        let mut merged = RdpFootprint::new(4 * MIB);
-        merged.extend(&load);
-        for footprint in [&load, &merged] {
-            // 1920 texels of 16 bits.
-            let texture = 0x10_0740..0x10_0740 + 3840;
-            assert!(!footprint.blocks(&(0x10_0000..texture.start), Access::Write));
-            assert!(footprint.blocks(&(texture.start..texture.start + 1), Access::Write));
-            assert!(footprint.blocks(&(0x10_0000..0x10_2000), Access::Write));
-            assert!(footprint.blocks(&(texture.end - 1..texture.end), Access::Write));
-            assert!(!footprint.blocks(&(texture.end..0x10_2000), Access::Write));
-        }
+        // 1920 texels of 16 bits.
+        let texture = 0x10_0740..0x10_0740 + 3840;
+        assert!(!load.blocks(&(0x10_0000..texture.start), Access::Write));
+        assert!(load.blocks(&(texture.start..texture.start + 1), Access::Write));
+        assert!(load.blocks(&(0x10_0000..0x10_2000), Access::Write));
+        assert!(load.blocks(&(texture.end - 1..texture.end), Access::Write));
+        assert!(!load.blocks(&(texture.end..0x10_2000), Access::Write));
         load.clear_for(4 * MIB);
         assert_eq!(load, RdpFootprint::new(4 * MIB));
 
