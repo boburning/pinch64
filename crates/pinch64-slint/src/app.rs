@@ -1905,6 +1905,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         let voice_changed = next.voice != self.view.voice;
         let before = std::mem::replace(&mut self.view, next).phase;
+        self.voice_notice(ui, voice_changed, before != Phase::Playing);
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
         // Last, since it can explain more. Game setup also shows the resolution.
@@ -1953,7 +1954,6 @@ impl Desktop {
         self.settle_volume(ui, Instant::now());
         self.show_first_keys(ui);
         self.warn_software(ui);
-        self.voice_notice(ui, voice_changed, enter_game);
         self.awake.set(keeps_screen_on(
             self.view.phase,
             self.view.hold.is_some(),
@@ -2188,6 +2188,7 @@ impl Desktop {
                 MovieStatus::Limit(_) => MovieState::Limit,
                 MovieStatus::Empty => MovieState::Empty,
                 MovieStatus::Mouse => MovieState::Mouse,
+                MovieStatus::UnreadSpeech => MovieState::UnreadSpeech,
                 MovieStatus::TransferPak => MovieState::Transfer,
                 MovieStatus::Cheats => MovieState::Cheats,
                 MovieStatus::Wider => MovieState::Wider,

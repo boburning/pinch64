@@ -137,6 +137,8 @@ fn voice_from_player_to_guest_and_movie() {
     assert_eq!(opened.phase, Phase::Paused, "{:?}", opened.problem);
     assert_eq!(opened.installed_paks[3], PakChoice::Voice);
     assert!(!player.voice_action(VoiceAction::Say));
+    assert!(!player.request(Action::ChangePak(0, PakChoice::Voice, 0)));
+    assert!(!player.request(Action::ChangePak(3, PakChoice::Rumble, 0)));
     let command = |player: &mut Player, action| {
         assert!(player.request(action));
         wait_for(player, &|v| v.pending == Pending::None)
@@ -179,6 +181,15 @@ fn voice_from_player_to_guest_and_movie() {
     let done = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
     assert_eq!(done.movie, MovieStatus::Complete);
     assert_eq!(done.guest_ticks, paused.guest_ticks);
+    // A controller entry for the unit's port is valid script syntax but
+    // cannot be applied to this machine. Keep ordinary progress intact.
+    let conflict = text.replacen("\nend ", "\n0 port 4 0x0000 0 0\nend ", 1);
+    assert!(pinch64_host::movie::Movie::parse(&conflict).is_ok());
+    fs::write(&path, conflict).unwrap();
+    command(&mut player, Action::WatchMovie(1));
+    let refused = wait_for(&mut player, &|v| v.movie != MovieStatus::Watching);
+    assert_eq!(refused.movie, MovieStatus::Damaged);
+    assert_eq!(refused.guest_ticks, paused.guest_ticks);
     fs::write(&path, text.replace("voice-unit 4", "voice-unit 3")).unwrap();
     let wrong = command(&mut player, Action::WatchMovie(1));
     assert_eq!(wrong.movie, MovieStatus::WrongHardware);

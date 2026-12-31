@@ -144,6 +144,7 @@ struct Playback {
     session: CartridgeSession,
     script: Script,
     verifier: TraceVerifier,
+    spoken: u32,
     said: std::iter::Peekable<std::vec::IntoIter<SayEvent>>,
     mixer: Mixer,
 }
@@ -289,6 +290,7 @@ impl Playback {
             session,
             script,
             verifier: TraceVerifier::new(lines),
+            spoken: 0,
             said: voice
                 .map(|unit| unit.said)
                 .unwrap_or_default()
@@ -302,10 +304,16 @@ impl Playback {
         let index = self.verifier.matched();
         let before = self.session.machine().observe_cpu().time.ticks();
         let ports = self.script.ports_at(u64::from(index));
-        if let Some(event) = self.said.next_if(|event| event.request == index)
-            && !self.session.say(event.utterance)
+        if let Some(port) = self.session.machine().voice_unit_port()
+            && ports[port].is_some()
         {
-            return Err(Differs(index));
+            return Err(Damaged);
+        }
+        if let Some(event) = self.said.next_if(|event| event.request == index) {
+            if !self.session.say(event.utterance) {
+                return Err(Differs(index));
+            }
+            self.spoken += 1;
         }
         let outcome = self.session.run_field_with_ports(ports);
         self.session.finish_drawing();
@@ -327,6 +335,12 @@ impl Playback {
         };
         let actual = trace(u64::from(index), &self.session, frame.as_ref(), &audio);
         if self.verifier.check(&actual, false) {
+            return Err(Differs(index));
+        }
+        if let Some(outcomes) = self.session.machine().voice_outcomes()
+            && (outcomes.discarded != 0
+                || (self.verifier.complete() && outcomes.delivered != self.spoken))
+        {
             return Err(Differs(index));
         }
         self.mixer.deliver(&exchange.audio, &audio);

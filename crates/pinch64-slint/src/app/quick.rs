@@ -34,6 +34,7 @@ pub(super) struct Notice {
     pub(super) brief: SharedString,
     pub(super) until: Instant,
     slot: bool,
+    pub(super) voice: bool,
 }
 
 impl Notice {
@@ -43,6 +44,7 @@ impl Notice {
             brief,
             until: Instant::now() + time,
             slot: false,
+            voice: false,
         }
     }
 }

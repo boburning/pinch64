@@ -30,8 +30,7 @@ impl Player {
     /// Sample presses at the next field boundary without interrupting play.
     pub fn voice_action(&self, action: VoiceAction) -> bool {
         let mut output = self.exchange.observation();
-        if output.phase != Phase::Playing
-            || output.pending != Pending::None
+        if !controls_live(output.phase, output.pending)
             || output.movie == MovieStatus::Watching
             || output.rewind.is_some()
             || !output.installed_paks.contains(&PakChoice::Voice)

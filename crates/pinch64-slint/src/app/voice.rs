@@ -46,6 +46,9 @@ impl Desktop {
     }
 
     pub(super) fn voice_notice(&mut self, ui: &AppWindow, changed: bool, enter: bool) {
+        if changed || self.view.rewind.is_some() {
+            self.notice.take_if(|notice| notice.voice);
+        }
         if self.view.phase != Phase::Playing
             || self.view.movie == MovieStatus::Watching
             || !self.view.installed_paks.contains(&PakChoice::Voice)
@@ -55,7 +58,10 @@ impl Desktop {
         if changed && let Some(feedback) = &self.view.voice {
             let (full, brief) = describe(ui, feedback);
             self.tell_fitting(full, brief, Duration::from_secs(4));
-        } else if enter {
+            if let Some(notice) = &mut self.notice {
+                notice.voice = true;
+            }
+        } else if enter && self.current_notice().is_none() {
             let conflict = self.voice_conflict(ui);
             if !conflict.is_empty() {
                 self.tell(conflict);
@@ -134,6 +140,9 @@ fn voice_notice_is_readable_and_announced_at_double_text() {
         assert!(origin.y >= 0. && size.height > 0. && origin.y + size.height <= 401.);
         assert!(origin.x >= 0. && size.width > 0. && origin.x + size.width <= 421.);
     }
+    desktop.view.voice = None;
+    desktop.voice_notice(&ui, true, false);
+    assert!(desktop.notice().is_empty());
 }
 
 #[test]
@@ -155,4 +164,8 @@ fn voice_conflicts_leave_existing_controls_in_place() {
     assert!(!desktop.voice_key(KeyCode::BracketLeft, false, false));
     assert!(desktop.voice_key(KeyCode::BracketRight, false, false));
     assert_eq!(desktop.player.speed(), speed);
+    desktop.view.phase = Phase::Playing;
+    desktop.tell("Slot protected".into());
+    desktop.voice_notice(&ui, false, true);
+    assert_eq!(desktop.notice(), "Slot protected");
 }

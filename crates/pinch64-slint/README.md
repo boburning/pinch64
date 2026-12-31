@@ -1345,7 +1345,9 @@ to move between cheats.
   - Existing speed keys and Back shortcuts take priority. If a conflict
     appears, change the listed binding in Controls. Use the same voice
     port for states, Continue and movie playback. Movies record only
-    accepted speech.
+    accepted speech. Wait for the game to read the answer before stopping.
+    If the game discards an answer or leaves it unread, the recording
+    stops without saving a movie. Your game keeps its progress.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP

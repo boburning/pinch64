@@ -1520,8 +1520,10 @@ impl Progress {
         card: usize,
     ) -> PakResult {
         // A Transfer Pak is inserted and removed only between sessions.
-        if matches!(choice, PakChoice::Mouse | PakChoice::Transfer)
-            || session.machine().mouse_port() == Some(port)
+        if matches!(
+            choice,
+            PakChoice::Mouse | PakChoice::Transfer | PakChoice::Voice
+        ) || session.machine().mouse_port() == Some(port)
             || session.machine().voice_unit_port() == Some(port)
             || transfer_pak(session, port).is_some()
         {

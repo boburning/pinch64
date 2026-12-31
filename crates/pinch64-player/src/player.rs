@@ -2738,8 +2738,11 @@ impl Player {
                 output.save_copy = None;
                 Pending::CopyingSaves
             }
-            (Action::ChangePak(port, _, _), Phase::Paused, Pending::None)
-                if *port < gamepad::PORTS && output.active_presence[*port] != Presence::Empty =>
+            (Action::ChangePak(port, choice, _), Phase::Paused, Pending::None)
+                if *port < gamepad::PORTS
+                    && output.active_presence[*port] != Presence::Empty
+                    && *choice != PakChoice::Voice
+                    && output.installed_paks[*port] != PakChoice::Voice =>
             {
                 Pending::ChangingPak
             }
@@ -3442,8 +3445,7 @@ impl Player {
                 .sdl
                 .as_mut()
                 .map(|io| {
-                    io.chords.voice =
-                        playing && active && view.installed_paks.contains(&PakChoice::Voice);
+                    io.chords.voice = active && view.installed_paks.contains(&PakChoice::Voice);
                     io.set_shortcuts(shortcuts);
                     io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home)
                 })
@@ -5454,13 +5456,10 @@ impl Active {
                 pending.y = 0;
             }
         }
-        if let Some(port) = self.session.machine().voice_unit_port() {
+        let said = self.session.machine().voice_unit_port().and_then(|port| {
             ports[port] = None;
-            let said = exchange.observation().voice.apply(&mut self.session);
-            if let (Some(movie), Some(word)) = (&mut self.movie, said) {
-                movie.say(word);
-            }
-        }
+            exchange.observation().voice.apply(&mut self.session)
+        });
         let outcome = self.session.run_field_with_ports(ports);
         if self.movie.is_some() {
             self.session.finish_drawing();
@@ -5504,7 +5503,7 @@ impl Active {
             let stop = halted
                 || self.session.halted().is_some()
                 || match frame.clone().map(PendingScanout::finish).transpose() {
-                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches),
+                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches, said),
                     Err(_) => true,
                 };
             if stop {
