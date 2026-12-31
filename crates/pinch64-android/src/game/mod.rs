@@ -138,6 +138,13 @@ impl Game {
         self.session.machine().observe_cpu().time.ticks()
     }
 
+    // Reading the counters visits resident plans. Do it once at confirmed
+    // End, outside the field loop and before dropping this session.
+    fn execution_at_end(&self) -> (Engine, u64) {
+        let calls = self.session.machine().rsp_block_stats().segment_calls;
+        (self.session.engine(), calls)
+    }
+
     fn button(&mut self, mask: u16, down: bool) {
         if down {
             self.held |= mask;
@@ -311,6 +318,35 @@ mod card_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_distinguishes_requested_execution_from_scalar_rsp_work() {
+        use pinch64_fixtures::{compute, image, rsp_compute};
+
+        // Both guests run the same CPU loop with the same VI setup. Only
+        // the second starts a repeating scalar and vector RSP program.
+        for (code, runs_rsp) in [(compute(), false), (rsp_compute(), true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut game = Game::open(dir.path(), image(&code)).unwrap();
+            assert!(game.session.native_rsp());
+            assert!(game.run().unwrap());
+            let (engine, first) = game.execution_at_end();
+            assert_eq!(engine, Engine::Fast);
+            assert!(game.run().unwrap());
+            // A request for the next field cannot describe the last one.
+            game.session.set_engine(Engine::Exact);
+            game.recheck_end(End::Ready, true).unwrap();
+            let before = game.session.machine().state_digest();
+            let (engine, last) = game.execution_at_end();
+            assert_eq!(game.session.machine().state_digest(), before);
+            assert_eq!(engine, Engine::Fast);
+            if runs_rsp {
+                assert!(last > first);
+            } else {
+                assert_eq!((first, last), (0, 0));
+            }
+        }
+    }
 
     #[test]
     fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {

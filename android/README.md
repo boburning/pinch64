@@ -451,6 +451,20 @@ rasterizer compiles. Measure controls before, during and after the first
 draw. It can still wait for specialization, and closing waits for any
 compilation already running.
 
+The opening line reports the requested engine and whether the session
+enables compiled RSP code. Confirm End after playing. On the `closed`
+line, `engine` identifies the active engine at close. A positive
+`rsp_segment_calls` count shows that generated scalar RSP code ran
+during this session. The count includes discarded run-ahead. It cannot
+measure retired guest instructions or identify which fields used the
+code. Vector-only blocks can leave the count at zero.
+
+For a control, run `cargo xtask roms DIR` on the host. Open
+[`compute.z64` and `rsp-compute.z64`](../tools/bench/README.md#cartridges)
+separately. Wait for several fields and confirm End each time.
+With compiled RSP enabled and working, expect zero scalar calls for
+the first and a positive count for the second. Neither tests game audio.
+
 For consecutive uninterrupted `Pinch64` reports, check that tick ranges
 join. Divide their total tick delta by 93,750,000 and by the sum of
 `wall_ms` in seconds. The intervals include pacing. They exclude boot
