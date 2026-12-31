@@ -17,7 +17,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// The register file is addressed from its middle, so that every register is
 /// in reach of a one-byte offset on x86-64.
@@ -109,7 +109,8 @@ struct Emitter<'a, 'b> {
     layout: &'a Layout,
     b: FunctionBuilder<'b>,
     /// By the index of their first word.
-    blocks: HashMap<usize, Block>,
+    // Ordered maps keep both lookup counts and exit order stable in training.
+    blocks: BTreeMap<usize, Block>,
     state: Value,
     /// Memory that this code only reads: what the state refers to must be
     /// read again after a call, but not after a store.
@@ -119,7 +120,7 @@ struct Emitter<'a, 'b> {
     /// Leaves with an address where the caller goes on.
     next: Block,
     /// Blocks that leave before a word, by their packed constant.
-    exits: HashMap<i64, Block>,
+    exits: BTreeMap<i64, Block>,
     fills: Vec<Fill>,
 }
 
@@ -742,7 +743,7 @@ pub(super) fn build(
     b.append_block_param(next, I64);
     b.append_block_param(done, I32);
     let leads = function.leaders();
-    let blocks: HashMap<usize, Block> = (0..leads.len())
+    let blocks: BTreeMap<usize, Block> = (0..leads.len())
         .filter(|&index| leads[index])
         .map(|index| (index, b.create_block()))
         .collect();
@@ -773,7 +774,7 @@ pub(super) fn build(
         helpers,
         signature,
         next,
-        exits: HashMap::new(),
+        exits: BTreeMap::new(),
         fills: Vec::new(),
     };
     for first in (0..leads.len()).filter(|&index| leads[index]) {
@@ -792,9 +793,7 @@ pub(super) fn build(
             emitter.b.ins().brif(in_time, back, &[], late, &[]);
         }
     }
-    let mut exits: Vec<_> = emitter.exits.drain().collect();
-    exits.sort_unstable();
-    for (packed, block) in exits {
+    for (packed, block) in std::mem::take(&mut emitter.exits) {
         emitter.b.switch_to_block(block);
         let packed = emitter.constant(packed);
         emitter.b.ins().jump(out, &[BlockArg::Value(packed)]);
