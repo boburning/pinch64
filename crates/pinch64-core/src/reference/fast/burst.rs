@@ -99,6 +99,7 @@ pub(super) struct Burst<'a> {
     pub posted_old: &'a mut [[u8; 16]; POSTED],
     pub posts: &'a mut u32,
     pub rsp_runs: bool,
+    pub rsp_can_signal: bool,
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.
     pub cached_segment: u32,
@@ -1713,6 +1714,7 @@ impl Burst<'_> {
         let status = value as u32;
         let others = !(Cop0::IE | Cop0::INTERRUPT_MASK);
         require((status ^ self.status) & others == 0)?;
+        require(!self.rsp_can_signal || !super::changes_rcp_gate(self.status, status))?;
         require(!Cop0::interrupt_enabled(status, self.cause))?;
         (self.status, self.write_latch) = (status, value);
         self.stall(1);

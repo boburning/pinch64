@@ -13,9 +13,9 @@ pub fn profile_name(profile: &Value) -> Result<&str> {
     );
     let (name, expected) = match (profile["name"].as_str(), profile["version"].as_u64()) {
         (Some("exact"), Some(1)) => ("exact", json!({})),
-        // The recorded costs are identical. SP DMA visibility, CACHE and MI mask
+        // The recorded costs are identical. SP DMA visibility, CACHE and interrupt
         // timing differ. Preserve the version in player and route reports.
-        (Some("fast"), Some(1..=5)) => (
+        (Some("fast"), Some(1..=6)) => (
             "fast",
             json!({
                 "slice_ticks": 3072,
@@ -44,11 +44,11 @@ mod tests {
         let mut fast = json!({"name":"fast","version":1,"costs":{
             "slice_ticks":3072,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3
         }});
-        for version in 1..=5 {
+        for version in 1..=6 {
             fast["version"] = json!(version);
             assert_eq!(profile_name(&fast).unwrap(), "fast");
         }
-        for version in [json!(1.0), json!(true), json!(6), Value::Null] {
+        for version in [json!(1.0), json!(true), json!(7), Value::Null] {
             let mut p = fast.clone();
             p["version"] = version;
             assert!(profile_name(&p).is_err());

@@ -49,7 +49,7 @@ fn compile_the_planners_output_and_keep_both_variants() {
     let version = version(&w);
     let name = version.file_name().unwrap().to_str().unwrap();
     hex(&json!(name));
-    assert_eq!(fs::read(version.join("profile")).unwrap(), b"fast 5\n");
+    assert_eq!(fs::read(version.join("profile")).unwrap(), b"fast 6\n");
     let index = fs::read_to_string(version.join("index")).unwrap();
     let index: Vec<_> = index.lines().collect();
     let [plan_hash, stem] = index.as_slice() else {

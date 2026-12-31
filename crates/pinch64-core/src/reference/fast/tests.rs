@@ -9,6 +9,7 @@ use super::*;
 
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
+mod interrupts;
 mod snapshot;
 
 const RAM: usize = 0x40000;
@@ -477,6 +478,7 @@ impl Bench {
             posted_old: &mut self.posted_old,
             posts: &mut self.posts,
             rsp_runs: self.rsp_runs,
+            rsp_can_signal: false,
             cached_segment: if self.cached { 4 } else { 8 },
             fills: 0,
             data_fills: 0,

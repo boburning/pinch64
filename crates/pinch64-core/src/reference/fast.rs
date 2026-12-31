@@ -97,7 +97,7 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number.
-const PROFILE: u8 = 5;
+const PROFILE: u8 = 6;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
 /// More ticks than a slice, the instruction at its end and what that owes can
@@ -359,21 +359,37 @@ impl FastState {
 /// An entry of [`FastState::posted`] that names no line of RDRAM.
 const NOTHING: u32 = u32::MAX;
 
+/// A running RSP can assert SP or submit SyncFull inside a slice. Closing
+/// the CPU gate must sample the old line first. Opening it must see a
+/// pending request for the Status write hazard (or immediate ERET return).
+fn changes_rcp_gate(before: u32, after: u32) -> bool {
+    let open = |status| Cop0::interrupt_enabled(status, 1 << 10);
+    open(before) != open(after)
+}
+
 /// Whether the RSP and the devices can neither see nor influence this
 /// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
-/// Status, EPC or TagLo, MFC0 of Count, which follows the CPU's own time, TLBR,
+/// Status, EPC or TagLo, MFC0 of Count (which follows CPU time), TLBR,
 /// TLBWI, TLBP, ERET, Index Load Tag, any COP1 operation but a load or store, or
-/// LW of MI_INTR_MASK. A store to that mask must first let the RSP and DP
+/// LW of MI_INTR_MASK. Status and ERET must pass the gate check below.
+/// A store to the MI mask must first let the RSP and DP
 /// catch up: an interrupt they raised under the old mask can precede the
 /// store, even when no device deadline was known at the start of the slice.
-fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
+fn cpu_local(word: u32, gpr: &[u64; 32], status: u32, rsp_can_signal: bool) -> bool {
     const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
     match word >> 21 {
         0x200 if word & 0xffff == 9 << 11 => true,
+        0x204 if word & 0xffff == 12 << 11 => {
+            !rsp_can_signal || !changes_rcp_gate(status, gpr[(word >> 16 & 31) as usize] as u32)
+        }
+        0x210 if word == Cop0::ERET => {
+            // can_burst excludes ERL, so ERET clears EXL.
+            !rsp_can_signal || !changes_rcp_gate(status, status & !2)
+        }
         0x200 | 0x204 => {
             word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
-        0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
+        0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008),
         _ if word >> 26 == 0x23 => {
             let base = gpr[(word >> 21 & 31) as usize];
             base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
@@ -1087,6 +1103,10 @@ impl Machine {
             .rsp
             .as_ref()
             .is_some_and(crate::rsp::Rsp::cpu_clock_active);
+        let rsp_can_signal = rsp_runs
+            && self.mi.as_ref().is_some_and(|mi| {
+                mi.interrupt_requested(MipsInterface::SP_INTERRUPT | MipsInterface::DP_INTERRUPT)
+            });
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -1158,6 +1178,7 @@ impl Machine {
             posted_old: fast.posted_old.as_mut_slice().try_into().expect("valid"),
             posts: &mut fast.posts,
             rsp_runs,
+            rsp_can_signal,
             cached_segment: if cop0.cached_kseg0() { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
@@ -1246,7 +1267,10 @@ impl Machine {
                     .fast_map
                     .as_ref()
                     .and_then(|map| map.word(&self.ram, pc));
-                let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
+                let behind = 2 * now - self.fast_state().rsp_time >= RSP_WORD;
+                let local = word.is_some_and(|word| {
+                    cpu_local(word, &self.cpu.gpr, status, rsp_can_signal && behind)
+                });
                 let fast = self.fast_state();
                 if !local && fast.posts as usize == POSTED {
                     // Perhaps only the full list refused this word. A step now
