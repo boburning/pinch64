@@ -473,8 +473,9 @@ impl Burst<'_> {
                         spent += 1;
                         let before = pc;
                         pc = target;
-                        // Which code waits for deferred output cannot change
-                        // within a burst, so what ran once can run again.
+                        // What waits for deferred output cannot change within a
+                        // burst, so a lap that ran whole can run again, also in
+                        // a guarded page.
                         if before.wrapping_sub(pc) <= 4 * SHORT_LOOP {
                             spent = self.pass_laps(before, pc, link, at, spent);
                         }

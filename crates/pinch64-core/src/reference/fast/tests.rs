@@ -1935,12 +1935,7 @@ fn laps_that_add_to_what_the_rsp_has_not_reached_all_run() {
 /// Running these laps would take hours.
 #[test]
 fn a_wait_for_a_flag_passes_its_laps() {
-    for bench in [Bench::new(), beside_output(CODE + 0x100)] {
-        passes_a_wait_for_a_flag(bench);
-    }
-}
-
-fn passes_a_wait_for_a_flag(mut bench: Bench) {
+    let mut bench = Bench::new();
     let mut probe = blank(CODE);
     // LW, a tick for the branch that waits for it, BEQ and an empty slot.
     write(
@@ -1959,7 +1954,12 @@ fn passes_a_wait_for_a_flag(mut bench: Bench) {
 /// An idle thread that measures itself. Running these laps would take hours.
 #[test]
 fn a_wait_that_counts_passes_its_laps() {
-    let mut bench = Bench::new();
+    for bench in [Bench::new(), beside_output(CODE + 0x100)] {
+        passes_a_wait_that_counts(bench);
+    }
+}
+
+fn passes_a_wait_that_counts(mut bench: Bench) {
     let mut probe = blank(CODE);
     write(
         &mut probe.ram,
