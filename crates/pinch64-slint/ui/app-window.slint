@@ -905,7 +905,7 @@ export component AppWindow inherits Window {
                         : root.screen.movie == MovieState.limit ? @tr("Limit reached. Movie saved in movies/{}", root.screen.movie-number)
                         : root.screen.movie == MovieState.empty ? @tr("No play recorded. No movie saved.")
                         : root.screen.movie == MovieState.unread-speech ? @tr("Movie not saved. The game didn’t read a voice answer.")
-                        : root.screen.movie == MovieState.mouse ? @tr("Desktop movies need controllers. Replace the N64 Mouse on Home first.")
+                        : root.screen.movie == MovieState.mouse ? @tr("Match the movie’s N64 Mouse setting and port in Game setup on Home.")
                         : root.screen.movie == MovieState.transfer ? @tr("Transfer Pak, Game Boy game or starting save missing or changed.")
                         : root.screen.movie == MovieState.cheats ? @tr("Open the game without cheats to record.")
                         : root.screen.movie == MovieState.wider ? @tr("Turn off Wider 3D view to record.")

@@ -101,7 +101,12 @@ pub(super) fn capture(window: u32, input: &Mutex<Input>) -> Result {
             x.warp_pointer(NONE, window, 0, 0, 0, 0, center.0, center.1)?
                 .check()?;
         }
-        // Bound each batch so even continuous input cannot starve Escape.
+        // Drain and publish one bounded, nonblocking batch atomically
+        // with respect to release. Keep X round trips outside this lock.
+        let mut state = input.lock().unwrap();
+        if !state.alive() {
+            return Ok(());
+        }
         for _ in 0..512 {
             let Some(event) = x.poll_for_event()? else {
                 break;
@@ -127,12 +132,13 @@ pub(super) fn capture(window: u32, input: &Mutex<Input>) -> Result {
         let [dx, dy] = remainder.map(|v| v as i32);
         remainder[0] -= f64::from(dx);
         remainder[1] -= f64::from(dy);
-        input.lock().unwrap().add(
+        state.add(
             dx,
             dy,
             buttons.contains(KeyButMask::BUTTON1),
             buttons.contains(KeyButMask::BUTTON3),
         );
+        drop(state);
         thread::sleep(Duration::from_millis(4));
     }
 }

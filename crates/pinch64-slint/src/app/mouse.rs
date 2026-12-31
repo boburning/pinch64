@@ -83,8 +83,9 @@ impl Capture {
 
     pub(super) fn stop(&mut self, player: &Player) {
         if let Some(input) = self.input.take() {
-            input.lock().unwrap().heartbeat = None;
-            player.release_mouse();
+            let mut state = input.lock().unwrap();
+            state.heartbeat = None;
+            player.release_mouse_with_motion(state.dx, state.dy);
         }
         self.attempted = false;
         self.announced = false;
@@ -133,6 +134,7 @@ impl Desktop {
             .view
             .installed_paks
             .contains(&pinch64_player::PakChoice::Mouse)
+            || (self.view.movie == pinch64_player::MovieStatus::Watching && !self.view.practicing)
             || self.context() != Context::Game
             || self.view.hold.is_some()
             || self.view.rewind.is_some()
@@ -161,7 +163,9 @@ impl Desktop {
                 state.dy = 0;
                 sample
             };
-            self.player.mouse_motion(dx, dy, left, right);
+            if ready {
+                self.player.mouse_motion(dx, dy, left, right);
+            }
             if ready && !self.mouse.announced && self.current_notice().is_none() {
                 self.mouse.announced = true;
                 self.tell(messages.get_mouse_held());
@@ -196,6 +200,10 @@ fn capture_feedback_waits_for_the_progress_notice() {
     assert!(!super::quick::primary_missing(&desktop.view));
     desktop.focused = true;
     desktop.game_focused = true;
+    desktop.view.movie = pinch64_player::MovieStatus::Watching;
+    desktop.follow_mouse(&ui);
+    assert!(!desktop.mouse.attempted);
+    desktop.view.practicing = true;
     desktop.tell("Continue available".into());
     desktop.follow_mouse(&ui);
     assert_eq!(desktop.notice(), "Continue available");
@@ -208,4 +216,7 @@ fn capture_feedback_waits_for_the_progress_notice() {
         ui.global::<crate::PlayerMessages>().get_mouse_failed()
     );
     assert!(!desktop.mouse.failed);
+    desktop.view.practicing = false;
+    desktop.follow_mouse(&ui);
+    assert!(!desktop.mouse.attempted);
 }
