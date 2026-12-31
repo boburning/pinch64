@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! When compiled code is used, and when it is not.
+
+use super::*;
+
+const RAM: usize = 0x4000;
+const START: u64 = 0xffff_ffff_8000_1000;
+const PHYSICAL: usize = 0x1000;
+/// `addiu r5, r5, N`, a return and its slot.
+const FIRST: [u32; 3] = [0x24a5_0001, 0x03e0_0008, 0];
+const OTHER: [u32; 3] = [0x24a5_0002, 0x03e0_0008, 0];
+
+struct Bench {
+    ram: Vec<u8>,
+    map: Box<[u32; PAGES]>,
+    compiled: Compiled,
+    code: Code,
+}
+
+impl Bench {
+    fn new() -> Self {
+        Self::in_mode(CpuCompilation::Check)
+    }
+
+    fn in_mode(mode: CpuCompilation) -> Self {
+        let mut map = vec![NO_READ; PAGES];
+        for page in 0..RAM / PAGE {
+            map[0x80000 + page] = (page * PAGE) as u32;
+        }
+        let (compiled, code) = *Compiled::new(mode, RAM).unwrap();
+        let mut bench = Self {
+            ram: vec![0; RAM],
+            map: map.try_into().unwrap(),
+            compiled,
+            code,
+        };
+        bench.load(&FIRST);
+        bench
+    }
+
+    /// As DMA does.
+    fn load(&mut self, words: &[u32]) {
+        for (index, word) in words.iter().enumerate() {
+            self.ram[PHYSICAL + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
+        }
+        self.begin(1 << (PHYSICAL / PAGE), 0);
+    }
+
+    fn begin(&mut self, moved: u64, closed: u64) {
+        let Self {
+            ram,
+            compiled,
+            code,
+            ..
+        } = self;
+        compiled.begin(code, ram, &mut [moved], &[(closed, 0)]);
+    }
+
+    fn at(&mut self, pc: u64) -> Option<u32> {
+        let found = self.compiled.at(pc, &self.ram, &self.map);
+        found.map(|(function, _)| function)
+    }
+
+    /// Go there until the function is asked for, and wait for it.
+    fn heat(&mut self, pc: u64) {
+        for _ in 0..BUSY {
+            self.compiled.reached(pc, true, &self.ram, &self.map);
+        }
+        let made = self.compiled.take(&mut self.code, true);
+        self.compiled.generation += u32::from(made);
+        self.begin(0, 0);
+    }
+}
+
+#[test]
+fn a_busy_function_is_compiled_and_used_while_its_words_are_there() {
+    let mut bench = Bench::new();
+    assert_eq!(bench.at(START), None);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    // The slot is no place to enter.
+    assert_eq!(bench.at(START + 8), None);
+
+    bench.load(&OTHER);
+    assert_eq!(bench.at(START), None);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(1));
+    bench.load(&FIRST);
+    assert_eq!(bench.at(START), Some(0));
+    assert_eq!(bench.compiled.stats.functions, 2);
+}
+
+/// Without the comparisons in every burst that [`CpuCompilation::Check`] makes.
+#[test]
+fn a_changed_page_ends_what_is_known_of_its_code() {
+    let mut bench = Bench::in_mode(CpuCompilation::On);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    let known = bench.compiled.generation;
+    bench.begin(0, 0);
+    bench.load(&FIRST);
+    // The page holds the same code.
+    assert_eq!(
+        (bench.at(START), bench.compiled.generation),
+        (Some(0), known)
+    );
+    bench.load(&OTHER);
+    assert_eq!(bench.at(START), None);
+    bench.load(&FIRST);
+    assert_eq!(bench.at(START), Some(0));
+    bench.begin(0, 1 << (PHYSICAL / PAGE));
+    assert_ne!(bench.compiled.generation, known);
+}
+
+#[test]
+fn a_store_over_code_in_use_ends_its_use() {
+    let mut bench = Bench::new();
+    bench.heat(START);
+    assert!(!bench.compiled.holds(PHYSICAL as u32));
+    bench.at(START);
+    assert!(bench.compiled.holds(PHYSICAL as u32));
+    assert!(!bench.compiled.holds(PHYSICAL as u32 + 0x20));
+
+    bench.compiled.write(PHYSICAL as u32 + 2);
+    bench.ram[PHYSICAL + 3] = 9;
+    assert_eq!(bench.at(START), None);
+}
+
+#[test]
+fn code_under_deferred_output_waits() {
+    let mut bench = Bench::new();
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    let page = 0x80000 + PHYSICAL / PAGE;
+    bench.map[page] |= NO_READ;
+    bench.begin(0, 1 << (PHYSICAL / PAGE));
+    assert_eq!(bench.at(START), None);
+    bench.map[page] &= !NO_READ;
+    bench.begin(0, 0);
+    assert_eq!(bench.at(START), Some(0));
+}
+
+#[test]
+fn mapped_code_is_found_in_the_page_that_is_mapped() {
+    let pc = 0x0040_0000;
+    let mut bench = Bench::new();
+    let page = pc as usize / PAGE;
+    bench.map[page] = PHYSICAL as u32;
+    bench.heat(pc);
+    assert_eq!(bench.at(pc), Some(0));
+    bench.map[page] = 0x2000;
+    assert_eq!(bench.at(pc), None);
+    bench.map[page] = PHYSICAL as u32;
+    assert_eq!(bench.at(pc), Some(0));
+}
+
+#[test]
+fn an_address_that_nothing_compiles_is_asked_for_less_and_less() {
+    // SYSCALL, which the interpreter leaves to the exact step.
+    let mut bench = Bench::new();
+    bench.load(&[0x0c, 0x0c, 0x0c]);
+    for _ in 0..8 {
+        bench.heat(START);
+    }
+    let stats = &bench.compiled.stats;
+    assert_eq!((stats.functions, stats.requests), (0, stats.declined));
+    // Eight times 2,000 transfers at 250, 500, 1,000 and so on.
+    assert_eq!(stats.requests, 6);
+}
+
+#[test]
+fn too_much_machine_code_is_freed_and_compiled_again() {
+    let mut bench = Bench::new();
+    bench.heat(START);
+    bench.at(START);
+    bench.compiled.most_code = bench.code.bytes();
+    bench.load(&OTHER);
+    bench.heat(START);
+    assert_eq!(bench.compiled.stats.cleared, 1);
+    assert_eq!(bench.at(START), Some(0));
+    bench.load(&FIRST);
+    assert_eq!(bench.at(START), None);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    assert_eq!(bench.compiled.stats.cleared, 2);
+    assert_eq!(bench.compiled.stats.functions, 3);
+}

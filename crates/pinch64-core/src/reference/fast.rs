@@ -80,6 +80,8 @@ use burst::{
 mod burst;
 #[cfg(test)]
 mod cache_times;
+#[cfg(feature = "compiled-cpu")]
+pub(crate) mod compiled;
 #[cfg(test)]
 mod tests;
 
@@ -578,9 +580,20 @@ impl Machine {
     pub(crate) fn fast_restored(&mut self, ram_bytes: usize) {
         self.engine_since = self.cpu.time;
         if self.ram.len() != ram_bytes {
-            self.fast_map = None;
+            self.forget_fast_ram(ram_bytes);
         }
         self.fast_mapping_changed();
+    }
+
+    /// Drop what is derived from RDRAM, which gets another size.
+    pub(crate) fn forget_fast_ram(&mut self, ram_bytes: usize) {
+        self.fast_map = None;
+        #[cfg(not(feature = "compiled-cpu"))]
+        let _ = ram_bytes;
+        #[cfg(feature = "compiled-cpu")]
+        if let Some(code) = self.compiled_cpu.take() {
+            self.compiled_cpu = compiled::Compiled::new(code.0.mode(), ram_bytes);
+        }
     }
 
     /// Take over if the PC and machine state allow it here: between two
@@ -1087,6 +1100,12 @@ impl Machine {
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
         map.update(self.dp.as_ref());
+        #[cfg(feature = "compiled-cpu")]
+        if let Some((compiled, code)) = self.compiled_cpu.as_deref_mut() {
+            let hidden = self.hidden_rdram.as_mut();
+            let moved = hidden.expect("the fast engine needs it").moved();
+            compiled.begin(code, &self.ram, moved, &map.guarded);
+        }
         let PageMap {
             entries,
             mapped,
@@ -1155,6 +1174,12 @@ impl Machine {
             publish: None,
             turn: None,
             rounds: Rounds::new(left),
+            #[cfg(feature = "compiled-cpu")]
+            compiled: burst::Use::new(
+                self.compiled_cpu
+                    .as_deref_mut()
+                    .map(|(compiled, code)| (compiled, &*code)),
+            ),
         };
         let end = burst.run();
         // As the exact step leaves it, if a conversion came last.

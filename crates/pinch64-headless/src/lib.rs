@@ -563,6 +563,13 @@ enum CartridgeAction {
         /// needs the same choice. Code records are of the exact engine.
         #[arg(long, conflicts_with_all = ["code_record", "retire_record"])]
         fast: bool,
+        /// Compile busy CPU functions on the fast engine, and report on it in
+        /// JSON under `cpu_compilation`. `on` compiles on another thread.
+        /// `check` compiles sooner, waits for it, and compares the code with
+        /// RDRAM all the time. The guest does the same as without it.
+        #[cfg(feature = "compiled-cpu")]
+        #[arg(long, value_name = "MODE", requires = "fast")]
+        compile_cpu: Option<CompileCpu>,
         /// Show more of 3D scenes from side to side: narrow the matrix of each
         /// recognized camera to 3/4 across as the RSP loads it. Pictures keep
         /// their size and are meant to be shown 4/3 as wide. Scores and flat
@@ -803,6 +810,13 @@ enum BootEngine {
     IntegerIr,
 }
 
+#[cfg(feature = "compiled-cpu")]
+#[derive(Clone, Copy, ValueEnum)]
+enum CompileCpu {
+    On,
+    Check,
+}
+
 /// Run the command line with this process's arguments.
 pub fn main() -> ExitCode {
     match Cli::parse().command {
@@ -1007,6 +1021,8 @@ pub fn main() -> ExitCode {
                     discard_draws,
                     no_vi_gamma_dither,
                     fast,
+                    #[cfg(feature = "compiled-cpu")]
+                    compile_cpu,
                     wider_view,
                     rdp_draws,
                     replay_trace,
@@ -1061,6 +1077,12 @@ pub fn main() -> ExitCode {
                     discard_draws,
                     vi_gamma_dither: !no_vi_gamma_dither,
                     fast,
+                    #[cfg(feature = "compiled-cpu")]
+                    cpu_compilation: match compile_cpu {
+                        None => pinch64_core::CpuCompilation::Off,
+                        Some(CompileCpu::On) => pinch64_core::CpuCompilation::On,
+                        Some(CompileCpu::Check) => pinch64_core::CpuCompilation::Check,
+                    },
                     wider_view,
                     rdp_draws,
                     replay_trace,

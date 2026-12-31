@@ -851,6 +851,7 @@ impl crate::Machine {
             grown[..hidden.values().len()].copy_from_slice(hidden.values());
             *hidden = crate::hidden_rdram::HiddenRdram::new(grown);
         }
+        self.forget_fast_ram(bytes);
         Ok(())
     }
 }

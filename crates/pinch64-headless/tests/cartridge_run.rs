@@ -786,6 +786,32 @@ fn fast_profile() -> Value {
     })
 }
 
+/// Also across a snapshot, which holds nothing of the compiled code.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compile_cpu_changes_nothing_but_its_report() {
+    let scratch = Scratch::new("compile-cpu");
+    let rom = scratch.file("green.z64", &green_image());
+    let run = ["--fast", "--fields", "6", "--roundtrip-after", "1"];
+    let (output, interpreted) = run_json(&rom, &run);
+    assert!(output.status.success(), "{interpreted}");
+    assert!(interpreted.get("cpu_compilation").is_none());
+    for mode in ["on", "check"] {
+        let run = [&run[..], &["--compile-cpu", mode]].concat();
+        let (output, mut compiled) = run_json(&rom, &run);
+        assert!(output.status.success(), "{compiled}");
+        let stats = compiled
+            .as_object_mut()
+            .unwrap()
+            .remove("cpu_compilation")
+            .unwrap();
+        assert_eq!(stats["failure"], Value::Null);
+        // With `on` this run mostly ends before a function is ready.
+        assert!(mode == "on" || stats["instructions"].as_u64() > Some(100_000));
+        assert_eq!(compiled, interpreted);
+    }
+}
+
 #[test]
 fn a_fast_state_restored_without_fast_reports_both_profiles() {
     let scratch = Scratch::new("timing-restore");

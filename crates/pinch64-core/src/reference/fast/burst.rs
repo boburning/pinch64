@@ -11,6 +11,13 @@
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
 use crate::cpu_stall;
+#[cfg(feature = "compiled-cpu")]
+pub(super) use compiled::{LAYOUT, Use};
+
+#[cfg(feature = "compiled-cpu")]
+use super::compiled::Compiled;
+#[cfg(feature = "compiled-cpu")]
+mod compiled;
 
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -119,6 +126,8 @@ pub(super) struct Burst<'a> {
     pub turn: Option<Turn>,
     /// Made for `left` at the start.
     pub rounds: Rounds,
+    #[cfg(feature = "compiled-cpu")]
+    pub compiled: Use<'a>,
 }
 
 /// Where a short loop branched back, and the counts at that time.
@@ -389,10 +398,19 @@ impl Burst<'_> {
     fn go_on(&mut self, mut pc: u64) -> (End, u64) {
         // Time taken and not yet in `left`.
         let mut spent = 0;
+        // Where compiled code has just stopped. No PC at first.
+        let mut stopped = 1;
         let exit = 'burst: loop {
             if self.left <= spent {
                 break End::Time;
             }
+            if pc != stopped && self.has_compiled(pc) {
+                self.left -= std::mem::take(&mut spent);
+                pc = self.run_compiled(pc);
+                stopped = pc;
+                continue;
+            }
+            stopped = 1;
             let Some(mut at) = self.fetch(pc) else {
                 break End::Step;
             };
@@ -415,6 +433,14 @@ impl Burst<'_> {
                         self.converted = fd.map(|fd| (fd, self.left - spent));
                         pc = pc.wrapping_add(4);
                         at += 4;
+                        if self.has_compiled(pc) {
+                            self.left -= std::mem::take(&mut spent);
+                            let went = self.run_compiled(pc);
+                            if went != pc {
+                                (pc, stopped) = (went, went);
+                                continue 'burst;
+                            }
+                        }
                         pc & 0xffc == 0
                     }
                     Flow::Next | Flow::Transfer(false) => {
@@ -481,6 +507,14 @@ impl Burst<'_> {
                         }
                         if pc == self.rounds.pc || self.left - spent <= self.rounds.due {
                             spent = self.pass_rounds(pc, spent);
+                        }
+                        if self.reaches_compiled(pc, link != 0) {
+                            self.left -= std::mem::take(&mut spent);
+                            let went = self.run_compiled(pc);
+                            if went != pc {
+                                (pc, stopped) = (went, went);
+                                continue 'burst;
+                            }
                         }
                         at = at & !0xfff | pc as u32 & 0xffc;
                         (pc ^ before) & !0xffc != 0
@@ -786,8 +820,14 @@ impl Burst<'_> {
     fn load<const N: usize>(&mut self, word: Word) -> Result<[u8; N], Refused> {
         let address = self.address(word, N)?;
         let at = self.place(address, NO_READ)?;
+        Ok(self.load_from(address, at))
+    }
+
+    /// Complete a load from an address, at `at` in RDRAM.
+    #[inline(always)]
+    fn load_from<const N: usize>(&mut self, address: u64, at: u32) -> [u8; N] {
         self.accessed(address, at, 0);
-        Ok(self.read(at))
+        self.read(at)
     }
 
     /// The address of a load or store, a multiple of its size.
@@ -802,13 +842,21 @@ impl Burst<'_> {
     #[inline(always)]
     fn target(&mut self, address: u64) -> Result<u32, Refused> {
         let at = self.place(address, NO_WRITE)?;
+        self.prepare_store(address, at)?;
+        self.leave_changed_code(at);
+        Ok(at)
+    }
+
+    /// The same for a store to `at` in RDRAM.
+    #[inline(always)]
+    fn prepare_store(&mut self, address: u64, at: u32) -> Done {
         if address as u32 >> 29 != self.cached_segment {
             self.post_store(at)?;
         }
         self.accessed(address, at, CHANGED);
         self.withhold(address, at);
         self.written[(at >> 18) as usize] |= 1 << (at >> 12 & 63);
-        Ok(at)
+        Ok(())
     }
 
     /// Before a store through cached KSEG0: keep what RDRAM holds until the line is
@@ -900,17 +948,28 @@ impl Burst<'_> {
     fn store_word(&mut self, word: Word, value: u32) -> Done {
         let address = self.address(word, 4)?;
         let at = self.target(address)?;
+        self.put_word(at, value);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn put_word(&mut self, at: u32, value: u32) {
         self.write(at, value.to_be_bytes());
         let bits = &mut self.hidden[(at >> 1) as usize..][..2];
         bits[0] = hidden(u64::from(value >> 16));
         bits[1] = hidden(u64::from(value));
-        Ok(())
     }
 
     #[inline(always)]
     fn store_doubleword(&mut self, word: Word, value: u64) -> Done {
         let address = self.address(word, 8)?;
         let at = self.target(address)?;
+        self.put_doubleword(at, value);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn put_doubleword(&mut self, at: u32, value: u64) {
         self.write(at, value.to_be_bytes());
         for (index, bits) in self.hidden[(at >> 1) as usize..][..4]
             .iter_mut()
@@ -918,7 +977,12 @@ impl Burst<'_> {
         {
             *bits = hidden(value >> (48 - 16 * index));
         }
-        Ok(())
+    }
+
+    #[inline(always)]
+    fn put_halfword(&mut self, at: u32, value: u16) {
+        self.write(at, value.to_be_bytes());
+        self.hidden[(at >> 1) as usize] = hidden(u64::from(value));
     }
 
     /// SWL and SWR: bytes that do not cross a word.
@@ -1326,8 +1390,7 @@ impl Burst<'_> {
                 let waits = self.next::<PEEK>(pc, at).transfers();
                 let address = self.address(word, 2)?;
                 let at = self.target(address)?;
-                self.write(at, (self.b(word) as u16).to_be_bytes());
-                self.hidden[(at >> 1) as usize] = hidden(self.b(word));
+                self.put_halfword(at, self.b(word) as u16);
                 return Ok(Flow::Transfer(waits));
             }
             0x2b => {
@@ -1689,6 +1752,28 @@ impl Burst<'_> {
         self.converts = false;
         Ok(word.sa() as u8)
     }
+}
+
+/// Without compiled code.
+#[cfg(not(feature = "compiled-cpu"))]
+impl Burst<'_> {
+    #[inline(always)]
+    fn has_compiled(&self, _pc: u64) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn reaches_compiled(&self, _pc: u64, _called: bool) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn run_compiled(&self, pc: u64) -> u64 {
+        pc
+    }
+
+    #[inline(always)]
+    fn leave_changed_code(&self, _at: u32) {}
 }
 
 #[inline(always)]

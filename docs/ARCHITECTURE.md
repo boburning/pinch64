@@ -7227,6 +7227,33 @@ This observation belongs to the [run report](TESTING.md#guest-timing)
 and stays out of guest state, snapshots and digests. An exact step inside
 a fast slice continues under the same profile.
 
+#### Compiled CPU functions
+
+The opt-in feature `compiled-cpu` lets the fast engine compile busy CPU
+functions while the guest runs, on its own and without per-game input
+([#2584](https://github.com/boburning/pinch64/issues/2584)). No default build,
+player, core option or release has it. A developer build of the headless tool
+turns it on with `--compile-cpu`.
+
+The guest does the same with or without it, and however late a function is
+ready. Compiled code works on the interpreter's own registers and calls its
+own loads, stores, floating point and divisions. It takes a block's time before
+the block runs, and leaves any word that needs more to the interpreter before
+that word has an effect.
+
+- [Choosing](../crates/pinch64-core/src/reference/fast/compiled.rs): transfers
+  to an address without compiled code count there. A busy address asks for the
+  function around it, and another thread compiles it from a copy of its words.
+- Validity: a function runs only while RDRAM holds the words it was made from.
+  They are compared again after anything else wrote to one of their pages.
+  Compiled stores never write to a line of code in use.
+- Lifetime: the functions belong to one `Machine` and are host state, outside
+  snapshots and digests. They survive a change of engine and a restore to the
+  same RDRAM size. All are freed when there is too much machine code.
+- [Boundary](../crates/pinch64-native/src/cpu.rs): `pinch64-native` owns the
+  machine code and all unsafe steps. The core lends it registers through a
+  safe trait, whose layout is checked.
+
 ### Research inputs and prepared code
 
 Per-machine records stay outside guest state. [Code recording](TESTING.md#code-recording)
