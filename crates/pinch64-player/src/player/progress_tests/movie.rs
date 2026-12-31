@@ -868,13 +868,24 @@ fn solo_movies_retry_from_the_checked_request_after_a_failed_attempt() {
             });
             assert_eq!(player.audio_queue().queued_frames, 0);
             if attempt == 0 {
+                let (started, wait) = mpsc::channel();
+                let (resume, gate) = mpsc::channel();
                 exchange
                     .observation()
                     .playback
                     .as_mut()
                     .unwrap()
-                    .fail_attempt = true;
-                let failed = wait_for(&mut player, &|v| v.practice_failed);
+                    .fail_attempt = Some((started, gate));
+                wait.recv_timeout(ADVANCE_TIMEOUT).unwrap();
+                // A focus pause can arrive before failure is published.
+                if stop {
+                    assert!(player.request(Action::Pause));
+                }
+                resume.send(()).unwrap();
+                let failed = wait_for(&mut player, &|v| {
+                    v.phase == Phase::Paused && v.pending == Pending::None
+                });
+                assert!(failed.practice_failed);
                 assert_eq!(failed.phase, Phase::Paused);
                 assert_eq!(failed.guest_ticks, moment.guest_ticks);
                 assert_eq!(failed.movie_position, moment.movie_position);

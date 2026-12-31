@@ -124,7 +124,7 @@ pub(super) struct PlaybackOutput {
     #[cfg(test)]
     pub(super) practice_poll: Option<(u8, u8)>,
     #[cfg(test)]
-    pub(super) fail_attempt: bool,
+    pub(super) fail_attempt: Option<(mpsc::Sender<()>, Receiver<()>)>,
     pub(super) practice: Option<PracticeInput>,
     pub(super) failed: bool,
     pub(super) matched: u32,
@@ -137,20 +137,48 @@ pub(super) struct PlaybackOutput {
     pub(super) pictures: readback::Pictures,
 }
 
+impl PlaybackOutput {
+    pub(super) fn can_practice(&self) -> bool {
+        self.matched > 0 && self.matched < self.total
+    }
+}
+
 // Keep menu holds and practice inputs out of the ordinary input sampler.
 // Require a neutral live sample per device after every transition.
 #[derive(Default)]
 pub(super) struct PracticeInput {
-    pub(super) keys: u32,
-    pub(super) keys_ready: bool,
+    keys: u32,
+    keys_ready: bool,
     pads_ready: [bool; 4],
     ports: Ports,
 }
 
 impl PracticeInput {
-    pub(super) fn pads(&mut self, mut ports: Ports, active: bool, sticks: StickSettings) {
+    pub(super) fn set_keys(&mut self, keys: u32, active: bool) {
+        if !active {
+            // Focus can change between SDL polls.
+            self.keys = 0;
+            self.keys_ready = false;
+            self.pads_ready = [false; 4];
+            release_controls(&mut self.ports);
+        } else {
+            self.keys_ready |= keys == 0;
+            if self.keys_ready {
+                self.keys = keys;
+            }
+        }
+    }
+
+    pub(super) fn pads(
+        &mut self,
+        mut ports: Ports,
+        active: bool,
+        sticks: StickSettings,
+        missing: u32,
+    ) {
         for (port, (ready, pad)) in self.pads_ready.iter_mut().zip(&mut ports).enumerate() {
             *ready = active
+                && missing & (1 << port) == 0
                 && pad.is_some_and(|p| {
                     *ready
                         || sticks.gameplay(port, p, ControllerState::default())
@@ -370,6 +398,19 @@ mod tests {
     use pinch64_host::{Accessory, GameBoyCartridge};
 
     #[test]
+    fn movie_practice_needs_a_verified_unfinished_prefix() {
+        let mut output = PlaybackOutput {
+            total: 2,
+            ..Default::default()
+        };
+        assert!(!output.can_practice());
+        output.matched = 1;
+        assert!(output.can_practice());
+        output.matched = 2;
+        assert!(!output.can_practice());
+    }
+
+    #[test]
     fn movie_practice_needs_a_live_release_on_each_pad() {
         let mut input = PracticeInput::default();
         let down = Some(ControllerState {
@@ -379,12 +420,16 @@ mod tests {
         });
         let up = Some(ControllerState::default());
         let sample = |input: &mut PracticeInput, ports, active| {
-            input.pads(ports, active, StickSettings::default());
+            input.pads(ports, active, StickSettings::default(), 0);
             input.ports
         };
         assert_eq!(sample(&mut input, [down; 4], true), [up; 4]);
         sample(&mut input, [up, down, None, None], true);
         assert_eq!(sample(&mut input, [down; 4], true), [down, up, up, up]);
+        input.set_keys(0, false);
+        assert_eq!(input.ports, [up; 4]);
+        input.pads([up; 4], true, StickSettings::default(), 1);
+        assert_eq!(sample(&mut input, [down; 4], true), [up, down, down, down]);
         sample(&mut input, [up; 4], false);
         assert_eq!(sample(&mut input, [down; 4], true), [up; 4]);
     }

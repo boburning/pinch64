@@ -950,7 +950,8 @@ runs slowly. While playing with another player, and after that player has left,
 a button that repeats is an ordinary button.
 
 Both are saved per port in `toggles.bin` and apply to every device on that
-port, including the keyboard on controller 1. Pausing or leaving the game
+port, including the keyboard on controller 1. In movie practice, both act
+as ordinary buttons. Pausing or leaving the game
 picture lets go of every toggle, and a gamepad that disconnects lets go of its
 controller's toggles. **Make every button ordinary again** clears both.
 
@@ -1477,7 +1478,9 @@ and game sound before the player adjusts the picture or volume.
 ### Practice from a movie
 
 Pause after at least one checked request, before the movie ends. Choose
-**Practice from here** and release the keys and sticks, then play normally.
+**Practice from here** and release the keys, buttons and sticks before
+playing. Use live buttons and sticks. Toggle and repeat buttons act as
+ordinary buttons, and voice answers are unavailable.
 Practice is silent and offline. Nothing you do here is saved. Quick saves,
 slots, rewind, cheats, recording and rooms are unavailable. The checked
 request count stays at your starting point.

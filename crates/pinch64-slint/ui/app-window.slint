@@ -862,7 +862,9 @@ export component AppWindow inherits Window {
                     accessible-role: text;
                     accessible-label: self.text;
                     accessible-live-region: root.screen.holding || root.screen.paused ? AccessibleLiveness.polite : AccessibleLiveness.off;
-                    text: root.screen.practicing && root.screen.playing
+                    text: root.screen.practicing && root.screen.paused && root.screen.notice == PlayerMessages.practice-refusal
+                        ? root.screen.notice
+                        : root.screen.practicing && root.screen.playing
                         ? @tr("Offline · Saves, slots, rewind, cheats and recording are off")
                         : @tr("Requests checked: {} of {}", root.screen.movie-matched, root.screen.movie-total);
                 }

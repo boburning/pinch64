@@ -521,7 +521,10 @@ fn practice_step(
             .machine()
             .last_cartridge_poll(0)
             .map(|(_, bytes)| (bytes[0], session.save().map_or(0, |s| s[3])));
-        if std::mem::take(&mut m.fail_attempt) {
+        if let Some((started, resume)) = m.fail_attempt.take() {
+            drop(output);
+            started.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(60)).unwrap();
             return None;
         }
     }
@@ -669,7 +672,11 @@ pub(in crate::player) fn watch(
                 movie.mixer.clear(&exchange.audio);
                 let mut output = exchange.observation();
                 let m = output.playback.as_mut().unwrap();
-                m.failed = false;
+                // A pause queued during the failing field must not erase
+                // the failure or turn focus recovery into a movie resume.
+                if !paused {
+                    m.failed = false;
+                }
                 if let Some(input) = &mut m.practice {
                     *input = PracticeInput::default();
                 }

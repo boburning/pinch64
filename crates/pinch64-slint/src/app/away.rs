@@ -100,8 +100,9 @@ impl Away {
 
 impl super::Desktop {
     pub(super) fn follow_focus(&mut self) {
-        // Closing takes over: its questions need the pause menu.
-        if self.closing {
+        // Closing needs the menu. A failed attempt also requires a
+        // deliberate choice before leaving the verified movie position.
+        if self.closing || self.view.practice_failed {
             self.away.stage = Stage::None;
             self.away.held = None;
             return;

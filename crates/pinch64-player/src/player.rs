@@ -2768,7 +2768,7 @@ impl Player {
                 if output
                     .playback
                     .as_ref()
-                    .is_some_and(|m| m.matched > 0 && m.matched < m.total) =>
+                    .is_some_and(movie::PlaybackOutput::can_practice) =>
             {
                 Pending::Resuming
             }
@@ -2956,8 +2956,7 @@ impl Player {
                     movie.pad_fast = false;
                 }
                 if let Some(input) = &mut movie.practice {
-                    input.keys = if active && input.keys_ready { keys } else { 0 };
-                    input.keys_ready = active && (input.keys_ready || keys == 0);
+                    input.set_keys(keys, active);
                 }
                 false
             }
@@ -3544,7 +3543,12 @@ impl Player {
                 && let Some(movie) = &mut self.exchange.observation().playback
             {
                 if let Some(input) = &mut movie.practice {
-                    input.pads(ports, playing && self.input_active, self.sticks());
+                    input.pads(
+                        ports,
+                        playing && self.input_active,
+                        self.sticks(),
+                        self.sdl.as_ref().map_or(0, |io| io.missing),
+                    );
                 }
                 movie.pad_fast = playing
                     && self.input_active

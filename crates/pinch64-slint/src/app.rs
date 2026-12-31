@@ -1220,7 +1220,9 @@ impl Desktop {
                 Intent::StopMovie => Action::StopMovie,
                 Intent::Advance if !self.view.practicing => Action::Advance,
                 _ if self.view.practicing => {
-                    self.show_notice(ui.global::<crate::PlayerMessages>().get_practice_refusal());
+                    let refusal = ui.global::<crate::PlayerMessages>().get_practice_refusal();
+                    self.say(refusal.clone());
+                    self.show_notice(refusal);
                     return;
                 }
                 _ => return,
