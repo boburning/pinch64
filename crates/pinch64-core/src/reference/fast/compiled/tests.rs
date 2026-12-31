@@ -80,6 +80,24 @@ impl Bench {
 }
 
 #[test]
+fn checking_compiles_a_burst_in_place_but_play_uses_the_worker() {
+    let mut bench = Bench::new();
+    for _ in 0..bench.compiled.busy() {
+        bench.compiled.reached(START, true, &bench.ram, &bench.map);
+    }
+    assert_eq!(bench.at(START), None);
+    bench.begin(0, 0);
+    assert_eq!(bench.at(START), Some(0));
+    assert_eq!(bench.compiled.stats(&bench.code).compilation_ns, 0);
+
+    let mut play = Bench::in_mode(CpuCompilation::On);
+    play.heat(START);
+    assert_eq!(play.at(START), Some(0));
+    assert!(!bench.compiled.worker.threaded());
+    assert!(play.compiled.worker.threaded());
+}
+
+#[test]
 fn a_busy_function_is_compiled_and_used_while_its_words_are_there() {
     let mut bench = Bench::new();
     assert_eq!(bench.at(START), None);
