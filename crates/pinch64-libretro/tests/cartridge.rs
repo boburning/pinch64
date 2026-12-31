@@ -4598,20 +4598,29 @@ fn repeated_state_loads_continue_the_uninterrupted_audio_stream() {
         }
     }
     assert!(played(&core).last().unwrap().is_some());
+    let next_batch = || {
+        AUDIO.lock().unwrap().clear();
+        AUDIO_BATCHES.lock().unwrap().clear();
+        core.run(1);
+        let mut runs = played(&core);
+        assert_eq!(runs.len(), 1);
+        runs.pop().unwrap().expect("expected live PCM")
+    };
     let state = serialize();
-    core.run(1);
-    let expected = played(&core).pop().unwrap().unwrap();
+    let expected = next_batch();
     let mut damaged = state.clone();
     let start = b"pinch64/libretro/audio/v1\0".len();
-    damaged[start] ^= 1;
+    damaged[start + 20] ^= 1; // A valid sample value with a stale checksum.
     let live = serialize();
+    assert!(!unserialize(&damaged));
+    damaged.copy_from_slice(&state);
+    damaged[start - 2] = b'2';
     assert!(!unserialize(&damaged));
     assert!(!unserialize(&state[..start + 1]));
     assert_eq!(serialize(), live);
     for _ in 0..3 {
         assert!(unserialize(&state));
-        core.run(1);
-        let actual = played(&core).pop().unwrap().unwrap();
+        let actual = next_batch();
         assert_eq!(actual.len(), expected.len());
         assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
     }
@@ -4619,8 +4628,7 @@ fn repeated_state_loads_continue_the_uninterrupted_audio_stream() {
     // but starts interpolation from silence.
     let legacy = state.strip_prefix(b"pinch64/libretro/audio/v1\0").unwrap();
     assert!(unserialize(&legacy[40..]));
-    core.run(1);
-    let restarted = played(&core).pop().unwrap().unwrap();
+    let restarted = next_batch();
     assert_eq!(restarted[0], [0, 0]);
     assert_ne!(expected[0], restarted[0]);
 }
