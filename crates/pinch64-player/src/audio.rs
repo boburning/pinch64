@@ -15,6 +15,13 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Game,
+    FastForward,
+    Movie,
+}
+
 struct Queue {
     frames: VecDeque<[i16; 2]>,
     reset: bool,
@@ -22,9 +29,8 @@ struct Queue {
     short_since_delivery: bool,
     last_request: usize,
     dropped_since_pull: usize,
-    /// Fast-forward sound until a discard: requests, shortages and trims
-    /// stay out of `pulls`, which describe 1x play.
-    uncounted: bool,
+    /// Requests, shortages and trims describe only 1x game play.
+    source: Source,
     pulls: PullHealth,
 }
 
@@ -53,7 +59,7 @@ impl Default for AudioBuffer {
                 short_since_delivery: false,
                 last_request: 0,
                 dropped_since_pull: 0,
-                uncounted: false,
+                source: Source::Game,
                 pulls: PullHealth::default(),
             }),
             available: AtomicBool::new(false),
@@ -100,7 +106,7 @@ impl AudioBuffer {
             queue.reset = true;
             // Only a discard ends fast-forward sound: its audio may stay
             // queued across a step without audio.
-            queue.uncounted = false;
+            queue.source = Source::Game;
         }
         queue.active = false;
         queue.short_since_delivery = false;
@@ -138,7 +144,7 @@ impl AudioBuffer {
             let keep = requested.saturating_add(2 * target);
             let trim = queue.frames.len().saturating_sub(keep);
             queue.frames.drain(..trim);
-            if !queue.uncounted {
+            if queue.source == Source::Game {
                 queue.pulls.trimmed_frames += trim as u64;
             }
         }
@@ -150,7 +156,7 @@ impl AudioBuffer {
         }
         queue.last_request = requested;
         queue.short_since_delivery |= supplied < requested;
-        if queue.uncounted {
+        if queue.source != Source::Game {
             return;
         }
         let low = queue.frames.len() < requested;
@@ -224,6 +230,7 @@ pub struct AudioHealth {
 /// Worker-owned rate conversion and buffering. Reuse the diagnostic's
 /// queue targets and steering. Callback demand determines when to restart.
 pub(crate) struct Mixer {
+    movie: bool,
     resampler: Resampler,
     output: Vec<[i16; 2]>,
     started: bool,
@@ -274,6 +281,7 @@ const MAX_GAP: f64 = SPEED_SMOOTHING;
 impl Default for Mixer {
     fn default() -> Self {
         Self {
+            movie: false,
             resampler: Resampler::new(OUTPUT_RATE),
             output: Vec::with_capacity(Sound::MAX_QUEUE as usize),
             started: false,
@@ -289,6 +297,15 @@ impl Default for Mixer {
 }
 
 impl Mixer {
+    /// Use ordinary conversion with separate diagnostics. Discard the
+    /// movie queue before handing the device back to the game.
+    pub(crate) fn movie() -> Self {
+        Self {
+            movie: true,
+            ..Self::default()
+        }
+    }
+
     /// Restart conversion after a gap. A fast-forward stretch restarts
     /// too but keeps its speed, and its startup silence lasts as long as
     /// the stretcher's first sequence.
@@ -501,7 +518,11 @@ impl Mixer {
             self.health.peak_frames = self.health.peak_frames.max(queue.frames.len() as u64);
             // A reopen can clear the queue after tempo selection or between
             // batches. Mark fast-forward sound under the lock that adds it.
-            queue.uncounted |= tempo.is_some();
+            if self.movie {
+                queue.source = Source::Movie;
+            } else if tempo.is_some() {
+                queue.source = Source::FastForward;
+            }
             queue.active = true;
             buffer
                 .low
@@ -552,8 +573,10 @@ impl AudioCallback<i16> for Playback {
         // SDL fills the remainder with silence if the producer is late.
         if !self.output.is_empty() && stream.put_data_i16(self.output.as_flattened()).is_err() {
             // A final pull can drain queued PCM after the guest goes silent.
-            queue.pulls.failed_writes += 1;
-            queue.pulls.failed_write_frames += self.output.len() as u64;
+            if queue.source != Source::Movie {
+                queue.pulls.failed_writes += 1;
+                queue.pulls.failed_write_frames += self.output.len() as u64;
+            }
             self.buffer.available.store(false, Ordering::Relaxed);
         }
     }

@@ -19,13 +19,6 @@ fn plain(path: &Path, directory: bool) -> bool {
             return false;
         }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !directory && meta.nlink() != 1 {
-            return false;
-        }
-    }
     if directory {
         meta.is_dir()
     } else {
@@ -33,11 +26,38 @@ fn plain(path: &Path, directory: bool) -> bool {
     }
 }
 
+// Check the opened file before reading even a byte. A hard link to a
+// live save looks like a regular file in the recording directory.
+#[cfg(windows)]
+fn single_link(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: file owns the handle throughout this synchronous call. On
+    // success Windows initialized the entire output structure.
+    unsafe {
+        GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) != 0
+            && info.assume_init().nNumberOfLinks == 1
+    }
+}
+
+#[cfg(unix)]
+fn single_link(file: &fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().is_ok_and(|meta| meta.nlink() == 1)
+}
+
 fn read(path: PathBuf, limit: usize) -> Result<Vec<u8>, MovieStatus> {
     if !plain(&path, false) {
         return Err(Unreadable);
     }
     let file = fs::File::open(path).map_err(|_| Unreadable)?;
+    #[cfg(any(unix, windows))]
+    if !single_link(&file) {
+        return Err(Unreadable);
+    }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -226,7 +246,7 @@ impl Playback {
             session,
             script,
             verifier: TraceVerifier::new(lines),
-            mixer: Mixer::default(),
+            mixer: Mixer::movie(),
         })
     }
 
@@ -418,6 +438,14 @@ mod tests {
         fs::write(&original, [1]).unwrap();
         std::os::unix::fs::symlink(&original, &movie).unwrap();
         assert_eq!(read(movie, 1), Err(Unreadable));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn reject_hard_links_to_ordinary_media() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("progress");
+        fs::write(&original, [1]).unwrap();
         let card = temp.path().join("port1.mpk");
         fs::hard_link(original, &card).unwrap();
         assert_eq!(read(card, 1), Err(Unreadable));

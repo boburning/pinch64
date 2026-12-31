@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Observation, Pending, Phase, Problem, ReopenMark, StateResult};
+use pinch64_player::{MovieStatus, Observation, Pending, Phase, Problem, ReopenMark, StateResult};
 use slint::ComponentHandle;
 
 use super::launch::{file_name, game_name};
@@ -89,6 +89,10 @@ impl Reopen {
     }
 
     pub(super) fn observe(&mut self, view: &Observation) {
+        // A movie says nothing about whether the suspended game works.
+        if view.movie == MovieStatus::Watching {
+            return;
+        }
         // These could happen each time too.
         let failed =
             view.problem == Problem::Worker || view.state_result == StateResult::RecoverRenderer;
@@ -210,6 +214,15 @@ mod tests {
         let profile = folder.path().join("profile");
         let (mut player, _) = pinch64_player::Player::connect(&profile, || {}).unwrap();
         let mut view = player.observe(false);
+        let mut reopen = attempt();
+        reopen.playing = Some(Instant::now() - WORKS);
+        view.phase = Phase::Playing;
+        view.movie = MovieStatus::Watching;
+        reopen.observe(&view);
+        drop(reopen);
+        assert!(failed());
+        view.phase = Phase::Home;
+        view.movie = MovieStatus::Off;
         for (problem, state_result) in [
             (Problem::Worker, StateResult::Idle),
             (Problem::None, StateResult::RecoverRenderer),
