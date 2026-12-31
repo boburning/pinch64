@@ -7241,8 +7241,8 @@ turns it on with `--compile-cpu`.
 
 The guest does the same with or without it, and however late a function is
 ready. Compiled code works on the interpreter's own registers and calls its
-own loads, stores, floating point and divisions. It takes a block's time before
-the block runs, and leaves any word that needs more to the interpreter before
+own loads, stores, CACHE operations, floating point and divisions. It takes a
+block's time before the block runs, and leaves any word that needs more to the interpreter before
 that word has an effect.
 
 - [Choosing](../crates/pinch64-core/src/reference/fast/compiled.rs): transfers

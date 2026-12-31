@@ -1612,6 +1612,7 @@ impl Burst<'_> {
                 }
             }
         };
+        debug_assert!(clocks <= WRITE_BACK_IN_A_ROW);
         self.stall(clocks);
         Ok(())
     }

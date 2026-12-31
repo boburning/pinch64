@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs compiled functions within a burst. Their memory accesses, floating
-//! point and divisions are the interpreter's.
+//! Runs compiled functions within a burst. Their memory accesses, CACHE
+//! operations, floating point and divisions are the interpreter's.
 
 use super::{
     Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED,
@@ -319,7 +319,7 @@ impl Burst<'_> {
 
     fn cache_compiled(&mut self, address: u64, operation: u32) -> Done {
         require(address & 3 == 0 && sign(address as u32) == address)?;
-        // No operation takes longer.
+        // No operation takes longer. The words after it already took theirs.
         require(self.left + self.compiled.kept >= i64::from(WRITE_BACK_IN_A_ROW))?;
         let entry = self.map_entry(address);
         require(entry & NO_READ == 0)?;

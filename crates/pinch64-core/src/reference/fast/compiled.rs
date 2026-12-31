@@ -141,9 +141,10 @@ pub(crate) struct Compiled {
     /// A bit for each page where a function was looked for, and for those
     /// among them that deferred RDP output closed to reads.
     pages: Box<[u64]>,
-    /// The places in `pages` that are not empty, as a bit each.
-    used: u64,
     closed: Box<[u64]>,
+    /// The words of `pages` that are not empty, as a bit each. The others are
+    /// empty in `closed` too.
+    used: u64,
     /// A bit for each page where a function's words were not found.
     absent: Box<[u64]>,
     /// Whether a line holds code that was found valid since its page changed,
@@ -206,7 +207,8 @@ impl Compiled {
     }
 
     /// Before a burst. `moved`: a bit for each page of RDRAM that anything but
-    /// a burst wrote. It is taken where a function was looked for. `guarded`: the same bits for the
+    /// a burst wrote since this cleared it. It leaves the bits of pages far
+    /// from where a function was looked for. `guarded`: the same bits for the
     /// pages that must not be read now, and for those that must not be written.
     pub fn begin(
         &mut self,

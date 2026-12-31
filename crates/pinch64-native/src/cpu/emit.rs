@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One guest function in Cranelift's IR. Guest registers stay in memory, and
-//! memory accesses, floating point, divisions and line fills are calls, so
+//! memory accesses, CACHE operations, floating point, divisions and line
+//! fills are calls, so
 //! that the code stays small.
 
 use super::function::{

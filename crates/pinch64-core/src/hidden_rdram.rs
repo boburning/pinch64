@@ -34,8 +34,8 @@ pub(crate) const WRITTEN_PAGE_BYTES: usize = 4096;
 pub(crate) struct HiddenRdram {
     values: Box<[u8]>,
     written: Vec<u64>,
-    /// The pages written since compiled CPU code last asked, other than by
-    /// bursts, and with what RDP completions wrote.
+    /// The pages written since compiled CPU code last cleared their bits,
+    /// other than by bursts, and with what RDP completions wrote.
     #[cfg(feature = "compiled-cpu")]
     moved: Vec<u64>,
     /// Every page counts as written: no host has collected the record since

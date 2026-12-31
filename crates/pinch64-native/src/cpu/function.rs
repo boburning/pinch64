@@ -240,9 +240,8 @@ impl Function {
         leads[0] = true;
         for (index, &word) in self.words.iter().enumerate() {
             match kind(word) {
-                // The interpreter has to write Status now and then. How long
-                // CACHE takes depends on the line it finds.
-                Kind::Plain if !caches(word) && (!moves_status(word) || rs(word) == 0) => {}
+                // The interpreter has to write Status now and then.
+                Kind::Plain if !moves_status(word) || rs(word) == 0 => {}
                 Kind::Plain | Kind::Interpreted => leads[index + 1] = true,
                 _ => {
                     leads[index + 2] = true;

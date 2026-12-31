@@ -147,6 +147,27 @@ fn code_under_deferred_output_waits() {
     assert_eq!(bench.at(START), Some(0));
 }
 
+/// The page is as it was when all code was freed, but was open in between.
+#[test]
+fn code_that_waited_when_all_was_freed_waits_again() {
+    let mut bench = Bench::in_mode(CpuCompilation::On);
+    bench.heat(START);
+    assert_eq!(bench.at(START), Some(0));
+    let page = 0x80000 + PHYSICAL / PAGE;
+    for closed in [true, false, true] {
+        bench.map[page] = PHYSICAL as u32 | if closed { NO_READ } else { 0 };
+        bench.begin(0, if closed { BIT } else { 0 });
+        if closed {
+            assert_eq!(bench.at(START), None);
+            bench.compiled.clear();
+            bench.code.clear();
+        } else {
+            bench.heat(START);
+            assert_eq!(bench.at(START), Some(0));
+        }
+    }
+}
+
 #[test]
 fn mapped_code_is_found_in_the_page_that_is_mapped() {
     let pc = 0x0040_0000;
