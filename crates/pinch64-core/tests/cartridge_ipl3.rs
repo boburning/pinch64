@@ -1363,7 +1363,8 @@ fn mpal_snapshot_checks_the_console_even_with_identical_image_bytes() {
 
 #[test]
 fn declared_destination_selects_the_qualified_ipl3_console_profile() {
-    // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
+    // ROM Header rev. 5943 identifies Brazil. Pinch64 chooses PAL-M for B
+    // and follows the pinned ares list for PAL destinations. Ordinary
     // image revision bits do not act as homebrew region-free flags.
     use BootTelevision::{MpalDestination, NtscDefault, NtscRegionFree, PalDestination};
     let pal = b"DFHILPSUWXYZ"

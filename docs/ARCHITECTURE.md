@@ -1475,11 +1475,13 @@ families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
-Destination `B` selects Brazilian PAL-M (MPAL). Other destinations use the NTSC default. An `ED` homebrew header with
+Pinch64 selects Brazilian PAL-M (MPAL) for destination `B`. Other
+destinations use the NTSC default. An `ED` homebrew header with
 the region-free flag also uses that default. The ordinary revision byte
-does not override its destination. This selects one of the three
-console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
-and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
+does not override its destination. The [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
+identifies `B` as Brazil. The PAL list follows the [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
+That revision of ares maps Brazil to NTSC. Selecting PAL-M for Brazil
+is Pinch64’s automatic hardware policy.
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
