@@ -98,6 +98,57 @@ fn rgba32_uploads_split_both_halves_at_every_source_alignment() {
     }
 }
 
+/// A load reads whole doublewords from each line's own start, so its last one
+/// can begin before a page of mirrored RDRAM and end behind it. Imported
+/// RDRAM has no upload to miss. CI and `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`
+/// select the mirrored path.
+#[test]
+fn loads_ending_across_a_mirror_page_read_current_bytes() {
+    const PAGE: u32 = TEX + 0x400;
+    let mut rdp = renderer();
+    let bytes: Vec<u8> = (1..=32).collect();
+    let write = |rdp: &mut Rdp, address: u32| {
+        let mut rdram = rdp.rdram().unwrap();
+        rdram.write(address as usize, &bytes).unwrap();
+        rdram.finish().unwrap();
+    };
+    // Three texels from each of two lines of five. The second line starts at
+    // byte 10, and its doubleword takes 2 bytes from the next page.
+    let tile = PAGE - 16;
+    write(&mut rdp, tile);
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, 5, tile),
+            set_tile(FORMAT_RGBA, SIZE_16, 1, 0, 0),
+            load_tile(0, 0, 0, px(2), px(1)),
+            sync_load(),
+        ],
+    );
+    // The odd line has its 32-bit halves swapped.
+    let expected = [1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 11, 12, 13, 14];
+    assert_eq!(rdp.tmem().unwrap()[..16], expected);
+
+    // At an odd address, the four copies of a palette entry come from 0, 2, 4
+    // and 6 bytes behind it. Only the final byte lies in the next page. This
+    // is upstream's parity rule, not a console observation.
+    let palette = PAGE + 0x1000 - 13;
+    write(&mut rdp, palette);
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, 4, palette),
+            set_tile(FORMAT_RGBA, 0, 0, 0x100, 0),
+            load_tlut(0, 0, 0, px(3), 0),
+            sync_load(),
+        ],
+    );
+    let copies = &rdp.tmem().unwrap()[0x818..0x820];
+    let mut sorted = copies.to_vec();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [7, 8, 9, 10, 11, 12, 13, 14], "{copies:?}");
+}
+
 #[test]
 fn load_tile_places_padded_rows_with_odd_lines_swapped() {
     const WIDTH: u32 = 6; // 12 bytes per row: one and a half TMEM words

@@ -1226,6 +1226,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
+  Upstream also rounds the size of a whole texture load to a doubleword,
+  while its shader rounds each line from the line's own start. The last
+  doubleword can then lie in a page that is never copied, and an odd-address
+  TLUT reads up to 6 bytes further. The
+  [load patch](../crates/pinch64-rdp/native/mirror-load-tail.patch) counts
+  both. The [texture fixture](../crates/pinch64-rdp/tests/texture.rs) fails
+  without it when RDRAM is mirrored. Recheck both memory modes on pin
+  updates. Remove the patch when upstream rounds each line and counts the
+  odd TLUT bytes.
 - **Android mirrored readback.** On ARM64 with the
   [storage32 bank](../crates/pinch64-rdp/generated/README.md#android-storage32),
   the [readback patch](../crates/pinch64-rdp/native/arm64-readback.patch)
