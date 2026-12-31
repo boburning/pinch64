@@ -586,12 +586,12 @@ impl Cursor {
 }
 
 /// Only capacity is reused between DPC writes. A refusal drops the buffers
-/// without committing the scheduled intakes or the incoming page maps.
+/// without committing the scheduled intakes. The footprint is a spare.
 #[derive(Default)]
 struct WriteBuffers {
     added: Vec<intake::Intake>,
     fetched: Vec<intake::Fetched>,
-    incoming: RdpFootprint,
+    footprint: RdpFootprint,
 }
 
 impl Clone for WriteBuffers {
@@ -958,7 +958,7 @@ impl Dpc {
         let WriteBuffers {
             added,
             fetched,
-            incoming,
+            footprint: spare,
         } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
         // Commands are fetched only here, during a register write: RSP leads
@@ -1066,20 +1066,21 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
-                incoming.clear_for(deferral.ram_bytes);
+                // Deferred commands keep what they touch. Swap buffers for
+                // others, since a publication gives the footprint's up.
+                if !deferred {
+                    spare.clear_for(deferral.ram_bytes);
+                    std::mem::swap(&mut self.footprint, spare);
+                }
+                debug_assert_eq!(self.footprint.ram_bytes(), deferral.ram_bytes);
                 // State changes commit below. Only an effect in this transfer
                 // needs the image state at that point in the command stream.
                 if rdram_access {
                     let mut registers = self.state.image_registers();
                     for (header, _) in framed_commands(&self.partial, fetched) {
-                        registers.observe(header, incoming);
+                        registers.observe(header, &mut self.footprint);
                     }
                 }
-                if deferred {
-                    // Even a state-only write can regroup earlier image bounds.
-                    incoming.extend(&self.footprint);
-                }
-                std::mem::swap(&mut self.footprint, incoming);
             }
             // Keep the undrained capture well inside its budget and every
             // transfer still in flight clear of the commands.
@@ -1286,17 +1287,14 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.blocks(range, access)
     }
 
-    /// Word `word` of the page bitmaps that deferred output guards.
-    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
+    /// Write the page bitmaps that deferred output guards to `words`.
+    pub(crate) fn guarded_pages(&self, words: &mut [(u64, u64)]) {
+        words.fill((0, 0));
         if self.stage == OutputStage::Deferred {
-            let (read, write) = self.footprint.guarded_page_words(word);
-            let sent = self
-                .sent
-                .as_ref()
-                .map_or((0, 0), |sent| sent.guarded_page_words(word));
-            (read | sent.0, write | sent.1)
-        } else {
-            (0, 0)
+            self.footprint.add_guarded_pages(words);
+            if let Some(sent) = &self.sent {
+                sent.add_guarded_pages(words);
+            }
         }
     }
 
@@ -2392,9 +2390,16 @@ mod capture_capacity_witness {
     use super::*;
 
     /// The fast engine asks for an access's exact check only on the pages
-    /// marked here, so none that sent or later output holds back may lack it.
+    /// marked here, so none that sent or later output holds back may lack it. Commands that
+    /// join others sent or not take nothing from what those hold back.
     #[test]
-    fn the_marked_pages_hold_every_access_to_sent_and_later_output() {
+    fn the_marked_pages_hold_every_access_to_earlier_and_later_output() {
+        for send in [false, true] {
+            marked_pages_hold_every_access(send);
+        }
+    }
+
+    fn marked_pages_hold_every_access(send: bool) {
         const IMAGES: [u32; 2] = [0x10_0000, 0x30_0000];
         let mut dp = Dpc {
             output: RdpOutput::Host,
@@ -2417,13 +2422,15 @@ mod capture_capacity_witness {
                 let source = Submitter::Rsp.into();
                 assert!(dp.write(register, value, now, fetch, source, Some(&deferral)));
             }
-            if image == IMAGES[0] {
+            if send && image == IMAGES[0] {
                 assert!(dp.send_deferred().is_some());
             }
         }
         for image in IMAGES {
             let page = image as usize >> 12;
-            let (read, write) = dp.guarded_page_words(page / 64);
+            let mut guarded = [(0, 0); 32];
+            dp.guarded_pages(&mut guarded);
+            let (read, write) = guarded[page / 64];
             for (access, marked) in [(Access::Read, read), (Access::Write, write)] {
                 assert!(dp.output_blocks(&(image as usize..image as usize + 4), access));
                 assert_ne!(marked & 1 << (page % 64), 0, "{image:#x} {access:?}");
