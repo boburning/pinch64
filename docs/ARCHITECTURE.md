@@ -7243,10 +7243,10 @@ player, core option or release has it. A developer build of the headless tool
 turns it on with `--compile-cpu`.
 
 The guest does the same with or without it, and however late a function is
-ready. Compiled code works on the interpreter's own registers and calls its
-own loads, stores, floating point and divisions. It takes a block's time before
-the block runs, and leaves any word that needs more to the interpreter before
-that word has an effect.
+ready. Compiled code works on the interpreter's own registers and calls its own
+loads, stores, CACHE operations, floating point and divisions. It takes a
+block's time before the block runs, and leaves any word that needs more to the
+interpreter before that word has an effect.
 
 - [Choosing](../crates/pinch64-core/src/reference/fast/compiled.rs): transfers
   to an address without compiled code count there. A busy address asks for the

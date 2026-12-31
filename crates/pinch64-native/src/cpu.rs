@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles whole CPU functions. The code works directly on the registers that
-//! a [`Host`] lends it, and calls the host for memory accesses, floating point
-//! and divisions. It leaves a word that needs more to the host's interpreter,
-//! before that word has any effect.
+//! a [`Host`] lends it, and calls the host for memory accesses, CACHE
+//! operations, floating point and divisions. It leaves a word that needs more
+//! to the host's interpreter, before that word has any effect.
 
 mod emit;
 mod function;
@@ -89,6 +89,9 @@ pub trait Host<'a>: Sized {
 
     /// MFC0 or MTC0 of Status at an address, in the same way.
     fn status(&mut self, word: u32, pc: u32) -> bool;
+
+    /// A CACHE operation at a guest address, which takes its own waits.
+    fn cache(&mut self, address: u64, operation: u32) -> bool;
 }
 
 /// Panics unless the state lies where the host's layout says. Compiled code
@@ -172,7 +175,8 @@ mod helper {
     pub const FLOAT: usize = 33;
     pub const DIVIDE: usize = 34;
     pub const STATUS: usize = 35;
-    pub const FLOATS: usize = 36;
+    pub const CACHE: usize = 36;
+    pub const FLOATS: usize = 37;
 
     pub fn access(opcode: u32) -> usize {
         opcode as usize - 0x20
@@ -234,6 +238,7 @@ impl<'a, H: Host<'a>> Calls<H> {
         all[helper::FLOAT] = Self::float::<ANY_FLOAT, 0>;
         all[helper::DIVIDE] = Self::divide;
         all[helper::STATUS] = Self::status;
+        all[helper::CACHE] = Self::cache;
         macro_rules! calls {
             ($(($format:literal, $function:literal))*) => {
                 [$(Self::float::<$format, $function> as Helper),*]
@@ -284,6 +289,11 @@ impl<'a, H: Host<'a>> Calls<H> {
     unsafe extern "C" fn status(host: *mut c_void, word: u64, pc: u64) -> u32 {
         // SAFETY: As above.
         unsafe { call(host, |host: &mut H| host.status(word as u32, pc as u32)) }
+    }
+
+    unsafe extern "C" fn cache(host: *mut c_void, address: u64, operation: u64) -> u32 {
+        // SAFETY: As above.
+        unsafe { call(host, |host: &mut H| host.cache(address, operation as u32)) }
     }
 }
 

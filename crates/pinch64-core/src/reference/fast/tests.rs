@@ -110,9 +110,9 @@ const PENDING: u32 = 1 << 8;
 const OWN_CODE: u32 = 20;
 /// A register that only ever holds values fit for Status.
 const FOR_STATUS: u32 = 19;
-/// CACHE operations that can change which lines are held, and two that cannot.
-const CACHE_OPERATIONS: [u32; 11] = [
-    0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x18,
+/// CACHE operations that can change which lines are held, and some that cannot.
+const CACHE_OPERATIONS: [u32; 12] = [
+    0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x18, 0x14,
 ];
 
 fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
@@ -2880,6 +2880,151 @@ fn compiled_addresses_keep_all_their_bits() {
             );
         }
     }
+}
+
+/// Compiled code leaves the unusual ones to the interpreter, before any effect.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn compiled_cache_operations_match_the_interpreter_at_every_kind_of_address() {
+    let at = DATA & 0x1fff_ffff;
+    let mapped = 0x0040_0000;
+    // Three lines after the first are changed, and their old data waits for
+    // the RSP.
+    let prepare = |bench: &mut Bench, entry: u32| {
+        bench.map[mapped as usize >> 12] = at | entry;
+        bench.map[DATA as usize >> 12] = at | entry;
+        bench.fetched.fill(0);
+        bench.data.fill(0);
+        (bench.posts, bench.rsp_runs) = (0, true);
+        for index in 0..4 {
+            let place = ((at >> 4) + index) as usize % DATA_LINES;
+            let changed = if index > 0 { CHANGED | UNWRITTEN } else { 0 };
+            bench.data[place] = ((at >> 4) + index + 1) | changed;
+            bench.unwritten[place] = [index as u8; 16];
+        }
+    };
+    let extended = |address: u32| address as i32 as u64;
+    let addresses = [
+        extended(DATA + 16),
+        extended(DATA),
+        extended(DATA + 16 + (DATA_LINES * DATA_LINE) as u32),
+        extended(DATA + 18),
+        extended((DATA + 16) | 0x2000_0000),
+        u64::from(DATA + 16),
+        extended(mapped + 16),
+        extended(mapped + 0x1010),
+        extended(0x8080_0010),
+        // The line of the operation itself.
+        extended(CODE),
+    ];
+    let entries = [
+        0,
+        NO_WRITE,
+        NO_READ,
+        NO_READ | GUARD_READ,
+        NO_READ | NO_WRITE | UNFILLED,
+    ];
+    let next = 2 << 26 | (CODE + 20) >> 2 & 0x03ff_ffff;
+    for operation in 0..32 {
+        let cache = i(0x2f, 1, operation, 0);
+        let count = i(ADDIU, 2, 2, 1);
+        for words in [
+            [cache, count, i(5, 0, 0, 0), 0, 0, next, 0],
+            [i(4, 0, 0, 1), cache, count, 0, 0, next, 0],
+        ] {
+            let mut first = blank(CODE);
+            write(&mut first.ram, CODE, &words);
+            let (mut compiled, mut interpreted) = (Bench::new(), Bench::new());
+            compiled.compile(&[(CODE, &words)]);
+            for address in addresses {
+                first.gpr[1] = address;
+                for (entry, time) in entries
+                    .into_iter()
+                    .flat_map(|entry| [1, 45, 50, 61, 62, 63, 200].map(|time| (entry, time)))
+                {
+                    let [with, without] = [&mut compiled, &mut interpreted].map(|bench| {
+                        prepare(bench, entry);
+                        let mut probe = first.clone();
+                        bench.load(&probe.ram);
+                        let end = bench.burst(&mut probe, time);
+                        let held = (bench.fetched, bench.data, bench.caches().posted);
+                        (end, probe.pc, probe.slot, probe.gpr, held)
+                    });
+                    assert!(
+                        with == without,
+                        "{operation:x} at {address:x}, page {entry:x}, time {time}: {words:x?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The words after an operation have taken their time already, so it must know
+/// to the clock whether its own is left.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn a_compiled_cache_operation_ends_the_burst_where_the_interpreter_does() {
+    let count = i(ADDIU, 2, 2, 1);
+    for operation in [0x01, 0x19] {
+        let next = 2 << 26 | (CODE + 16) >> 2 & 0x03ff_ffff;
+        let words = [count, i(0x2f, 1, operation, 0), count, count, next, 0];
+        let mut first = blank(CODE);
+        write(&mut first.ram, CODE, &words);
+        first.gpr[1] = DATA as i32 as u64;
+        for time in 1..300 {
+            let (mut compiled, mut interpreted) = (Bench::new(), Bench::new());
+            compiled.compile(&[(CODE, &words)]);
+            let [with, without] = [&mut compiled, &mut interpreted].map(|bench| {
+                // Both lines are there, and the data was changed.
+                let (code, data) = (CODE & 0x1fff_ffff, DATA & 0x1fff_ffff);
+                bench.fetched[(code >> 5) as usize % FETCH_LINES] = (code >> 5) + 1;
+                bench.data[(data >> 4) as usize % DATA_LINES] = ((data >> 4) + 1) | CHANGED;
+                let mut probe = first.clone();
+                bench.load(&probe.ram);
+                let end = bench.burst(&mut probe, time);
+                (end, probe.pc, probe.gpr, bench.fetched, bench.data)
+            });
+            assert!(with == without, "{operation:x} for {time}");
+        }
+    }
+}
+
+/// The loop that writes back a range of the data cache, as games run it before
+/// every DMA.
+#[cfg(feature = "compiled-cpu")]
+#[test]
+fn a_loop_of_cache_operations_is_compiled_whole() {
+    const LINES: u64 = 100;
+    let words = [
+        i(0x2f, 8, 1, 0),
+        r(0x2b, 8, 9, 1, 0),
+        i(5, 1, 0, -3i32 as u32),
+        i(ADDIU, 8, 8, 16),
+        2 << 26 | (CODE + 16) >> 2 & 0x03ff_ffff,
+        0,
+    ];
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &words);
+    probe.gpr[8] = DATA as i32 as u64;
+    probe.gpr[9] = probe.gpr[8] + 16 * (LINES - 1);
+    let mut compiled = Bench::new();
+    compiled.compile(&[(CODE, &words)]);
+    let mut ends = Vec::new();
+    for mut bench in [Bench::new(), compiled] {
+        // Every other line is changed.
+        for line in (0..LINES as usize).step_by(2) {
+            bench.data[(DATA as usize >> 4) % DATA_LINES + line] =
+                (((DATA & 0x1fff_ffff) >> 4) + line as u32 + 1) | CHANGED;
+        }
+        let mut probe = probe.clone();
+        let before = bench.load(&probe.ram);
+        let end = bench.burst(&mut probe, 10_000);
+        let ran = bench.load(&probe.ram) - before;
+        ends.push((end, probe.pc, probe.gpr, bench.data));
+        assert_eq!(ran, if ends.len() == 2 { 4 * LINES } else { 0 });
+    }
+    assert!(ends[0] == ends[1]);
 }
 
 #[test]

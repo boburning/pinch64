@@ -57,6 +57,16 @@ pub(super) fn moves_status(word: u32) -> bool {
 
 const CACHE: u32 = 0x2f;
 
+/// CACHE operations that compiled code can complete. Index Load Tag is rare
+/// and sets a register of COP0.
+pub(super) fn caches(word: u32) -> bool {
+    opcode(word) == CACHE
+        && matches!(
+            rt(word),
+            0 | 1 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
+        )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Kind {
     /// Goes on to the next word, unless it has to be interpreted.
@@ -92,6 +102,7 @@ pub(super) fn kind(word: u32) -> Kind {
         },
         0x10 => moves_status(word),
         0x08..=0x0f | 0x19 => true,
+        CACHE => caches(word),
         _ => accesses(word),
     };
     if plain {
