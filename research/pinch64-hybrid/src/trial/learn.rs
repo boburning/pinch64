@@ -236,3 +236,20 @@ impl Lessons {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+pub(crate) fn resume_test_plan(digest: [u8; 32], plan: String, cpu: &mut CartridgeCpu) {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = std::env::current_exe()
+        .unwrap()
+        .with_extension(format!("learn-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let store = Store::open(&root, digest).unwrap();
+    assert_eq!(store.publish(&[plan]).unwrap(), 1);
+    let lessons = Lessons::resume(&root, digest, cpu);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(lessons.loaded, 1);
+}

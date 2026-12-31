@@ -3,6 +3,7 @@
 //! Install real local functions on the opt-in cartridge. These guests use
 //! the existing scheduler and keep their own privileged code and devices.
 
+mod boundaries;
 mod fallback;
 mod interrupts;
 mod merges;
@@ -32,6 +33,37 @@ fn control_at(words: &[u32], pc: u64) -> exact::Machine {
     assert_eq!(entry.exit, exact::ExecutionExit::ReachedPc);
     m.set_engine(exact::Engine::Fast);
     m
+}
+
+fn compare_fast(m: &mut exact::Machine, c: &mut CartridgeCpu, n: u64, interrupt: bool) {
+    let before = c.position().retired;
+    let request = if interrupt { n + 8 } else { n };
+    let a = m.run(exact::RunRequest {
+        instruction_budget: request,
+        stop_at: None,
+        event_at: None,
+    });
+    let b = c.run(budget(request));
+    let exits = if interrupt {
+        (
+            exact::ExecutionExit::InterruptDelivered,
+            ExecutionExit::InterruptDelivered,
+        )
+    } else {
+        (
+            exact::ExecutionExit::BudgetExhausted,
+            ExecutionExit::BudgetExhausted,
+        )
+    };
+    assert_eq!((a.exit, b.exit), exits);
+    assert_eq!((a.retired, b.retired), (n, n));
+    assert_eq!(c.position(), at(before + n, 0));
+    let (cpu, fast) = (c.observe_cpu(), m.observe_cpu());
+    assert_eq!(
+        (cpu.pc.0, cpu.time.ticks(), cpu.registers()),
+        (fast.pc.0, fast.time.ticks(), fast.registers())
+    );
+    assert_eq!(c.state_digest(), m.state_digest());
 }
 
 fn part(start: u32, words: &[u32]) -> String {

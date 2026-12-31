@@ -6,6 +6,8 @@
 mod fallback;
 mod launch;
 mod learn;
+#[cfg(test)]
+pub(crate) use learn::resume_test_plan;
 mod memory;
 mod tasks;
 
