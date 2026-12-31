@@ -78,7 +78,10 @@ fn unchanged_pages_are_not_uploaded_again() {
         uploaded + u64::from(mirrored)
     );
 
-    // A store that ends in the next page marks both.
+    // A store that ends in the next page marks both. That page is uploaded
+    // first, because every page counts as stored at the start.
+    submit(&mut rdp, &fill(BASE + PAGE, (31, 31), (15, 15), 1));
+    rdp.tmem().unwrap();
     store(&mut rdp, BASE + PAGE - 1, &[0x33, 0x44]);
     submit(
         &mut rdp,
