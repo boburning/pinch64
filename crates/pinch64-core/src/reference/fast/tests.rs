@@ -1672,7 +1672,7 @@ fn code_beside_deferred_output_runs_and_code_under_it_waits() {
 }
 
 #[test]
-fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
+fn a_state_of_a_version_that_cannot_go_on_is_refused() {
     let rom = include_bytes!("../../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     let image = crate::CartridgeImage::from_bytes(rom).unwrap();
     let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
@@ -1683,7 +1683,7 @@ fn a_state_of_another_profile_is_refused_before_it_changes_anything() {
     let state = FastState::new(now);
     machine.fast = Some(Box::new(state.clone()));
     assert_eq!(decode(&machine), Ok(()));
-    for profile in [PROFILE - 1, PROFILE + 1] {
+    for profile in [0, CONTINUES - 1, PROFILE + 1, u8::MAX] {
         machine.fast = Some(Box::new(FastState {
             profile,
             ..state.clone()

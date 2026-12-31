@@ -7219,8 +7219,11 @@ one slice late, 33 microseconds. A program that stops the RDP or RSP without
 waiting for it can then find it still at work.
 
 What the engine adds to guest state is there exactly while it runs the guest,
-in snapshots and digests too. It names its timing by a profile number, and a
-snapshot of another profile is refused. `Machine::restore` brings the engine of
+in snapshots and digests too. It names its timing by a profile number. A
+snapshot of an earlier profile goes on under the current one, and counts as
+that from then on, if what it stores still means the same (`CONTINUES` in
+`fast.rs`). Any other profile is refused. Only a load that accepts another
+build can meet one. `Machine::restore` brings the engine of
 the snapshot. If the host chose the other one, that one takes over between two
 later instructions, at a place where nothing is unfinished. Going to the fast
 engine writes back and drops the guest caches and completes SP DMA. Going back

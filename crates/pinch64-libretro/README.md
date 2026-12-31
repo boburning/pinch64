@@ -87,7 +87,7 @@ engine. Only x86-64 builds offer the choice; others run the accurate engine.
 Every game starts on the accurate engine. The fast engine takes over once
 the game's own code runs. Ordinary saves work with both. Loading a state
 restores the timing it saved, then the chosen engine takes over when it can.
-States with incompatible timing [won't load](#states-from-another-version).
+Some states from another version [won't load](#states-from-another-version).
 
 If the frontend offers a log, look for the timing profile and version when
 opening a game or loading a state. For example, `fast v6 requested, exact v1
@@ -476,8 +476,8 @@ version of Pinch64 only if both store the console in the same way, which many
 updates leave alone. The screen then shows **State from another version**. The
 emulated console may have changed in between, so if the game goes wrong, reset
 it and go on from the game's own save. If the versions store the console
-differently, or the state comes from the fast engine with other timing rules,
-the state is refused and the running game stays as it is. No version promises
+differently, or the fast engine can't go on from the state's timing rules, the
+state is refused and the running game stays as it is. No version promises
 to load older states, so save in the game too before you update.
 
 Through Preview 17, loading a cartridge state required the same core
