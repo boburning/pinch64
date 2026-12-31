@@ -75,6 +75,10 @@ const BOARDS: [([u8; 3], SaveConfiguration); 176] = [
 
 /// The save chip of the retail board with this header ID, region code
 /// (0x3e) and revision (0x3f), or `None` for unknown IDs and boards without one.
+///
+/// The first character is the medium: `N` for a cartridge and `C` for one that
+/// a 64DD disk can expand. Hacks change it to `C` for disk or 5167 boot code
+/// and keep the game's save chip, so an unlisted `C` ID uses its `N` board.
 pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveConfiguration> {
     let japan = region == b'J';
     match &id {
@@ -84,10 +88,13 @@ pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveC
         b"N3H" if japan => Some(S32),
         b"ND3" | b"ND4" if japan => Some(E16),
         b"NDK" | b"NWT" if japan => Some(E4),
-        _ => BOARDS
-            .binary_search_by_key(&id, |&(board, _)| board)
-            .ok()
-            .map(|index| BOARDS[index].1),
+        _ => match (BOARDS.binary_search_by_key(&id, |&(board, _)| board), id) {
+            (Ok(index), _) => Some(BOARDS[index].1),
+            (Err(_), [b'C', title @ ..]) => {
+                retail_save([b'N', title[0], title[1]], region, revision)
+            }
+            _ => None,
+        },
     }
 }
 
@@ -119,5 +126,20 @@ mod tests {
                 b"NAF", b"NCC", b"NCK", b"NJF", b"NM6", b"NPF", b"NPN", b"NZS"
             ]
         );
+    }
+
+    #[test]
+    fn an_unlisted_expandable_cartridge_uses_its_cartridge_board() {
+        // Unlisted: the N board, also where it depends on region or revision.
+        assert_eq!(retail_save(*b"CPY", b'E', 1), Some(E4));
+        assert_eq!(retail_save(*b"CD6", b'Z', 0), Some(E16));
+        assert_eq!(retail_save(*b"CK4", b'J', 0), Some(S32));
+        assert_eq!(retail_save(*b"CK4", b'E', 0), Some(E16));
+        // Listed: its own board, although NP2 is another game.
+        assert_eq!(retail_save(*b"CP2", b'J', 0), Some(F));
+        assert_eq!(retail_save(*b"NP2", b'J', 0), Some(E4));
+        // Neither ID is known, or the medium is another one.
+        assert_eq!(retail_save(*b"C00", b'E', 0), None);
+        assert_eq!(retail_save(*b"DPY", b'E', 0), None);
     }
 }
