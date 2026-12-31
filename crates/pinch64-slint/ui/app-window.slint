@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { PanelSurface, SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, GameStart, Intent, MovieState, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { FirstFolder, LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -30,7 +30,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomPicture, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, SystemColors, TelevisionLines, Theme }
+export { MovieState, CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SwitchGame, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -820,6 +820,35 @@ export component AppWindow inherits Window {
             // Fit the window before deciding whether a header fits.
             y: 0px;
             height: root.height;
+            if root.screen.movie != MovieState.off && !root.question
+                && (root.screen.movie == MovieState.recording || !root.screen.playing
+                    || root.screen.movie == MovieState.full || root.screen.movie == MovieState.storage
+                    || root.screen.movie == MovieState.failed) : Rectangle {
+                background: Theme.header;
+                height: movie-notice.preferred-height + 6px;
+                movie-notice := Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    font-size: min(1rem, 22px);
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-live-region: polite;
+                    text: root.screen.movie == MovieState.recording ? @tr("Recording movie")
+                        : root.screen.movie == MovieState.saved ? @tr("Movie saved in movies/{}", root.screen.movie-number)
+                        : root.screen.movie == MovieState.limit ? @tr("Limit reached. Movie saved in movies/{}", root.screen.movie-number)
+                        : root.screen.movie == MovieState.empty ? @tr("No play recorded. No movie saved.")
+                        : root.screen.movie == MovieState.transfer ? @tr("Remove Transfer Paks before recording.")
+                        : root.screen.movie == MovieState.cheats ? @tr("Open the game without cheats to record.")
+                        : root.screen.movie == MovieState.wider ? @tr("Turn off Wider 3D view to record.")
+                        : root.screen.movie == MovieState.boot ? @tr("Recording needs original boot code and a working renderer.")
+                        : root.screen.movie == MovieState.full ? @tr("Disk full. Movie save unconfirmed.")
+                        : root.screen.movie == MovieState.storage ? @tr("Movie save unconfirmed. Check space and permissions.")
+                        : @tr("Movie recording failed.");
+                }
+            }
             // Reports, Home setup and archive imports can use this space.
             // None of them has interactive header controls.
             if !root.reporting && !root.showing-controls && !root.expand-question

@@ -159,6 +159,12 @@ pub(super) fn available(question: Question, view: &Observation) -> bool {
             Question::Card => card_warning(view).is_some(),
             Question::CopyEnd => copies::can_end(view) && view.save_programming,
             Question::Replace => view.phase == Phase::Paused && view.has_state,
+            Question::Record => {
+                view.phase == Phase::Paused
+                    && !view.save_blocked
+                    && view.room.is_none()
+                    && view.movie != pinch64_player::MovieStatus::Recording
+            }
             Question::Restart => view.phase == Phase::Paused && !view.save_blocked,
             Question::PictureDamaged | Question::PictureNewer => {
                 repair_question(view) == Some(question)
@@ -403,6 +409,7 @@ impl Progress {
                 Question::CloseUnkept => Intent::Resume,
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
+                Question::Record => Intent::Movie,
                 Question::Restart => Intent::Restart,
                 Question::PictureDamaged | Question::PictureNewer => Intent::PictureScope,
                 Question::PictureDelete => Intent::PictureDelete,
@@ -446,6 +453,7 @@ impl Progress {
                 export: None,
             },
             Question::Replace => Action::CaptureState,
+            Question::Record => Action::RecordMovie,
             Question::Restart => Action::Restart,
             Question::Card => Action::Resume,
             // See `Self::confirmed`.
@@ -508,7 +516,7 @@ impl Progress {
             }
             // Both results direct the player to Resume. Focusing Restart
             // would scroll the instruction out of view in a small window.
-            Intent::Restart
+            Intent::Restart | Intent::Movie
                 if view.phase != Phase::Paused
                     || view.save_blocked
                     || matches!(

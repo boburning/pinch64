@@ -30,6 +30,7 @@ pub(super) struct Seen {
     /// The worker reported a save copy, made instead of writing the
     /// profile's saves.
     pub copied: bool,
+    pub movie_failed: bool,
 }
 
 #[derive(Default)]
@@ -86,7 +87,7 @@ impl ExitAfter {
             Stage::Running if idle_home => {
                 // A save copy keeps its receipt on Home until the window
                 // closes; a game that stopped already showed its problem.
-                let ended = self.played && !seen.copied;
+                let ended = self.played && !seen.copied && !seen.movie_failed;
                 let clean = ended && !self.stopped && seen.problem == Problem::None;
                 self.stage = if clean { Stage::Ended } else { Stage::Failed };
                 // A worker failure stays on Home to show the uncertain outcome.
@@ -144,10 +145,31 @@ mod tests {
                     pending,
                     problem,
                     copied,
+                    movie_failed: false,
                 })
             })
             .collect();
         (quits, exit.failed())
+    }
+
+    #[test]
+    fn a_movie_write_failure_stays_on_home_before_automatic_exit() {
+        let mut exit = ExitAfter::new(true);
+        for (phase, movie_failed) in [
+            (Phase::Playing, false),
+            (Phase::Home, true),
+            (Phase::Home, true),
+        ] {
+            assert!(!exit.observe(Seen {
+                phase,
+                pending: Pending::None,
+                problem: OK,
+                copied: false,
+                movie_failed
+            }));
+        }
+        assert!(exit.waiting_to_leave());
+        assert!(exit.failed());
     }
 
     #[test]
@@ -230,6 +252,7 @@ mod tests {
             pending,
             problem: OK,
             copied: false,
+            movie_failed: false,
         };
         // Refused before any observation.
         let mut exit = ExitAfter::new(true);
@@ -255,6 +278,7 @@ mod tests {
             pending,
             problem,
             copied: false,
+            movie_failed: false,
         };
         let mut exit = ExitAfter::new(true);
         exit.accepted();
@@ -273,6 +297,7 @@ mod tests {
             pending,
             problem: OK,
             copied: false,
+            movie_failed: false,
         };
         let mut exit = ExitAfter::new(true);
         assert!(!exit.waiting_to_leave());

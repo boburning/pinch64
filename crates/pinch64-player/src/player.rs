@@ -537,6 +537,7 @@ pub struct GameCheats {
 }
 
 pub struct Observation {
+    pub movie: MovieStatus,
     pub revision: Revision,
     pub phase: Phase,
     pub pending: Pending,
@@ -836,6 +837,8 @@ pub enum Action {
     Resume,
     ResumeForPaks,
     Restart,
+    RecordMovie,
+    StopMovie,
     /// In a room, go on without the players whose link is cut, or who are silent
     /// at the host.
     GoOnAlone,
@@ -1267,6 +1270,7 @@ impl CardRisk {
 
 #[derive(Default)]
 struct Output {
+    movie: MovieStatus,
     settings: Option<(EditResult, Change)>,
     card_install: Option<crate::CardInstall>,
     audio_health: AudioHealth,
@@ -2647,6 +2651,16 @@ impl Player {
             {
                 Pending::ChangingPak
             }
+            (Action::RecordMovie, Phase::Paused, Pending::None)
+                if !output.save_blocked && output.movie != MovieStatus::Recording =>
+            {
+                Pending::Restarting
+            }
+            (Action::StopMovie, Phase::Paused, Pending::None)
+                if output.movie == MovieStatus::Recording =>
+            {
+                Pending::Pausing
+            }
             (Action::Restart, Phase::Paused, Pending::None) if !output.save_blocked => {
                 Pending::Restarting
             }
@@ -3269,6 +3283,7 @@ impl Player {
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
                     frame: output.pictures.take(&self.exchange),
+                    movie: output.movie,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -3456,7 +3471,9 @@ const KEY_ORDER: [Scancode; 18] = [
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod controller_setup;
+mod movie;
 mod pad_order;
+pub use movie::MovieStatus;
 mod readback;
 mod reserve;
 mod rewind;
@@ -4442,6 +4459,8 @@ impl GameButtons {
 type Left = (State, Option<Arc<StatePicture>>);
 
 struct Active {
+    movies: PathBuf,
+    movie: Option<movie::Recording>,
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
     #[cfg(test)]
@@ -4657,6 +4676,8 @@ impl Active {
             .ok();
         Ok(Opened {
             active: Self {
+                movies: request.profile.join("movies"),
+                movie: None,
                 presence,
                 session,
                 #[cfg(test)]
@@ -5250,7 +5271,7 @@ impl Active {
         self.set_fast(fast, exchange, start, before);
         self.set_slow(slow, exchange);
         let picture = self.fast.as_ref().is_none_or(|run| run.picture_due(start));
-        self.session.set_pictures(picture);
+        self.session.set_pictures(picture || self.movie.is_some());
         let paced = timed && !fast && !slow;
         if paced {
             exchange.audio.begin_paced_request();
@@ -5266,8 +5287,14 @@ impl Active {
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
         let wider = exchange.output.lock().unwrap().wider_view.wider();
+        if wider && self.movie.is_some() {
+            self.stop_movie(exchange);
+        }
         self.session.set_wider_view(wider);
         let outcome = self.session.run_field_with_ports(ports);
+        if self.movie.is_some() {
+            self.session.finish_drawing();
+        }
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.settle(ticks);
         self.progress.follow_game_card(&self.session);
@@ -5297,11 +5324,23 @@ impl Active {
         }
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;
-        let frame = if delivered_field {
+        let frame = if outcome == CartridgeField::Field && (picture || self.movie.is_some()) {
             self.session.take_pending_frame()
         } else {
             None
         };
+        if let Some(movie) = &mut self.movie {
+            // Trace every request before presentation can skip or replace a picture.
+            let stop = halted
+                || self.session.halted().is_some()
+                || match frame.clone().map(PendingScanout::finish).transpose() {
+                    Ok(image) => movie.record(&self.session, ports, image.as_ref(), &batches),
+                    Err(_) => true,
+                };
+            if stop {
+                self.stop_movie(exchange);
+            }
+        }
         // The reader notifies the UI when it has the picture. A field known
         // to be dark never reaches it, so the worker must notify the UI.
         let cleared = delivered_field && frame.is_none();
@@ -5606,6 +5645,7 @@ fn run(
             // A run toward a Pak change goes forward whatever is held.
             let back = pak_wait == 0 && exchange.rewind.load(Ordering::Relaxed);
             deadline = if back && exchange.speed.lock().unwrap().rewind {
+                game.stop_movie(exchange);
                 game.step_back(exchange, wake)
             } else {
                 {
@@ -5633,7 +5673,31 @@ fn run(
         // Includes early exits for failed opens and partial operations.
         let _completed = Completed { exchange, wake };
         pak_wait = 0;
+        // Finalize before a change of timeline or media. A room can only
+        // open from Home, after Return or End releases the solo session.
+        if matches!(
+            action,
+            Action::StopMovie
+                | Action::Restart
+                | Action::LoadState
+                | Action::UndoLoad
+                | Action::Continue
+                | Action::ChangePak(..)
+                | Action::SetCheats(_)
+                | Action::Return { .. }
+                | Action::End { .. }
+                | Action::CopySaves {
+                    end_after_copy: true,
+                    ..
+                }
+        ) && let Some(game) = &mut active
+        {
+            game.stop_movie(exchange);
+        }
         match action {
+            Action::StopMovie => {
+                exchange.observation().pending = Pending::None;
+            }
             Action::CreateCard { profile } => {
                 let result = crate::create_card(&profile);
                 exchange.observation().card_install = Some(crate::CardInstall::Created(result));
@@ -6004,7 +6068,9 @@ fn run(
                 if end_after_copy && result.is_ok() {
                     game.settled();
                     let state_unkept = Active::end(active.take());
-                    *exchange.output.lock().unwrap() = Output {
+                    let mut output = exchange.observation();
+                    *output = Output {
+                        movie: output.movie,
                         state_unkept,
                         save_copy: Some(result),
                         copy_target,
@@ -6055,7 +6121,7 @@ fn run(
                     active.session.set_cheats(Some(codes));
                 }
             }
-            Action::Restart => {
+            Action::Restart | Action::RecordMovie => {
                 // Keep the mounted image, progress locks and protected temporary
                 // slot. The worker is paused and no guest input runs until Resume.
                 let active = active.as_mut().expect("restart requires a paused game");
@@ -6071,9 +6137,31 @@ fn run(
                     output.pending = Pending::None;
                     continue;
                 }
+                if matches!(action, Action::RecordMovie) {
+                    let wider = exchange.observation().wider_view.wider();
+                    match movie::Recording::prepare(&active.session, &active.movies, wider) {
+                        Ok(recording) => active.movie = Some(recording),
+                        Err(reason) => {
+                            let mut output = exchange.observation();
+                            output.movie = reason;
+                            output.vulkan = VulkanDevice::attached(&active.session);
+                            output.state_result = StateResult::Idle;
+                            output.pending = Pending::None;
+                            continue;
+                        }
+                    }
+                }
                 active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
+                if active.movie.is_some() {
+                    if active.session.halted().is_some() {
+                        active.movie = None;
+                        output.movie = MovieStatus::Failed;
+                    } else {
+                        output.movie = MovieStatus::Recording;
+                    }
+                }
                 output.undo_load = active.undo_load;
                 output.retire_frame(&active.session);
                 if let Some(engine) = &mut output.engine {
@@ -6215,7 +6303,9 @@ fn run(
                 });
                 if finished {
                     let state_unkept = Active::end(active.take());
-                    *exchange.output.lock().unwrap() = Output {
+                    let mut output = exchange.observation();
+                    *output = Output {
+                        movie: output.movie,
                         state_unkept,
                         ..Output::default()
                     };
@@ -6255,6 +6345,7 @@ fn run(
     // A stopped UI can no longer offer a retry. Apply the same published-file
     // and guest-programming checks as End, with no implicit discard.
     if let Some(mut active) = active {
+        active.stop_movie(exchange);
         if !active.prepare_return(false) {
             return Err(std::io::Error::other(
                 "Game progress may be incomplete after shutdown.",
