@@ -9,6 +9,8 @@ const EXE: &str = env!("CARGO_BIN_EXE_pinch64-conformance");
 fn invalid_budget_or_revision_is_usage_error_before_any_io() -> Result<()> {
     let dir = tempfile::tempdir()?;
     for (flag, value) in [
+        ("--engine", "unknown"),
+        ("--level", "timing,cycle"),
         ("--fields", "0"),
         ("--build-timeout", "-1"),
         ("--run-timeout", "0"),

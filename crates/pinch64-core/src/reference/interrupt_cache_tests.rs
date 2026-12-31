@@ -8,7 +8,7 @@ const MI_MASK: PhysicalAddress = PhysicalAddress(0x0430_000c);
 #[test]
 fn vi_acknowledgement_changes_the_line_without_moving_the_next_deadline() {
     let mut machine = Machine::new(VirtualAddress(0));
-    let mut vi = Vi::cartridge(false);
+    let mut vi = Vi::cartridge(crate::Television::Ntsc);
     vi.write(0, 2); // Enable the VI.
     vi.write(3, 2); // Interrupt on line 1.
     vi.write(6, 0x20d); // Progressive NTSC field.
@@ -69,7 +69,7 @@ fn rsp_texture_sync_bounds_cached_work_even_when_a_video_read_is_due_first() {
     // drain 116. Put FullSync before, on and after group 2.
     for (start, sync, following) in [(4572, 4812, 5023), (4783, 5023, 5269), (4872, 5112, 5269)] {
         let mut machine = Machine::new(VirtualAddress(0));
-        let mut vi = Vi::cartridge(false);
+        let mut vi = Vi::cartridge(crate::Television::Ntsc);
         for (reg, value) in [
             (1, 0x1000),
             (2, 320),

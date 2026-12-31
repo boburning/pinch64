@@ -122,14 +122,18 @@ release variant. The default build still includes only the diagnostic.
 Add the [host library property](#checks) to run the JNI tests. Without it
 the host JNI tests are skipped.
 For the authored guest tests run
-`cargo test --locked -p pinch64-android --features game` on a host with
-the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+`PINCH64_NATIVE_RSP=0 cargo test --locked -p pinch64-android --features game`
+on a host with the [renderer prerequisites](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo).
+The variable gives an x86-64 host the default of an ARM64 device, so the
+tests notice if the activity stops turning compiled RSP code on.
 
 ### Device journey
 
 Use the [same exclusive lease and data precautions](#optional-usb-smoke-check)
-for the whole batch. Check the installed bytes against this checkout's
-`android/app/build/outputs/apk/debug/app-debug.apk`. Launch
+for the whole batch. Check the installed bytes against the
+[retained game APK](#check-a-revision-on-linux) and its reported SHA-256.
+For a direct Gradle build, compare with this checkout's
+`android/app/build/outputs/apk/debug/app-debug.apk` instead. Launch
 `io.github.boburning.pinch64/.CartridgeActivity`. The diagnostic still
 uses `.MainActivity`. The neutral smoke workflow normally builds its own
 APK. Record which one you actually ran.
@@ -144,8 +148,9 @@ APK. Record which one you actually ran.
 2. Record a named scene and a repeatable input with an observable result.
    Touch one control at a time. Arrows move the stick. A, B, Z and Start
    cover the initial route. Check actual sound by [listening or assessing
-   the real output](../docs/TESTING.md#compatibility-evidence-levels). Write counts cannot
-   establish audibility.
+   the real output](../docs/TESTING.md#compatibility-evidence-levels).
+   If sound breaks up, [check the speaker signal](#check-the-speaker-signal).
+   Write counts cannot establish audibility.
 3. Press Home during play and return. Compare the suspension and resume
    ticks and verify that input works afterwards. Look for both loss and
    recreation of the surface. Also rotate and check the controls and
@@ -155,12 +160,14 @@ APK. Record which one you actually ran.
    require “Game closed.” A storage error retains the session for retry.
    Once the destination is repaired, retry End and choose Cancel to
    continue a runnable game. Both actions recheck storage.
-   A busy save normally needs more foreground play. A rejected boot,
-   guest halt or failed picture reader can prevent a pending write
+   An EEPROM or FlashRAM operation normally needs more foreground play.
+   A rejected boot, guest halt or failed picture reader can prevent it
    from finishing. In those cases, or with an incomplete Controller Pak
-   update, End requires explicit confirmation to discard the unfinished
-   write. Cancel can resume a runnable game. Earlier committed data stays
-   in place.
+   update or a write to cartridge SRAM in flight, End requires explicit
+   confirmation to discard the unfinished part. Choose Cancel to let a
+   runnable game finish saving. SRAM transfers can span several fields.
+   Already written buffers stay committed and the game may be unable to
+   load a partial save. Reading SRAM does not trigger this warning.
 5. After a clean End, stop the app, verify process exit, start a fresh
    process and select the document again. Check the saved change through
    ordinary in-game loading. Keep saves, captures and private inputs out
@@ -173,6 +180,45 @@ Cartridge saves and cards are independent. Keep the
 together. This build has no manual card selection, recovery UI, other
 accessories, in-game diagnostic snapshots or process-death recovery.
 Use the APK only with isolated test progress.
+
+### Check the speaker signal
+
+Some Android 17 builds expose a [power meter](https://android.googlesource.com/platform/frameworks/av/+/refs/tags/android-17.0.0_r1/media/libaudiohal/impl/StreamPowerLog.h#71)
+on the speaker output stream. Use it to check whether the game signal
+reaches Android's audio hardware interface. The meter cannot tell
+whether the loudspeaker made sound or how it sounded.
+
+1. Hold the [device lease](#optional-usb-smoke-check). Leave the volume
+   unchanged. In the selected USB shell, take pairs of `dumpsys audio`
+   and `dumpsys media.audio_flinger` readings a few seconds apart.
+   Bracket each reading with the phone's wall time and uptime. Reject
+   clock jumps. Keep diagnostics private and report only aggregate results.
+2. Choose a steady scene and let touch sounds drain. Leave the phone
+   untouched throughout each pair of readings. The speaker stream is
+   shared. Snapshots and playback history can miss brief sounds,
+   including [system effects](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r1/services/core/java/com/android/server/audio/AudioService.java#2181).
+   Discard intervals with any known competing sound or interruption.
+   Check the playback history and match the game's PID, UID, session
+   and port to the sole active track. Require unmuted playback, stable
+   gain and a speaker-only route. Check that writes and frames advance
+   on the same output thread. After Home and return, identify the track
+   again before comparing levels.
+3. Under that thread's `Hal stream dump`, use only fresh timestamped rows
+   of the 50 ms [signal power history](https://android.googlesource.com/platform/system/media/+/refs/tags/android-17.0.0_r1/audio_utils/PowerLog.cpp#59)
+   from the second reading. Keep row timestamps inside the gap between
+   readings, leaving room for up to ten values per row. Ignore the graph,
+   sums and overlapping one-second history. Android compresses silence.
+   Entry counts cannot measure continuous playback.
+4. Compare the changing levels in dBFS with idle, background and closed
+   readings after audio drains. Expect no active tracks or fresh
+   speaker signal in those controls. Missing or ambiguous evidence is
+   inconclusive. Measure speed and underruns in a separate undisturbed
+   interval as in [Reading a run](#reading-a-run).
+
+For a positive control, the [two-save probe](#check-both-ordinary-saves)
+feeds a [constant stereo pair](../crates/pinch64-desktop/examples/player-probe.rs)
+of 1/8 and 1/4 full scale. Its mean power is −14.1 dBFS before gain.
+Allow for mixer gain when checking for a steady level.
 
 ### Check both ordinary saves
 
@@ -399,12 +445,27 @@ In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan
 driver, including the [32-bit storage fallback](../crates/pinch64-rdp/generated/README.md#android-storage32)
-where selected. This path uses the exact machine. On the [tested Adreno
+where selected. This path asks for the [base runtime](../docs/DECISIONS.md#d34-delivery-boundaries)
+from its first field. On the [tested Adreno
 640 driver](../docs/DEPENDENCIES.md#parallel-rdp-integration), check for
 `async_fallback`. A cold draw can use a specialization while the generic
 rasterizer compiles. Measure controls before, during and after the first
 draw. It can still wait for specialization, and closing waits for any
 compilation already running.
+
+The opening line reports the requested engine and whether the session
+enables compiled RSP code. Confirm End after playing. On the `closed`
+line, `engine` identifies the active engine at close. A positive
+`rsp_segment_calls` count shows that generated scalar RSP code ran
+during this session. The count includes discarded run-ahead. It cannot
+measure retired guest instructions or identify which fields used the
+code. Vector-only blocks can leave the count at zero.
+
+For a control, run `cargo xtask roms DIR` on the host. Open
+[`compute.z64` and `rsp-compute.z64`](../tools/bench/README.md#cartridges)
+separately. Wait for several fields and confirm End each time.
+With compiled RSP enabled and working, expect zero scalar calls for
+the first and a positive count for the second. Neither tests game audio.
 
 For consecutive uninterrupted `Pinch64` reports, check that tick ranges
 join. Divide their total tick delta by 93,750,000 and by the sum of
@@ -600,6 +661,21 @@ It checks the diagnostic debug and unsigned release APKs and the game
 debug APK for the expected launchers, ARM64 and x86-64 libraries and
 exports, and [16 KiB ZIP and ELF alignment](https://developer.android.com/guide/practices/page-sizes).
 
+To keep the game debug APK for the [device journey](#device-journey),
+add `--game-apk FILE` to the check. Choose a new name in an existing
+private directory outside the checkout. For example, from the same root
+
+```sh
+cargo xtask android check "$(git rev-parse HEAD)" --game-apk "$HOME/pinch64-game.apk"
+```
+
+Wait for success and compare the file's SHA-256 with
+`game.debug.apk_sha256` in the JSON. The check copies the finished
+package and publishes it after cleanup and the final revision check.
+It refuses to replace an existing file or link. Copying a temporary
+Gradle output during the build can pick up an unsigned package.
+Without the option the check keeps no APK. Neither form installs one.
+
 Keep the exit status and JSON on standard output with the verification
 evidence outside the checkout. Build logs go to standard error. Require
 exit 0 and `"outcome": "pass"` for the intended commit. Missing tools,
@@ -621,7 +697,7 @@ and [Skia input review](../docs/DEPENDENCIES.md#android-cartridge-player).
     - rejected states;
     - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
-  - `cargo test --locked -p pinch64-android --features game --lib` also
+  - `PINCH64_NATIVE_RSP=0 cargo test --locked -p pinch64-android --features game --lib` also
     checks the cartridge adapter. Use a working Vulkan driver. On Linux
     the suite requires a temporary directory that allows hard links.
     Android can deny hard links even between two private test files.
@@ -750,9 +826,18 @@ process death.
 - The [early game journeys](https://github.com/boburning/pinch64/issues/12#issuecomment-8176256278)
   cover one ARM64 device and system driver. They include a real document
   selection, rendered play, touch input, surface loss and return, retained
-  cartridge saves and cold reopening. The exact machine ran below real time
-  with frequent audio underruns. The linked evidence separates speaker
+  cartridge saves and cold reopening. They ran on the exact machine, below real
+  time with frequent audio underruns. The linked evidence separates speaker
   routing from listening, and VI fields from actual presentations.
+- The game activity asks for the base runtime since an [in-app comparison](https://github.com/boburning/pinch64/issues/12#issuecomment-8239737010)
+  on the same phone. Four games gave the expected states and saves and ran
+  1.3 to 2.2 times as fast as on the exact machine, still at 0.26 to 0.63
+  times console speed. That run was at `4966edba`. RSP blocks are
+  compiled and found differently since. The same four games then gave equal
+  results on x86-64 and an emulated ARM64 processor over 600 fields each,
+  without drawing. That was not timed on the phone. RSP code is compiled on
+  Android 10 and later where the kernel offers `membarrier`, and interpreted
+  otherwise. Tick counts from earlier journeys do not compare.
 - On a physical ARM64 phone running Android 17 (API 37, 4 KB pages), the
   debug build at `d217580841d0637070fd8c32c2042ad0b56b6d90` loaded the
   ARM64 library and displayed the expected neutral M1 picture through

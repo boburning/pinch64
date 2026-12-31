@@ -324,8 +324,12 @@ uses the same Slint version and GPLv3 choice. Its
 [Android activity backend](https://docs.rs/slint/1.19.1/slint/android/)
 uses `android-activity` 0.6.2, a NativeActivity subclass, and Skia for
 the Android window. It has no Winit or desktop UI requirement. The guest
-still uses the shared Vulkan renderer. Keep the diagnostic build independent
-of this optional graph.
+still uses the shared Vulkan renderer. RSP blocks compile through the
+[Cranelift graph](#cargo-graph). Android 8 and 9 kill an app that makes the
+`membarrier` call Cranelift needs on ARM64
+([Android 10 added it to the filter](https://android.googlesource.com/platform/bionic/+/refs/heads/android10-release/libc/SECCOMP_WHITELIST_COMMON.TXT)),
+so the activity interprets the RSP there. Keep the diagnostic build
+independent of this optional graph.
 
 For a renderer or toolkit update, check the resolved features separately
 for both Android targets. Review the publisher's asset digests, the unpacked
@@ -390,7 +394,7 @@ and lockfiles for routine version and feature changes.
 | `rand_mt` | `pinch64-program` | Reproduce the MT19937 stream of published exploration seeds. No defaults. Only the 32-bit integer-key generator, with pinned script and parent-choice tests. | MIT OR Apache-2.0 | [artichoke/rand_mt](https://github.com/artichoke/rand_mt) |
 | `jiff` | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`). Local system zone, platform databases, no logging or serialization. | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `base64` | `pinch64-android` game and host JVM, `pinch64-project` | Padded v1 shortcut checksums and Project snapshot decoding. | MIT OR Apache-2.0 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
-| `rustix` | `pinch64-android` game and Unix host JVM | Open private shortcut records with no-follow and nonblocking flags. `fs`. | MIT, Apache-2.0 or Apache-2.0 with the LLVM exception | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
+| `rustix` | `pinch64-android` game and Unix host JVM | Open private shortcut records with no-follow and nonblocking flags. In the game build also ask the kernel for `membarrier` before compiling RSP code. `fs`, `thread`. | MIT, Apache-2.0 or Apache-2.0 with the LLVM exception | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
 | `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13). No `invocation`. Nothing starts or embeds a JVM. | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `quinn`, `rustls`, `rcgen` | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate. Use Tokio and a single AWS-LC provider. | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
 | `if-addrs` | `pinch64-room` | List IP addresses for an invitation, including 169.254 addresses on Windows. `link-local`. | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
@@ -536,6 +540,8 @@ and lockfiles for routine version and feature changes.
   `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64.
+  The Android game build includes them too and turns them on for Android 10 and later
+  where the kernel offers `membarrier`.
   [Cranelift](../crates/pinch64-native/src/lib.rs) owns allocation, linking,
   finalization and executable-memory release. The [RSP compiler](../crates/pinch64-native/src/rsp.rs)
   borrows registers and banks for a straight-line block. Calls back to the
@@ -547,7 +553,8 @@ and lockfiles for routine version and feature changes.
   `f2806c6e85233af950703a0b7df4a804458563ed`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Keep the notices for linked crates in each player and libretro package.
+  Keep the notices for linked crates in each player and libretro package and
+  in any Android package that is distributed.
   Four linked crates from the Wasmtime repository ship no license file.
   The [shared collector](../crates/pinch64-package/src/notices.rs) uses
   `cranelift-codegen`'s license for them. The reference headless build uses

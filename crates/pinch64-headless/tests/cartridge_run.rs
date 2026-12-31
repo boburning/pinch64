@@ -3599,6 +3599,69 @@ fn a_movie_records_a_run_and_verifies_its_replay() {
 }
 
 #[test]
+fn compatibility_ipl3_publishes_the_console_words_on_both_engines() {
+    // libdragon COMPAT writes osTvType at 0x300 and osVersion at 0x314.
+    let scratch = Scratch::new("television");
+    for (country, tv, version, name, clock, field_ticks) in [
+        (b'E', 1, 1, "ntsc", 48_681_818, 1_567_040),
+        (b'P', 0, 1, "pal", 49_656_530, 1_536_280),
+        (b'B', 2, 5, "mpal", 48_628_316, 1_568_764),
+    ] {
+        let mut bytes = audio_image();
+        bytes[0x3e] = country;
+        let rom = scratch.file(&format!("{name}.z64"), &bytes);
+        for engine in [&[][..], &["--fast"]] {
+            let stem = format!("{name}-{}", engine.len());
+            let memory = scratch.0.join(format!("{stem}.bin"));
+            let movie = scratch.0.join(format!("{stem}.movie"));
+            let options = [
+                "--fields",
+                "3",
+                "--memory",
+                "0x300:24",
+                "--memory-out",
+                memory.to_str().unwrap(),
+                "--movie-out",
+                movie.to_str().unwrap(),
+            ];
+            let (output, json) = run_json(&rom, &[engine, &options].concat());
+            assert!(output.status.success(), "{json}");
+            assert_eq!(json["audio"]["frames"], 64);
+            let audio = json["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|field| field["audio"].as_object())
+                .unwrap();
+            assert_eq!(audio["clock_hz"], clock);
+            assert_eq!(audio["clocks_per_sample"], DACRATE + 1);
+            // Same raster on each console: 262 lines of 3094 clocks and
+            // one of 3093. The idle branch can retire across the boundary.
+            let ticks = |i: usize| json["fields"][i]["ticks"].as_u64().unwrap();
+            let interval = ticks(2) - ticks(1);
+            assert!(
+                interval.abs_diff(field_ticks) <= 2,
+                "{name} {engine:?} {interval}"
+            );
+            let words = std::fs::read(memory).unwrap();
+            assert_eq!(&words[..4], &[0, 0, 0, tv]);
+            assert_eq!(&words[20..], &[0, 0, 0, version]);
+            assert!(
+                std::fs::read_to_string(&movie)
+                    .unwrap()
+                    .contains(&format!(" television {name} clock "))
+            );
+            let (output, json) = run_json(
+                &rom,
+                &[engine, &["--movie", movie.to_str().unwrap()]].concat(),
+            );
+            assert!(output.status.success(), "{json}");
+            assert_eq!(json["movie"]["result"], "complete");
+        }
+    }
+}
+
+#[test]
 fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
     let scratch = Scratch::new("movie-cartridge");
     // Libdragon's header extension declares a 4 Kbit EEPROM.
@@ -3632,6 +3695,7 @@ fn a_movie_refuses_a_build_that_resolves_the_cartridge_differently() {
         "cartridge save none television ntsc clock no",
         "cartridge save sram-32768 television ntsc clock no",
         "cartridge save eeprom-512 television pal clock no",
+        "cartridge save eeprom-512 television mpal clock no",
         "cartridge save eeprom-512 television ntsc clock yes",
     ]
     .into_iter()

@@ -194,7 +194,6 @@ impl RdramMap {
     /// Whether a memory-space access reaches the RDRAM bus where no device
     /// answers any of its bytes. Such a read returns zero and a write is
     /// ignored, as when the boot code probes past the installed modules.
-    /// The RI error flag for the missing acknowledgment is not modeled.
     pub(crate) fn unanswered(self, physical: PhysicalAddress, length: usize) -> bool {
         let Self::Chips {
             selected,
@@ -317,8 +316,7 @@ pub(crate) struct RdramInterface {
     broadcast_delay: Option<u32>,
     route_chip_data: bool,
     /// A memory access reached the chip bus without a device acknowledging it.
-    /// The RI's missing-ACK report for it is not modeled, so reading that
-    /// report stops instead of returning the no-error value.
+    /// RI_ERROR.Ack stays set until a write to RI_ERROR.
     unacknowledged: bool,
     /// Last qualified CPU or VI transfer per 1 MiB bank of installed RAM.
     /// Unknown after other transfers. This is not RI_BANK_STATUS.
@@ -558,11 +556,13 @@ impl RdramInterface {
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
-            0x0470_0008 if self.unacknowledged => return None,
             0x0470_0000 => u32::from(self.mode),
             0x0470_0004 => u32::from(self.config),
-            // Mixed CURRENT_LOAD readback, with no missing ACK recorded.
-            0x0470_0008 => u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10)),
+            // N64brew RDRAM Interface r5302, RI_CURRENT_LOAD mirrors RI_ERROR.Ack.
+            0x0470_0008 => {
+                u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10))
+                    | u32::from(self.unacknowledged)
+            }
             0x0470_000c => u32::from(self.select),
             0x0470_0010 => self.refresh,
             _ => return None,
@@ -594,6 +594,8 @@ impl RdramInterface {
                 // Delay bytes followed by bank, enable, optimize and the four-bank mask.
                 self.refresh = value & 0x007f_ffff;
             }
+            // Any write clears all errors. Only MissingAck is tracked.
+            0x0470_0018 => self.unacknowledged = false,
             _ => return false,
         }
         self.refresh_decode();

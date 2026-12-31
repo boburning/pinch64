@@ -39,6 +39,68 @@ fn commit(text: &str) -> Result<String, &'static str> {
         .ok_or("expected a full lowercase Git commit")
 }
 
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Level {
+    Base,
+    Timing,
+    Cycle,
+}
+
+impl Level {
+    fn category(self) -> &'static str {
+        match self {
+            Self::Base => "Base",
+            Self::Timing => "Timing",
+            Self::Cycle => "Cycle",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Engine {
+    Reference,
+    Fast,
+}
+
+impl Engine {
+    fn check(self, report: &Value) -> Result<()> {
+        // A cartridge starts on Exact. Fast must actually take over during
+        // the walk, even when a diagnostic round ends without a summary.
+        let timing = &report["timing"];
+        let effective = timing["effective"]
+            .as_array()
+            .context("missing timing boundaries")?;
+        let requested = &timing["requested"];
+        let Some((boot, changes)) = effective.split_first() else {
+            bail!("missing boot timing");
+        };
+        let matches = match (self, changes) {
+            (Self::Reference, []) => {
+                report.get("engine").is_none() && requested == &boot["profile"]
+            }
+            (Self::Fast, [switch]) => {
+                report["engine"] == "fast"
+                    && requested["name"] == "fast"
+                    && requested == &switch["profile"]
+                    && switch["event"] == "switch"
+                    && switch["request"].as_u64().is_some_and(|index| {
+                        report["fields"]
+                            .as_array()
+                            .is_some_and(|fields| index < fields.len() as u64)
+                    })
+            }
+            _ => false,
+        };
+        ensure!(
+            matches && boot["event"] == "boot" && boot["profile"]["name"] == "exact",
+            "report does not match the selected engine"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Args)]
 pub struct Options {
     /// Checkout of the pinned nemu64-test revision, outside this workspace.
@@ -56,6 +118,12 @@ pub struct Options {
     /// Maximum guest execution requests per round.
     #[arg(long, default_value_t = 6000, value_parser = clap::value_parser!(u64).range(1..))]
     fields: u64,
+    /// Run only this guest test level.
+    #[arg(long, value_enum, default_value = "base")]
+    level: Level,
+    /// CPU timing engine for every round.
+    #[arg(long, value_enum, default_value = "reference")]
+    engine: Engine,
     /// Run without Vulkan rendering, for diagnostic use.
     #[arg(long)]
     no_render: bool,
@@ -166,6 +234,11 @@ impl Options {
                 "--release",
                 "-q",
             ]);
+        if self.level != Level::Base {
+            command
+                .args(["--no-default-features", "--features"])
+                .arg(self.level.category().to_ascii_lowercase());
+        }
         Ok(command)
     }
 
@@ -180,6 +253,9 @@ impl Options {
             "--format".into(),
             "json".into(),
         ];
+        if self.engine == Engine::Fast {
+            args.push("--fast".into());
+        }
         if !self.no_render {
             args.push("--render".into());
         }
@@ -277,6 +353,7 @@ impl Options {
             check()?;
             let report = round(&skips)?;
             check()?;
+            self.engine.check(&report)?;
             write_json(&out.join("report.json"), &report)?;
             let viewer = &report["is_viewer"];
             let text = viewer["output"]
@@ -325,7 +402,7 @@ impl Options {
         report: &Value,
         text: &str,
     ) -> Result<()> {
-        let (summary, tests) = summary::results(text, skips)?;
+        let (summary, tests) = summary::parse(text, skips, Some(self.level))?;
         let mut command = vec![
             "pinch64".to_owned(),
             "cartridge".into(),
@@ -339,6 +416,7 @@ impl Options {
             "host",
             "renderer",
             "execution",
+            "timing",
             "cartridge_sha256",
         ] {
             observed[key] = report[key].clone();

@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, Protection, RewindStop, RoomProblem, RoomView, StatePicture, StateResult, Unusable,
+    Action, CardRisk, FrameUpdate, MenuCommand, MovieStatus, Observation, Pending, Phase, Picture,
+    Player, Problem, Protection, RewindStop, RoomProblem, RoomView, StatePicture, StateResult,
+    Unusable,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -22,8 +23,8 @@ use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
-    AppWindow, GameResolution, GameStart, Intent, PictureScope, PictureSize, Question, Rewinding,
-    Screen, TelevisionLines, WiderView, video,
+    AppWindow, GameResolution, GameStart, Intent, MovieState, PictureScope, PictureSize, Question,
+    Rewinding, Screen, TelevisionLines, WiderView, video,
 };
 
 mod artwork;
@@ -35,6 +36,8 @@ mod diagnostics;
 mod drop_site;
 mod exit_after;
 mod feedback;
+#[cfg(test)]
+mod flashing_tests;
 mod folders;
 mod gamepad;
 mod keyboard;
@@ -1196,6 +1199,7 @@ impl Desktop {
                         | Intent::UndoLoad
                         | Intent::UndoSave
                         | Intent::Protect
+                        | Intent::Movie
                         | Intent::Restart
                 )
             || !self.progress.offers_setting(intent)
@@ -1386,6 +1390,18 @@ impl Desktop {
                 let on = self.view.protection == Protection::Off;
                 self.player.request(Action::ProtectState(on))
             }
+            Intent::Movie
+                if stopped
+                    && self.progress.page == progress::Page::Progress
+                    && self.view.room.is_none() =>
+            {
+                if self.view.movie == MovieStatus::Recording {
+                    self.progress.focus = Intent::Movie;
+                    self.player.request(Action::StopMovie)
+                } else {
+                    self.progress.ask(Question::Record, &self.view)
+                }
+            }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
@@ -1550,13 +1566,63 @@ impl Desktop {
     /// is taken back or the game ends.
     fn follow_flashing(&mut self, ui: &AppWindow, phase: Phase) {
         if phase != Phase::Home && self.player.display().soften_flashing {
-            self.flashing
-                .get_or_insert_with(|| (Instant::now(), Limiter::default()));
+            self.flashing.get_or_insert_with(|| {
+                let mut limiter = Limiter::default();
+                // Count the first rise from a cleared game image.
+                if self.picture.is_none() {
+                    limiter.blank(0.);
+                }
+                (Instant::now(), limiter)
+            });
         } else if self.flashing.take().is_some()
             && let Some(picture) = &self.picture
         {
             // The one on screen can be dimmed.
             ui.set_game_image(Image::from_rgba8(picture.clone()));
+        }
+    }
+
+    fn assign_picture(
+        &mut self,
+        ui: &AppWindow,
+        next: &mut Observation,
+        elapsed: impl FnOnce(Instant) -> Duration,
+    ) {
+        let previous = self.view.revision;
+        let current = next.revision;
+        let retired = next.phase == Phase::Home
+            || (current.session, current.timeline) != (previous.session, previous.timeline);
+        self.follow_flashing(ui, next.phase);
+        let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
+        match delivery {
+            FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
+                let wider = frame.wider;
+                if let Some(image) = video::convert(frame) {
+                    self.picture_wider = wider;
+                    ui.set_game_wider(wider);
+                    self.picture = Some(image.clone());
+                    let shown = match &mut self.flashing {
+                        Some((since, limiter)) => {
+                            limiter.show(image, elapsed(*since).as_secs_f64())
+                        }
+                        None => image,
+                    };
+                    ui.set_game_image(Image::from_rgba8(shown));
+                } else {
+                    self.picture = None;
+                    ui.set_game_image(Image::default());
+                    self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
+                }
+            }
+            FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
+            _ => {
+                self.picture = None;
+                ui.set_game_image(Image::default());
+                // A game can flash by turning its picture off, too.
+                if let Some((since, limiter)) = &mut self.flashing {
+                    limiter.blank(elapsed(*since).as_secs_f64());
+                }
+            }
         }
     }
 
@@ -1598,42 +1664,7 @@ impl Desktop {
             ui.set_archive_key(next.revision.request.to_string().into());
             ui.set_members(ModelRc::new(VecModel::from(rows)));
         }
-        let previous = self.view.revision;
-        let current = next.revision;
-        let retired = next.phase == Phase::Home
-            || (current.session, current.timeline) != (previous.session, previous.timeline);
-        self.follow_flashing(ui, next.phase);
-        let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
-        match delivery {
-            FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
-                let wider = frame.wider;
-                if let Some(image) = video::convert(frame) {
-                    self.picture_wider = wider;
-                    ui.set_game_wider(wider);
-                    self.picture = Some(image.clone());
-                    let shown = match &mut self.flashing {
-                        Some((since, limiter)) => {
-                            limiter.show(image, since.elapsed().as_secs_f64())
-                        }
-                        None => image,
-                    };
-                    ui.set_game_image(Image::from_rgba8(shown));
-                } else {
-                    self.picture = None;
-                    ui.set_game_image(Image::default());
-                    self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
-                }
-            }
-            FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
-            _ => {
-                self.picture = None;
-                ui.set_game_image(Image::default());
-                // A game can flash by turning its picture off, too.
-                if let Some((since, limiter)) = &mut self.flashing {
-                    limiter.blank(since.elapsed().as_secs_f64());
-                }
-            }
-        }
+        self.assign_picture(ui, &mut next, |since| since.elapsed());
         if next.phase == Phase::Home
             && self.view.phase != Phase::Home
             && ui.window().is_fullscreen()
@@ -1648,6 +1679,14 @@ impl Desktop {
         }
         // Keep the editor around until the matching write completes.
         // Don't dismiss a failure or unconfirmed replacement on a queued close.
+        // A failed automatic stop can coincide with End. Keep the report
+        // visible before either a queued close or a switch can leave Home.
+        if next.movie.failed() && next.movie != self.view.movie {
+            self.closing = false;
+            self.ending = false;
+            self.next = None;
+            self.previous = None;
+        }
         if self.closing
             && (next.card_install.is_some_and(cards::failed)
                 || next
@@ -1769,6 +1808,7 @@ impl Desktop {
             pending: self.view.pending,
             problem: self.view.problem,
             copied: self.view.save_copy.is_some(),
+            movie_failed: self.view.movie.failed(),
         }) {
             // Leave as a window close would, from Home.
             self.closing = true;
@@ -2000,6 +2040,24 @@ impl Desktop {
             can_resume: self.can_resume(),
             can_retry: view.phase == Phase::Interrupted
                 && view.state_result == StateResult::RecoverRenderer,
+            movie: match view.movie {
+                MovieStatus::Off => MovieState::Off,
+                MovieStatus::Recording => MovieState::Recording,
+                MovieStatus::Saved(_) => MovieState::Saved,
+                MovieStatus::Limit(_) => MovieState::Limit,
+                MovieStatus::Empty => MovieState::Empty,
+                MovieStatus::TransferPak => MovieState::Transfer,
+                MovieStatus::Cheats => MovieState::Cheats,
+                MovieStatus::Wider => MovieState::Wider,
+                MovieStatus::Boot => MovieState::Boot,
+                MovieStatus::Full => MovieState::Full,
+                MovieStatus::Storage => MovieState::Storage,
+                MovieStatus::Failed => MovieState::Failed,
+            },
+            movie_number: match view.movie {
+                MovieStatus::Saved(n) | MovieStatus::Limit(n) => n as i32,
+                _ => 0,
+            },
             holding: view.hold.is_some(),
             held_fields: view
                 .hold

@@ -402,8 +402,9 @@ fn play(
                     Ok(new) => {
                         if let Some(device) = new.session.renderer_device() {
                             eprintln!(
-                                "Pinch64: {:?} {device} {}",
-                                new.session.engine(),
+                                "Pinch64: {:?}, compiled RSP {}, {device} {}",
+                                new.session.requested_engine(),
+                                new.session.native_rsp(),
                                 device.profile
                             );
                         }
@@ -469,7 +470,11 @@ fn play(
                 Ok(Decision::Close(requested)) => {
                     let _retire = trace("Pinch64.retire");
                     stopped = None;
-                    eprintln!("Pinch64: closed ticks={}", current.ticks());
+                    let (engine, calls) = current.execution_at_end();
+                    eprintln!(
+                        "Pinch64: closed ticks={} engine={engine:?} rsp_segment_calls={calls}",
+                        current.ticks()
+                    );
                     let eligible = requested == End::Ready
                         && current.saw_field
                         && current.session.halted().is_none()

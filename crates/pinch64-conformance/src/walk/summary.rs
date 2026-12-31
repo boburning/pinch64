@@ -77,7 +77,7 @@ pub fn started<'a>(output: &'a str, skips: &Skips) -> Result<(usize, Option<&'a 
     Ok((count, last.filter(|_| output.ends_with('\n'))))
 }
 
-fn statistics(text: &str, failed: u64) -> Result<()> {
+fn statistics(text: &str, failed: u64, level: Option<super::Level>) -> Result<()> {
     let categories = [
         "Base",
         "Timing",
@@ -102,6 +102,12 @@ fn statistics(text: &str, failed: u64) -> Result<()> {
             .iter()
             .position(|name| **name == stat[1])
             .context("unknown category")?;
+        if let Some(level) = level {
+            ensure!(
+                categories[index] == level.category(),
+                "unexpected ROM test level"
+            );
+        }
         let bad = stat[2].parse::<u64>()?;
         let total = stat[3].parse::<u64>()?;
         let percent = stat[4].parse::<u128>()?;
@@ -141,7 +147,11 @@ fn statistics(text: &str, failed: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn results<'a>(output: &'a str, skips: &'a Skips) -> Result<(&'a str, Vec<Test<'a>>)> {
+pub fn parse<'a>(
+    output: &'a str,
+    skips: &'a Skips,
+    level: Option<super::Level>,
+) -> Result<(&'a str, Vec<Test<'a>>)> {
     let summary = Regex::new(r"(?m)^Finished in [0-9]+\.[0-9]{2}s\. ")?;
     let mut markers = summary.find_iter(output);
     let first = markers
@@ -203,7 +213,7 @@ pub fn results<'a>(output: &'a str, skips: &'a Skips) -> Result<(&'a str, Vec<Te
             continuing = false;
         }
     }
-    statistics(&output[first.end()..], failed).context("invalid ROM summary")?;
+    statistics(&output[first.end()..], failed, level).context("invalid ROM summary")?;
     ensure!(!tests.is_empty(), "summary without any tests");
     Ok((output[first.start()..].lines().next().unwrap(), tests))
 }
@@ -212,6 +222,10 @@ pub fn results<'a>(output: &'a str, skips: &'a Skips) -> Result<(&'a str, Vec<Te
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn results<'a>(output: &'a str, skips: &'a Skips) -> Result<(&'a str, Vec<Test<'a>>)> {
+        parse(output, skips, None)
+    }
 
     #[test]
     fn all_categories_and_failure_forms_are_counted_in_order() -> Result<()> {

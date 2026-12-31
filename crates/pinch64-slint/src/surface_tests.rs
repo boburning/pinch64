@@ -84,6 +84,81 @@ pub(super) fn setting_edges(row: &ElementHandle) -> [[usize; 4]; 2] {
     [[x, y, span, height], [x + width - span, y, span, height]]
 }
 
+#[test]
+fn movie_controls_and_recording_notice_fit_a_small_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    let requested = std::rc::Rc::new(std::cell::Cell::new(Intent::Quit));
+    let log = requested.clone();
+    ui.on_request(move |action| log.set(action));
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    };
+    ui.set_screen(paused.clone());
+    ui.set_progress(ProgressView {
+        showing: true,
+        focus: Intent::Movie,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    settle();
+    inside(&ui, "Restart and record…");
+    button(&ui, "Restart and record…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Movie);
+    let progress = ui.get_progress();
+    ui.set_progress(ProgressView {
+        question: Question::Record,
+        programming: true,
+        ready: true,
+        ..progress.clone()
+    });
+    settle();
+    let warning = button(&ui, "Cancel").accessible_description().unwrap();
+    assert!(
+        warning.contains("unfinished write") && warning.contains("copies private"),
+        "{warning}"
+    );
+    ui.set_progress(progress);
+    ui.set_screen(Screen {
+        movie: MovieState::Recording,
+        ..paused
+    });
+    settle();
+    inside(&ui, "Stop recording");
+    for full in [false, true] {
+        ui.set_screen(Screen {
+            playing: true,
+            full,
+            movie: MovieState::Recording,
+            ..Default::default()
+        });
+        settle();
+        let notice = ElementHandle::find_by_accessible_label(&ui, "Recording movie")
+            .next()
+            .unwrap();
+        let origin = notice.absolute_position();
+        assert!(origin.y >= 0. && origin.y + notice.size().height <= 400.);
+        assert!(notice.size().height > 0. && notice.size().width <= 420.);
+        ui.set_screen(Screen {
+            playing: true,
+            full,
+            movie: MovieState::Full,
+            ..Default::default()
+        });
+        settle();
+        let error =
+            ElementHandle::find_by_accessible_label(&ui, "Disk full. Movie save unconfirmed.")
+                .next()
+                .unwrap();
+        assert!(error.size().height > 0. && error.absolute_position().y >= 0.);
+    }
+}
+
 fn button(ui: &AppWindow, label: &str) -> ElementHandle {
     let mut buttons = ElementHandle::find_by_accessible_label(ui, label)
         .filter(|element| element.accessible_enabled().is_some());

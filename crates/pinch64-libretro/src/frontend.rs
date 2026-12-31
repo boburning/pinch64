@@ -1912,7 +1912,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
 /// Keep region queries and every AV announcement on the same boot profile.
 static ANNOUNCED_PAL: AtomicBool = AtomicBool::new(false);
 
-/// Zero until a sustained cartridge cadence is negotiated.
+/// Negotiated cadence or the initial estimate (zero uses the regional default).
 static ANNOUNCED_FPS: AtomicU64 = AtomicU64::new(0);
 
 fn announced_fps() -> f64 {
@@ -4124,9 +4124,9 @@ fn load(
             // rate once audio arrives; cartridges use one fixed rate.
             let drive_attached =
                 matches!(&content, Content::Cartridge(cart) if cart.disks.is_some());
-            let (pal, rate, extended_sram, cartridge_options) = match &content {
+            let (television, rate, extended_sram, cartridge_options) = match &content {
                 Content::Cartridge(cart) => (
-                    cart.session.machine().uses_pal_video_clock(),
+                    cart.session.machine().television(),
                     Some(CARTRIDGE_SAMPLE_RATE),
                     cart.save_memory.has_extended_sram(),
                     Some((
@@ -4136,11 +4136,24 @@ fn load(
                         cart.session.engine(),
                     )),
                 ),
-                Content::Program(_) => (false, None, false, None),
+                Content::Program(_) => (pinch64_core::Television::Ntsc, None, false, None),
             };
             let mut state = frontend();
-            ANNOUNCED_FPS.store(0, Ordering::Relaxed);
-            ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
+            // Libretro has only two region classes. PAL-M belongs to
+            // the 60 Hz class. Estimate with SDK MPAL LAN1 until the
+            // guest supplies ten steady fields (one leap per field).
+            let initial = if television == pinch64_core::Television::Mpal {
+                (5.0 * f64::from(television.clock_hz())
+                    / (5.0 * 262.0 * 3090.0 + 3097.0 + 4.0 * 3098.0))
+                    .to_bits()
+            } else {
+                0
+            };
+            ANNOUNCED_FPS.store(initial, Ordering::Relaxed);
+            ANNOUNCED_PAL.store(
+                television == pinch64_core::Television::Pal,
+                Ordering::Relaxed,
+            );
             // Avoid a driver restart just to accommodate the first interlaced
             // PAL field. Direct-load programs keep their original envelope.
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))

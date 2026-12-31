@@ -182,7 +182,7 @@ pub fn observe(options: &Options, pin: &Pin<'_>) -> Result<Value> {
         "nemu64_source_sha256":source,
         "skip_patch_sha256":patch,
         "walker_sha256":file(pin.walker)?,
-        "options":{"fields":options.fields,"render":!options.no_render,"engine":"reference"},
+        "options":{"fields":options.fields,"render":!options.no_render,"engine":options.engine,"level":options.level},
         "host":host(),
         "environment_sha256":overrides(env::vars_os()),
     }))

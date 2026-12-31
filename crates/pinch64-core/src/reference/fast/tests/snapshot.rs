@@ -13,7 +13,7 @@ pub(super) fn console_with(engine: Engine, mut rom: Vec<u8>) -> Machine {
     let mut machine = Machine::cartridge_profile(
         CartridgeImage::from_bytes(rom).unwrap().into(),
         VirtualAddress(CODE as i32 as u64),
-        false,
+        crate::Television::Ntsc,
         None,
     );
     // Timed cartridge execution with cached KSEG0, as at IPL3 handoff.

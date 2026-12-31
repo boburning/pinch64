@@ -553,6 +553,14 @@ impl Pi {
         self.pending.is_none()
     }
 
+    pub(crate) fn sram_write_pending(&self) -> bool {
+        self.pending
+            .is_some_and(|dma| dma.kind == DmaKind::RdramToSram)
+            || self
+                .pio_write
+                .is_some_and(|store| matches!(store.target, PioTarget::Sram(_)))
+    }
+
     pub(crate) fn upper_cartridge_pio_word(address: PhysicalAddress) -> bool {
         // Domain 1 resumes above the PIF/reserved window. Both halfwords
         // of this PIO word must stay on the external bus.

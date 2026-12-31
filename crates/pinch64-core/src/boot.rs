@@ -347,8 +347,8 @@ impl Machine {
     /// Authenticate the IPL3 against each supported CIC and enter it using the
     /// cartridge destination.
     ///
-    /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
-    /// including homebrew images that explicitly permit any region.
+    /// Recognized PAL and PAL-M destinations select their respective handoffs.
+    /// The default is NTSC, including homebrew images that permit any region.
     pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
         Self::start_shared_cartridge_ipl3(Arc::new(cartridge), None, None, EepromMode::Timed)
     }
@@ -460,7 +460,7 @@ impl Machine {
         accessory: Option<Accessory>,
         eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
-        let television_type = u64::from(!cartridge.boot_television().is_pal());
+        let television_type = cartridge.boot_television().console();
         let mut machine =
             Self::start_ipl3_as(cartridge, cic, television_type, save_contents, eeprom_mode)?;
         machine.insert_port_one_accessory(accessory);
@@ -507,11 +507,11 @@ impl Machine {
     }
 
     fn start_authenticated_disk_drive_ipl3(ipl: DiskDriveIpl, cic: DiskDriveCic) -> Self {
-        let mut machine = Self::console_profile(None, IPL3_ENTRY, false, None);
+        let mut machine = Self::console_profile(None, IPL3_ENTRY, crate::Television::Ntsc, None);
         let boot = BootMedia {
             bootcode: &ipl.bytes()[..IPL3_ROM_END],
             seed: cic.seed(),
-            television_type: 1,
+            television_type: crate::Television::Ntsc,
             disk_drive: true,
         };
         machine.hand_off_to_ipl3(boot, EepromMode::Timed, false);
@@ -524,7 +524,7 @@ impl Machine {
     /// Guest time starts at the IPL2 handoff. This implements the checksum and
     /// handoff directly. Later RDRAM initialization still runs as guest code.
     pub fn start_ntsc_6102_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_6102_7101_ipl3(cartridge, 1, None)
+        Self::start_6102_7101_ipl3(cartridge, crate::Television::Ntsc, None)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold PAL CIC-7101 boot.
@@ -532,12 +532,12 @@ impl Machine {
     /// The seed and IPL2 checksum match CIC-6102. Guest IPL3 sees the PAL
     /// television flag, and device execution continues on the reference profile.
     pub fn start_pal_7101_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_6102_7101_ipl3(cartridge, 0, None)
+        Self::start_6102_7101_ipl3(cartridge, crate::Television::Pal, None)
     }
 
     fn start_6102_7101_ipl3(
         cartridge: CartridgeImage,
-        television_type: u64,
+        television_type: crate::Television,
         save_contents: Option<Box<[u8]>>,
     ) -> Result<Self, Ipl3BootError> {
         let actual = cartridge.ipl2_checksum(CIC_6102_7101_SEED);
@@ -558,7 +558,7 @@ impl Machine {
     fn start_ipl3_as(
         cartridge: Arc<CartridgeImage>,
         cic: CartridgeCic,
-        television_type: u64,
+        television_type: crate::Television,
         save_contents: Option<Box<[u8]>>,
         eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
@@ -579,7 +579,7 @@ impl Machine {
         let mut machine = Self::cartridge_profile(
             cartridge.clone(),
             IPL3_ENTRY,
-            television_type == 0,
+            television_type,
             save_contents,
         );
         let boot = BootMedia {
@@ -633,10 +633,15 @@ impl Machine {
         // into SP IMEM.
         self.cpu.gpr[19..24].copy_from_slice(&[
             u64::from(boot.disk_drive),
-            boot.television_type,
+            boot.television_type as u64,
             0,
             u64::from(boot.seed),
-            1,
+            // MPAL IPL2 ORs 4 into the modeled PIF version bit.
+            if boot.television_type == crate::Television::Mpal {
+                5
+            } else {
+                1
+            },
         ]);
         self.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
         // IPL2 runs from SP IMEM and enters IPL3 through t3, leaving its
@@ -651,7 +656,7 @@ impl Machine {
 struct BootMedia<'a> {
     bootcode: &'a [u8],
     seed: u8,
-    television_type: u64,
+    television_type: crate::Television,
     disk_drive: bool,
 }
 
@@ -991,6 +996,61 @@ mod tests {
     }
 
     #[test]
+    fn missing_ack_survives_reads_and_restore_until_any_error_write() {
+        // N64brew RDRAM Interface r5302, RI_ERROR and RI_CURRENT_LOAD.
+        // Even a zero write clears Ack. Reading the complete error word
+        // would also need UnexpectedNAck and OverRangeError.
+        for engine in [crate::Engine::Exact, crate::Engine::Fast] {
+            for clear in [0xad20_0018u32, 0xad22_0018] {
+                // sw zero/v0, RI_ERROR(t1)
+                let program = [
+                    0x3c08_a040,
+                    0x8d03_0000, // probe absent slot
+                    0x3c09_a470,
+                    0x8d22_0008, // read CURRENT_LOAD
+                    0x8d23_0028, // read again via mirror
+                    clear,
+                    0x8d24_0008,
+                    0x8d25_0018, // lw a1, RI_ERROR(t1)
+                ];
+                let mut machine = handoff_with_probe(&[]);
+                // Run above the exception vectors so Fast can take over.
+                machine.cpu.pc = VirtualAddress(CACHED_CODE + 0x1000);
+                for (word, bytes) in program
+                    .iter()
+                    .zip(machine.ram[0x1000..].as_chunks_mut::<4>().0)
+                {
+                    bytes.copy_from_slice(&word.to_be_bytes());
+                }
+                machine.set_engine(engine);
+                assert_eq!(run_probe(&mut machine, 4).retired, 4);
+                assert_eq!(machine.engine(), engine);
+                let snapshot = machine.snapshot();
+                let mut end = None;
+                for _ in 0..2 {
+                    assert_eq!(
+                        run_probe(&mut machine, 4),
+                        RunReport {
+                            retired: 3,
+                            exit: ExecutionExit::UnsupportedAddress {
+                                address: VirtualAddress(0xffff_ffff_a470_0018),
+                                access: Access::Load,
+                            },
+                        }
+                    );
+                    let cpu = machine.observe_cpu();
+                    assert_eq!(cpu.register(2), Some(0x1f));
+                    assert_eq!(cpu.register(3), Some(0x1f));
+                    assert_eq!(cpu.register(4), Some(0x1e));
+                    let result = (machine.cpu.time, machine.state_digest());
+                    assert_eq!(*end.get_or_insert(result), result);
+                    machine.restore(&snapshot);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cold_unanswered_access_boundaries_stay_explicit() {
         const ABSENT: u32 = 0x3c08_a040; // t0 = uncached physical 0x0040_0000
         const LOAD: u32 = 0x8d03_0004; // lw v1, 4(t0)
@@ -1002,24 +1062,44 @@ mod tests {
             access,
         };
 
-        // The missing-ACK report is not modeled: once an access went
-        // unanswered, reading it stops instead of reporting no error.
+        // https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302
+        // RI_CURRENT_LOAD mirrors STOP_R and TSEL[0] (both set in this
+        // probe), two high bits at 2:1 and RI_ERROR.MissingAck at bit 0.
         let mut machine = handoff_with_probe(&[RI, CURRENT_LOAD]);
         assert_eq!(
             run_probe(&mut machine, 2).exit,
             ExecutionExit::BudgetExhausted
         );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1e));
         // lb v1, 4(t0) and lwl v1, 4(t0) take the narrow and merge paths.
         for access in [LOAD, STORE, 0x8103_0004, 0x8903_0004] {
             let mut machine = handoff_with_probe(&[ABSENT, access, RI, CURRENT_LOAD]);
             assert_eq!(
                 run_probe(&mut machine, 4),
                 RunReport {
-                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
-                    retired: 3,
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 4,
                 }
             );
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1f));
         }
+        // The same aligned RI word supplies the low byte and a full LWR.
+        // A byte store also drives a word and clears Ack regardless of data.
+        let mut machine = handoff_with_probe(&[
+            ABSENT,
+            LOAD,
+            RI,
+            0x9124_000b, // lbu a0, 11(t1)
+            0x9925_000b, // lwr a1, 11(t1)
+            0xa120_001b, // sb zero, 27(t1)
+            CURRENT_LOAD,
+        ]);
+        assert_eq!(run_probe(&mut machine, 7).retired, 7);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(0x1f));
+        assert_eq!(cpu.register(5), Some(0x1f));
+        assert_eq!(cpu.register(2), Some(0x1e));
+
         // Recording the unanswered access is part of the guest state. The
         // same zero byte load differs only by it once t0 is overwritten.
         // Use LB here because an installed word and a missing word now
@@ -1066,10 +1146,11 @@ mod tests {
             assert_eq!(
                 run_probe(&mut machine, length),
                 RunReport {
-                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
-                    retired: length - 1,
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: length,
                 }
             );
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1f));
         }
         // Without the move, the same writeback is answered.
         let mut answered = writeback;
@@ -1079,6 +1160,7 @@ mod tests {
             run_probe(&mut machine, answered.len() as u64).exit,
             ExecutionExit::BudgetExhausted
         );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1e));
 
         // MI Repeat and Upper modes do not extend to unanswered space.
         for mode in [0x010f, 0x2000] {
@@ -3838,52 +3920,55 @@ mod tests {
     }
 
     #[test]
-    fn pal_handoff_uses_the_pal_audio_clock() {
-        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
-        let mut machine =
-            Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
-                .unwrap();
-        without_memory_stalls(&mut machine);
-        install_probe(
-            &mut machine,
-            &[
-                0x3c08_a450, // lui t0, $a450 (AI)
-                0x3c09_a000, // lui t1, $a000 (uncached RAM)
-                0x3c0a_1234, // lui t2, $1234
-                0x354a_abcd, // ori t2, t2, $abcd
-                0xad2a_0200, // sw t2, $200(t1), first stereo frame
-                0x340b_044f, // ori t3, zero, 1103
-                0xad0b_0010, // sw t3, AI_DACRATE
-                0x340b_000f, // ori t3, zero, 15
-                0xad0b_0014, // sw t3, AI_BITRATE
-                0x340b_0001, // ori t3, zero, 1
-                0xad0b_0008, // sw t3, AI_CONTROL
-                0x340b_0200, // ori t3, zero, $200
-                0xad0b_0000, // sw t3, AI_DRAM_ADDR
-                0x340b_0008, // ori t3, zero, 8
-                0xad0b_0004, // sw t3, AI_LEN
-                0x340b_0001, // ori t3, zero, 1
-                0xad0b_0008, // sw t3, AI_CONTROL again while busy
-                0x1000_ffff, // beq zero, zero, .
-                0,
-            ],
-        );
-        // Ceil(1104 * 93,750,000 / 49,656,530) = 2085.
-        assert_eq!(
-            run_probe(&mut machine, 15 + 2084),
-            RunReport {
-                exit: ExecutionExit::BudgetExhausted,
-                retired: 15 + 2084
-            }
-        );
-        assert!(machine.audio_samples().is_none());
-        assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        let audio = machine.audio_samples().unwrap();
-        assert_eq!(
-            (audio.clock_hz, audio.clocks_per_sample),
-            (49_656_530, 1104)
-        );
-        assert_eq!(audio.samples, [[0x1234, -21555]]);
+    fn handoff_uses_the_console_audio_clock() {
+        // First sample after ceil(1104 * 93,750,000 / VI clock) ticks.
+        for (country, clock, ticks) in [
+            (b'P', 49_656_530, 2085),
+            (b'E', 48_681_818, 2127),
+            (b'B', 48_628_316, 2129),
+        ] {
+            let mut image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+            image[0x3e] = country;
+            let mut machine =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image).unwrap()).unwrap();
+            without_memory_stalls(&mut machine);
+            install_probe(
+                &mut machine,
+                &[
+                    0x3c08_a450, // lui t0, $a450 (AI)
+                    0x3c09_a000, // lui t1, $a000 (uncached RAM)
+                    0x3c0a_1234, // lui t2, $1234
+                    0x354a_abcd, // ori t2, t2, $abcd
+                    0xad2a_0200, // sw t2, $200(t1), first stereo frame
+                    0x340b_044f, // ori t3, zero, 1103
+                    0xad0b_0010, // sw t3, AI_DACRATE
+                    0x340b_000f, // ori t3, zero, 15
+                    0xad0b_0014, // sw t3, AI_BITRATE
+                    0x340b_0001, // ori t3, zero, 1
+                    0xad0b_0008, // sw t3, AI_CONTROL
+                    0x340b_0200, // ori t3, zero, $200
+                    0xad0b_0000, // sw t3, AI_DRAM_ADDR
+                    0x340b_0008, // ori t3, zero, 8
+                    0xad0b_0004, // sw t3, AI_LEN
+                    0x340b_0001, // ori t3, zero, 1
+                    0xad0b_0008, // sw t3, AI_CONTROL again while busy
+                    0x1000_ffff, // beq zero, zero, .
+                    0,
+                ],
+            );
+            assert_eq!(
+                run_probe(&mut machine, 15 + ticks - 1),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 15 + ticks - 1
+                }
+            );
+            assert!(machine.audio_samples().is_none());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            let audio = machine.audio_samples().unwrap();
+            assert_eq!((audio.clock_hz, audio.clocks_per_sample), (clock, 1104));
+            assert_eq!(audio.samples, [[0x1234, -21555]]);
+        }
     }
 
     #[test]
@@ -4354,7 +4439,7 @@ mod tests {
     fn each_cic_family_hands_its_seed_to_ipl3() {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         for (cic, seed, _) in PUBLISHED_CICS {
-            for television in [0, 1] {
+            for television in [crate::Television::Pal, crate::Television::Ntsc] {
                 let machine = Machine::start_ipl3_as(
                     Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                     cic,
@@ -4368,7 +4453,7 @@ mod tests {
                 assert_eq!(cpu.time.ticks(), 0);
                 for (register, expected) in [
                     (19, 0),
-                    (20, television),
+                    (20, television as u64),
                     (21, 0),
                     (22, u64::from(seed)),
                     (23, 1),
@@ -4452,7 +4537,7 @@ mod tests {
         let mut machine = Machine::start_ipl3_as(
             Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             cic,
-            1,
+            crate::Television::Ntsc,
             None,
             EepromMode::Timed,
         )
@@ -4507,7 +4592,7 @@ mod tests {
             Machine::start_ipl3_as(
                 Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                 cic,
-                1,
+                crate::Television::Ntsc,
                 None,
                 EepromMode::Timed,
             )
@@ -4559,7 +4644,7 @@ mod tests {
         let mut machine = Machine::start_ipl3_as(
             Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             CartridgeCic::Nus6105,
-            1,
+            crate::Television::Ntsc,
             None,
             EepromMode::Timed,
         )

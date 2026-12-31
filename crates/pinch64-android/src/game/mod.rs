@@ -16,7 +16,7 @@ mod window_tests;
 mod worker;
 
 use pictures::{Pictures, Ready};
-use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_core::{CartridgeImage, ControllerState, Engine};
 use pinch64_host::{
     Accessory, AutoPak, CartridgeField, CartridgeSession, LaunchHardware, OUTPUT_RATE, RdpDevice,
     Renderer, Resampler, gameplay_input,
@@ -24,11 +24,30 @@ use pinch64_host::{
 use progress::{GameCard, Progress};
 use std::path::{Path, PathBuf};
 
+/// Whether RSP code can be compiled on this device. On ARM64 Cranelift ends
+/// each compilation with the `membarrier` system call. Android 8 and 9 kill an
+/// app that makes that call, and a kernel without it makes Cranelift panic.
+#[cfg(target_os = "android")]
+fn can_compile() -> bool {
+    use rustix::thread::{MembarrierQuery, membarrier_query};
+    // The first API level whose app filter allows the call, even this query.
+    const ANDROID_10: i32 = 29;
+    slint::android::AndroidApp::sdk_version() >= ANDROID_10
+        && membarrier_query()
+            .intersects(MembarrierQuery::PRIVATE_EXPEDITED_SYNC_CORE | MembarrierQuery::GLOBAL)
+}
+
+#[cfg(not(target_os = "android"))]
+fn can_compile() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     Ready,
     Writing,
     StoppedWhileWriting,
+    IncompleteSram,
     IncompleteCard,
 }
 
@@ -89,6 +108,8 @@ impl Game {
         let mut session =
             CartridgeSession::boot_image_to_play(image, save, plan.hardware, accessory)
                 .map_err(|e| format!("Cannot start game: {e}."))?;
+        session.set_engine(Engine::Fast);
+        session.set_native_rsp(can_compile());
         let renderer = Renderer::on_device(RdpDevice::Own, plan.hardware.expansion_pak)
             .map_err(|e| format!("Cannot draw this game: {e}."))?;
         if !session.attach_renderer(renderer) {
@@ -116,6 +137,13 @@ impl Game {
 
     fn ticks(&self) -> u64 {
         self.session.machine().observe_cpu().time.ticks()
+    }
+
+    // Reading the counters visits resident plans. Do it once at confirmed
+    // End, outside the field loop and before dropping this session.
+    fn execution_at_end(&self) -> (Engine, u64) {
+        let calls = self.session.machine().rsp_block_stats().segment_calls;
+        (self.session.engine(), calls)
     }
 
     fn button(&mut self, mask: u16, down: bool) {
@@ -216,7 +244,12 @@ impl Game {
                 End::StoppedWhileWriting
             });
         }
-        Ok(if card_pending {
+        // The PI can be partway through a write even though SRAM has no
+        // programming delay. Keep the committed prefix. Let the user cancel
+        // to finish in play or explicitly discard the remaining transfer.
+        Ok(if self.session.machine().cartridge_sram_write_pending() {
+            End::IncompleteSram
+        } else if card_pending {
             End::IncompleteCard
         } else {
             End::Ready
@@ -289,9 +322,40 @@ mod guest;
 mod card_tests;
 
 #[cfg(test)]
+mod sram_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use pinch64_core::Engine;
+
+    #[test]
+    fn end_distinguishes_requested_execution_from_scalar_rsp_work() {
+        use pinch64_fixtures::{compute, image, rsp_compute};
+
+        // Both guests run the same CPU loop with the same VI setup. Only
+        // the second starts a repeating scalar and vector RSP program.
+        for (code, runs_rsp) in [(compute(), false), (rsp_compute(), true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut game = Game::open(dir.path(), image(&code)).unwrap();
+            assert!(game.session.native_rsp());
+            assert!(game.run().unwrap());
+            let (engine, first) = game.execution_at_end();
+            assert_eq!(engine, Engine::Fast);
+            assert!(game.run().unwrap());
+            // A request for the next field cannot describe the last one.
+            game.session.set_engine(Engine::Exact);
+            game.recheck_end(End::Ready, true).unwrap();
+            let before = game.session.machine().state_digest();
+            let (engine, last) = game.execution_at_end();
+            assert_eq!(game.session.machine().state_digest(), before);
+            assert_eq!(engine, Engine::Fast);
+            if runs_rsp {
+                assert!(last > first);
+            } else {
+                assert_eq!((first, last), (0, 0));
+            }
+        }
+    }
 
     #[test]
     fn refusal_pattern_only_identifies_a_rejected_boot_before_the_first_field() {
@@ -497,8 +561,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
         let mut game = Game::open(dir.path(), rom.clone()).unwrap();
-        assert_eq!(game.session.engine(), Engine::Exact);
         assert!(game.session.controller_pak().is_none());
+        assert!(game.session.native_rsp());
         let draw = |game: &mut Game| {
             for _ in 0..32 {
                 if game.run().unwrap()
@@ -513,6 +577,7 @@ mod tests {
             panic!("guest fill did not reach VI");
         };
         draw(&mut game);
+        assert_eq!(game.session.engine(), Engine::Fast);
         assert_eq!(&game.session.save().unwrap()[..4], &[0; 4]);
         game.button(0x8000, true);
         game.button(0x8000, false);

@@ -393,10 +393,80 @@ Publish a clear reason in the host workflow when capabilities conflict.
 
 ## Modeled machine profiles
 
+- [Unsupported guest operations](#unsupported-guest-operations)
 - [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
 - Kernel CPU: [exceptions and COP0](#kernel-address-error-test-profile), [coprocessors and floating point](#coprocessor-execution), [TLB, caches and LL/SC](#translation-caches-and-reservations)
 - Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [CPU timing](#cartridge-cpu-timing), [SP DMA timing](#sp-dma-timing), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
 - Cartridge I/O: [SI and Joybus](#cartridge-si-eeprom-and-controller-pak), [AI](#cartridge-audio-dma), [VI](#cartridge-video-interface), [host session](#cartridge-host-session)
+
+### Unsupported guest operations
+
+This index groups the three unsupported exits in [execution.rs](../crates/pinch64-core/src/execution.rs)
+by decoder and failed condition. Offsets are hexadecimal bytes after mirror
+decoding. Each row includes aliases and the instructions that use the same
+bus operation (including COP1 transfers). **Unknown** means no reliable
+answer for the stopped case in the linked sources. **Measured** refers to
+the specific probe cited in the linked section. **Documented** describes
+the hardware operation even when the profile lacks the state to perform it.
+An exception delivered to guest code, a request to publish graphics,
+a diagnostic capture error and a fallback to reference execution are
+separate outcomes. [Boot](../crates/pinch64-core/src/boot.rs) selects
+devices and initial state. Its unsupported exits in tests exercise these
+same paths.
+
+#### CPU instruction stops
+
+See [reference.rs](../crates/pinch64-core/src/reference.rs) and the
+[VR4300 instruction and exception sources](#kernel-address-error-test-profile)
+(NEC U10504EJ7V0UM00, chapters 5, 6, 11 and 16).
+
+| Instruction or condition | Console evidence and remaining limit |
+| --- | --- |
+| Signed DIV with conflicting divisor signs near either digit threshold | Measured alternating quotient patterns in [Thar0's data](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/README.md#L37-L63). Unknown endpoint rounding with incoming dividend bits. |
+| BLTZAL, BLTZALL or BGEZALL using r31 as source, direct J/JAL crossing regions in a slot, another transfer needing a slot or ERET in a displaced slot | Unknown source/link order, target high bits or restart state. [Measured adjacent cases](#coprocessor-execution) include BGEZAL sampling the old r31 and two nested transfers. |
+| Unsupported fixed fields or selectors of SPECIAL (including jumps, shifts, SYNC, arithmetic and HI/LO), COP0/1/2 moves, controls, branches, arithmetic or conversions | Unknown for encodings left undefined by NEC. Reserved selectors already delivering RI or a floating-point exception are excluded. See [coprocessor decoding](#coprocessor-execution). |
+| FR clear, C.cond.D with odd fs or ft | Unknown. NEC leaves the pair undefined. The linked Nemu comparisons cover even pairs. |
+| CU2 enabled, operations outside latch moves and the two recognized RI cases, including LWC2/LDC2/SWC2/SDC2 | Unknown bus and latch effects. [Measured unusable exceptions](#coprocessor-execution) only cover the disabled path for these transfers. |
+| [COP0](../crates/pinch64-core/src/cop0.rs) doubleword moves of Index, PageMask, Config, WatchLo/Hi and DMTC0 Wired, rejected Status bits, MTC0 changing Config BE/EP or enabling a watch above 32 physical bits | Unknown doubleword results on narrow registers and rejected bit combinations. Documented configuration and address comparisons require bus modes or watch bits outside the model (NEC ch. 6). |
+| [TLB](#translation-caches-and-reservations) TLBR before installation, TLBWR with Random above 31, TLBP with competing matches or noncontiguous mask, translation matching a noncontiguous mask, narrow ERL low segment with nonzero upper bits | Unknown reset contents, entry choice, probe result or translation. A normal multiple-match translation takes the separate shutdown path. |
+| CACHE outside 00/01/04/05/08/09/0d/10/11/14/15/18/19, uncached aliases outside the [specified index and KSEG1 cases](#translation-caches-and-reservations), I Fill/Hit Write Back under Repeat, dirty replacement or Create Dirty Exclusive without suitable backing | NEC ch. 11 documents line movement for ordinary cacheable memory. Unknown for other selectors, uncached targets or conflicting bus modes. Exact checks backing before modifying the line. Fast has its own [cache model](#fast-engine). |
+
+#### Address and device stops
+
+The [memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+documents the device windows. Unknown responses include every remaining
+hole, absent device, unhandled mirror and rejected access width after
+the handlers below, including DPS. No general open-bus value follows
+from a register being reserved or write-only.
+
+| Access | Console evidence and remaining limit |
+| --- | --- |
+| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Unknown instruction data or bus arbitration. Data-only replies do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
+| Cached data miss without a readable line, dirty eviction without a writable line, cached chip-register store, LL/LLD/SC/SCD or reverse-endian transfer outside eligible RAM | [Documented](#translation-caches-and-reservations) RAM fills, writebacks, reservation and lane selection. Unknown device side effects, atomicity and line data elsewhere. |
+| LD/SD, LDL/LDR/SDL/SDR and partial transfers beyond the [supported RAM and device lanes](#direct-cartridge-execution-test), including a second word outside RAM | Unknown beat selection or reply. Word and narrow accesses can reach different devices. A word result alone cannot supply the other lanes. |
+| [MI](#mi-and-dpc) MODE EBUS commands, Upper on uncovered RAM or chip loads, Upper with Repeat merge stores, Repeat on instruction transfers, unanswered misses, unsupported register or row spans and unbacked second words | Documented EBUS accesses the ninth bits. Their transfer rules are missing. Measured inconsistent Repeat fills and unknown consumption or lane routing outside the linked probes. |
+| [RDRAM](#rdram-and-ri) inactive bus, broadcast reads, Row accesses beyond the directed word, directed Delay writes, invalid broadcast setup or delay, unwritten register stores, current programming outside chip routing | Documented chip selection and reset protocol. Unknown row contents, analog calibration or response outside that protocol. The linear profile stops beyond installed RAM. |
+| RI MODE reset after Delay, 14 read/write, 18 read, 1c read/write | [Documented](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302) reset, error flags and bank state. Device reset timing, all error sources and open rows are missing. Unknown latency control at 14. The source labels burst-size effects speculation. |
+| [SP](#rsp-and-sp) PC write while running, BIST, programming DMA addresses or lengths with a full queue, conflicting DMA and DPC access | Unknown running redirect, test result, third request or arbitration. Measured two-entry operation does not establish overflow behavior. |
+| [DPC](#mi-and-dpc) CURRENT/STATUS with uncertain fetch position, writes to CURRENT or counters except CPU CLOCK, stalled or ambiguous START/END, decreasing END below accepted bounds, conflicting STATUS pairs, changing held XBUS or flushing pending work | Unknown fetch-ahead, discard and read-only write effects. Applies also to RSP COP0. See [write_with_window](../crates/pinch64-core/src/dp.rs). |
+| DPC submission or thaw with unavailable command data, unresolved overlap, unrepresentable service time or intake, TMEM, command and sync queues, or memory effects without a renderer | Documented command fetch, drawing, texture loads and sync interrupts. Missing backing, renderer or scheduling capacity prevents preserving those effects. |
+| [VI](#cartridge-video-interface) 38/3c or unsupported non-word transfers | Unknown unused offsets and lane behavior. |
+| [AI](#cartridge-audio-dma) 18/1c, LEN outside RAM including carry, LEN/DACRATE/BITRATE underclocking a buffer, unsupported phase changes | Documented DMA and serial clocks. Unknown invalid-span samples, unused registers, underclocked output and paused or empty-entry phase. |
+| [PI](#pi-and-cartridge-saves) 3c, writes to 34/38, busy CART_ADDR and length reads or DRAM_ADDR outside ROM upload, refused PIO and DMA | Unknown transient readback and arbitration. [PI DMA](../crates/pinch64-core/src/pi.rs) rejects odd save or outbound lengths, outbound non-save DRAM misalignment to eight bytes, uncovered RAM, rejected page or device spans and unserved directions. Documented DMA does not establish bytes beyond the selected device. |
+| ROM, SRAM, IS-Viewer and disk accesses outside [board-specific operations](#direct-cartridge-execution-test), including DMA contention, viewer DMA and boundary crossings | Unknown board response or bus ownership. Only explicitly decoded empty regions use PI open bus. |
+| [Flash](../crates/pinch64-core/src/flash.rs) outside array, page, ID or status bounds, stores outside page/status and command port, commands outside 3c/4b/78/a5/b4/d2/e1/f0 or refused erase/program | Unknown model-dependent command and busy behavior. See [save protocols](#pi-and-cartridge-saves). |
+| [SummerCart64](../crates/pinch64-core/src/sc64.rs) store across 64 KiB, inaccessible buffer, AUX, rejected command or argument, writable ROM and readback of guest-written SDRAM | Documented writable storage requires retaining and routing board data. Unknown replies outside the [implemented board protocol](#direct-cartridge-execution-test). |
+| [SI](#cartridge-si-eeprom-and-controller-pak) reads except 00/18, writes except 00/04/10/18, wrong PIF target, misaligned or unbacked frame, refused overlaps | Documented 64-byte transfer and measured busy/error paths. Unknown other strobes, data and ordering. |
+| [Direct PIF](#direct-pif-ram-access) unwritten words from 24 onward, pending DMA conflicts, unsupported control bits or CIC challenge, incomplete configuration, malformed or unsupported [Joybus frames](#pif-layout-and-command-execution) | Documented serial processing. Unknown unwritten bytes, packet overlap, wrap, missing command or unsupported device replies. Includes rejected peripheral command, address, length and check bytes (EEPROM, RTC block 3, Pak and [voice](#voice-recognition-unit)). |
+
+#### RSP and diagnostic profiles
+
+| Access or instruction | Console evidence and remaining limit |
+| --- | --- |
+| [RSP step](../crates/pinch64-core/src/rsp.rs) in SSTEP with REGIMM or conditional branch, MFC0 SP at ffc, or MFC0/MTC0 DPC | [Documented](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS) wrong branch path possible. Unknown wrapped readback or DPC effect. |
+| RSP jump or branch in a slot, unsupported scalar opcode/function or fixed field, REGIMM except 0/1/16/17, malformed COP0 or COP2 move, COP0 outside c0–15, vector transfers with subtype above 11 | Unknown pipeline and data effects. [Measured legal operations](#rsp-and-sp) do not define these words. All 64 vector compute functions have dispatch entries. SP/DPC refusals above also stop the issuing move, including DPC moves without an attached port. |
+| [M0](#m0-diagnostic-contract) and [M1](#m1-direct-load-diagnostic) outside direct mapping, RAM bounds or the diagnostic decoder, including nested slots, link aliases and operations requiring absent COP0, coprocessors, trap delivery, HI/LO, merge, atomic or cache state | Documented ordinary VR4300 execution or exception delivery (NEC ch. 6 and 16). Reduced profiles lack those facilities. The kernel test and bootstrap likewise stop where no backing device exists. Unknown malformed encodings as above. |
+| [M1](../crates/pinch64-core/src/m1.rs) outside exact VI/AI/SI word offsets, VI reads 0c/14/20/2c, writes 0c/10 or non-profile burst/sync/leap values, AI BITRATE other than 15, disabled/busy nonempty LEN or active control/rate changes, SI outside its single port-1 frame or sequence | Documented programmable video timing and interrupt, audio FIFO and serial devices in the cartridge sections above. The fixed NTSC fixture, single audio buffer and scripted poll deliberately omit them. Unknown invalid DMA and packet cases remain stopped in both profiles. |
 
 ### M0 diagnostic contract
 
@@ -1475,11 +1545,13 @@ families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
-Other destinations use the NTSC default. An `ED` homebrew header with
+Pinch64 selects Brazilian PAL-M (MPAL) for destination `B`. Other
+destinations use the NTSC default. An `ED` homebrew header with
 the region-free flag also uses that default. The ordinary revision byte
-does not override its destination. This selects one of the two existing
-console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
-and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
+does not override its destination. The [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
+identifies `B` as Brazil. The PAL list follows the [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
+That revision of ares maps Brazil to NTSC. Selecting PAL-M for Brazil
+is Pinch64’s automatic hardware policy.
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
@@ -1505,7 +1577,7 @@ header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
 boot arguments specify a cartridge, cold reset, the identified family's
 seed and the PIF version flag. The NTSC entry supplies television type 1
-and the PAL entry supplies type 0. The CPU stack pointer starts at
+and the PAL entry supplies type 0. PAL-M supplies type 2. The CPU stack pointer starts at
 `0xFFFFFFFFA4001FF0`, `t3` and `ra` hold the IPL2 values above, and
 guest time starts at this handoff. Other volatile GPRs, DMEM
 below offset 0x40 and IMEM past its first eight words start at zero in
@@ -1554,6 +1626,40 @@ later boot stages and normal frontend launch are separate. See
 the [Mupen64Plus boot handoff comparator](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c),
 and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/README.md).
 
+#### Brazilian PAL-M console
+
+**Documented software behavior.** The
+[MPAL PIF disassembly](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/pifrom.s#L134-L177)
+sets `s4` to [OS_TV_MPAL (2)](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PR/os_system.h#L57-L61)
+and ORs 4 into the version bit in `s7`.
+[IPL3](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s#L889-L905)
+and the [libdragon COMPAT fixture](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c#L357-L375)
+publish those as osTvType and osVersion at physical 0x300 and 0x314.
+[System initialization](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/os/initialize.c#L109-L115)
+reads osTvType to select the SDK
+[48,628,316 Hz clock](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/include/PR/rcp.h#L576-L578).
+[VI initialization](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/io/vi.c)
+also reads osTvType and chooses [MPAL LAN1](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/vimodes/vimodempallan1.c#L15-L28).
+[osAiSetFrequency](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/io/aisetfreq.c#L40-L65)
+uses osViClock to choose a divisor and writes one less to DACRATE.
+
+**Model and inference.** The header chooses a virtual console. Real IPL2
+gets its type from the console. With the existing PIF bit of 1 the MPAL
+version is 5. Preserve the existing NTSC and PAL version of 1 even though
+the PAL disassembly also sets high bits. Keep the shared IPL2 residue and
+return address approximation. Guest programming controls the actual cadence.
+Under the line model below, LAN1 has 263 lines, 262 of 3090 clocks and a
+leap line of 3097 once and 3098 four times per five fields. That gives
+486,283,160 / 8,126,778 fields per second. AI divides the same oscillator
+by DACRATE + 1. The paused player shows the active console beside memory.
+State loading compares both stored clocks. Movies and room contracts use
+`mpal` alongside the unchanged `ntsc` and `pal`. A previous destination B
+run recorded as NTSC cannot resume as MPAL. Existing build checks still apply.
+
+**Evidence limits.** The authored tests observe emulator registers, guest
+RAM, cadence and audio. No physical MPAL measurements, analog color output,
+retail game or MPAL-specific boot residue are qualified here.
+
 ### Supported cartridge boot variants
 
 This is the M2-02 statement of what normal boot supports. Normal boot
@@ -1573,7 +1679,7 @@ never count as retail boot compatibility.
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
 | Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. The standalone player alone [makes an exception](#changed-boot-code). |
-| Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
+| Region | NTSC, PAL or Brazilian PAL-M by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | Analog video encoding. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
@@ -1639,7 +1745,7 @@ All of these work before a machine starts.
 
 - `pinch64-core`: `CartridgeImage::check_layout` and `from_bytes`
   (format and identity), `CartridgeCic::identify` (CIC family),
-  `CartridgeImage::boot_television` (PAL destination, region-free ED or
+  `CartridgeImage::boot_television` (PAL or PAL-M destination, region-free ED or
   NTSC default), `CartridgeImage::save_board` (device, capacity, FlashRAM
   model where applicable, and ED declaration or retail header hint),
   `CartridgeImage::supports_buffered_eeprom` and
@@ -2106,9 +2212,7 @@ below `0x03F00000` that no selected chip answers also reads zero or
 discards the store, per [RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302).
 The retail IPL3 relies on this when it test-writes the next 2 MiB module
 slot to find the end of installed memory. The RI reports such an access
-as a missing acknowledgement, which is not modeled: after the first
-unanswered access, a RI_CURRENT_LOAD read stops with an unsupported exit
-until the next cold boot, instead of returning the no-error value. A data
+as a missing acknowledgement in bit 0 of RI_CURRENT_LOAD. A data
 cache fill of a line that no chip answers fills with zeros, and a dirty
 line's writeback to such space is discarded. Both also count as
 unanswered accesses, including a writeback after the line's chip moved
@@ -2210,8 +2314,12 @@ input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
 reference records the digital selector. Reading RI_CURRENT_LOAD returns
 ones in bits 1 and 2, STOP_R in bit 3, and TSEL[0] in bit 4. The missing
-acknowledgement bit reads zero until a memory access goes unanswered;
-the reference then stops on the read, as described above. RI clock
+acknowledgement bit starts clear. An unanswered CPU transfer as described
+above sets it. Reads preserve it. Any write reaching RI_ERROR (0x04700018)
+clears it. This uses the existing snapshot flag and [RCP word lanes](#direct-cartridge-execution-test). RI_ERROR reads still
+stop because UnexpectedNAck and OverRangeError are untracked. This does
+not add error detection for DMA or change the existing assumptions about
+constant bits in CURRENT_LOAD, marked for verification by N64brew. RI clock
 errors and analog timing remain outside this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
@@ -4018,7 +4126,7 @@ and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/
 
 The normalized homebrew `ED` header selects a 32-KiB SRAM board when
 the high nibble of ROM offset `0x3F` is 3. Direct entry and the
-authenticated NTSC/PAL IPL3 profiles initialize this storage to `ff`.
+authenticated NTSC/PAL/PAL-M IPL3 profiles initialize this storage to `ff`.
 `load_cartridge_test_program_with_sram` selects the same board with
 caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
@@ -5352,7 +5460,7 @@ The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
-representing the initial unprogrammed phase. An unanswered chip transfer
+representing the initial unprogrammed phase. A latched missing acknowledgement
 adds `RIACK` and a zero byte. If any refill row is known, append `RIROW`,
 a zero and eight BE u16 values in bank order. Use 0xffff for unknown,
 otherwise the row index within the bank with bit 15 set for a replacement
@@ -6094,7 +6202,7 @@ locked ROM readback, and physical serial timing remain uncovered. See
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
-authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
+authenticated NTSC/PAL/PAL-M IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
 and ordinary headers without a recognized retail ID (below) keep the generic
 cartridge path. The explicit
@@ -6429,8 +6537,8 @@ An empty queue after completion raises no new IRQ.
 AI samples physical RDRAM at the modeled frame boundary and presents signed
 big-endian 16-bit stereo PCM through the existing capture API, one batch per
 contiguous rate. The field clock
-is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
-49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
+is 48,681,818 Hz for direct test programs and authenticated NTSC entry,
+49,656,530 Hz for PAL and 48,628,316 Hz for PAL-M. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
 uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
@@ -6528,8 +6636,8 @@ values back to IPL3 entry and across regions and CIC families is an
 inference. Raw power-on state and warm resets remain unqualified.
 
 The line counter follows the comparator's whole-line model in video clocks,
-48,681,818 Hz for direct tests and authenticated NTSC entry and 49,656,530 Hz
-for authenticated PAL entry. Ceiling conversion of the cumulative clock count
+48,681,818 Hz for direct tests and authenticated NTSC entry, 49,656,530 Hz
+for PAL and 48,628,316 Hz for PAL-M. Ceiling conversion of the cumulative clock count
 to nominal CPU ticks places each line start. A line starts after the
 instruction at that tick, so a read on that tick still sees the previous
 line. Guest time zero is the clock origin. The initial interval is 0x800
@@ -7078,9 +7186,10 @@ persisted snapshots retain D31's current compatibility boundary.
 [fast engine](../crates/pinch64-core/src/reference/fast.rs). It is off unless
 a host asks for it. The [player](../crates/pinch64-player/README.md) does on
 x86-64, in rooms too, unless a developer forces either engine, the headless
-tool with `--fast`, and the
+tool with `--fast`, the
 [libretro core](../crates/pinch64-libretro/README.md#engine) on x86-64 unless
-its option says otherwise
+its option says otherwise, and the
+[Android game activity](../android/README.md#android-evidence-and-limits)
 ([D34](DECISIONS.md#d34-delivery-boundaries), [#2304](https://github.com/boburning/pinch64/issues/2304)).
 It is not an equivalent implementation: its timing is coarser, so the guest
 reaches other states than on the exact engine. The module documentation states

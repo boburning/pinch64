@@ -216,6 +216,27 @@ fn a_player_that_waits_is_not_gone() {
 }
 
 #[test]
+fn mpal_and_ntsc_refuse_the_same_program_on_different_consoles() {
+    let (mut host, invite) = host(agreed(2));
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let mpal = Contract::parse(
+        &agreed(2)
+            .to_text()
+            .replace("television ntsc", "television mpal"),
+    )
+    .unwrap();
+    let Error::Differs(reasons) = refusal(guest.accept(&mpal)) else {
+        panic!("expected a console mismatch");
+    };
+    assert_eq!(reasons.len(), 1);
+    assert!(reasons[0].contains("television mpal"));
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Differs(_))
+    ));
+}
+
+#[test]
 fn players_with_different_games_get_no_room_and_can_try_again() {
     let (mut host, invite) = host(agreed(2));
     let guest = Guest::join(&invite, SOON).unwrap();
@@ -598,7 +619,7 @@ fn a_host_that_names_no_save_leaves_the_guest_a_difference() {
         native_rsp: false,
         cartridge: pinch64_host::movie::Cartridge {
             save: None,
-            pal: false,
+            television: pinch64_core::Television::Ntsc,
             clock: false,
         },
         program: &"cd".repeat(32),

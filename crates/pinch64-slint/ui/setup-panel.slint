@@ -98,6 +98,7 @@ export struct SetupView {
     blocked: bool,
     memory: SetupChoice,
     expanded: bool,
+    television: string,
     memory-conflict: bool,
     pause-on-disconnect: bool,
     conflict: int,
@@ -608,7 +609,8 @@ export component SetupPanel inherits FocusScope {
                 }
 
                 if root.overview && root.setup.game : Detail {
-                    text: @tr("Active memory · {}", root.label(root.setup.expanded ? SetupChoice.expansion : SetupChoice.standard, 0));
+                    text: @tr("Active memory · {}", root.label(root.setup.expanded ? SetupChoice.expansion : SetupChoice.standard, 0))
+                        + (root.setup.television == "" ? "" : " · " + root.setup.television);
                     color: Theme.text;
                 }
                 if root.overview && root.setup.game : Detail {

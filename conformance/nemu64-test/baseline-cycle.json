@@ -1,0 +1,115 @@
+{
+  "command": [
+    "pinch64",
+    "cartridge",
+    "run",
+    "ROM.z64",
+    "--fields",
+    "6000",
+    "--expansion-pak",
+    "--is-viewer",
+    "--until-output",
+    "Finished in",
+    "--format",
+    "json",
+    "--render"
+  ],
+  "format": "pinch64-nemu64-baseline",
+  "identity": {
+    "environment_sha256": {
+      "CARGO_HOME": "00e47e7abe2bff0eab1883112aec942e5d37cc11ad1a42aa3fb33bfaf97b444e",
+      "LD_LIBRARY_PATH": "672f65f6b6c50c29546bfcd49386bc896a4515e30d9a524f83565bdfde00c71d",
+      "RUSTUP_HOME": "61aa339753a206a3ecf48d273ffe0b866aa9e3974ddb4afa0ba8238e23f55acc",
+      "VK_ICD_FILENAMES": "3147a8c1ba1ca29aef656f93e93a9b1e0d916d7a6d6d0b9f2be2746360445baa"
+    },
+    "host": {
+      "arch": "x86_64",
+      "os": "Linux",
+      "release": "6.18.64"
+    },
+    "nemu64_revision": "2084333b19399632d9f33a734b3c053392d60b65",
+    "nemu64_source_sha256": "f262353f872514ff8c0935821c5a54a3f57d7255e74b0e9793debd51b2292fa2",
+    "options": {
+      "engine": "reference",
+      "fields": 6000,
+      "level": "cycle",
+      "render": true
+    },
+    "pinch64_sha256": "23a14427f29e4053bc6db7db95b4a7e96303567e31a5e98b438d5aa1e50e7278",
+    "pinch64_source": "61f71608a14bf22e14cc8484b8f9a0b2af858d48",
+    "skip_patch_sha256": null,
+    "source_provenance": "caller-supplied",
+    "walker_sha256": "113bd310c84b704c6c6041314397890b597f74b273cb678f21f6f433e3e71ba7"
+  },
+  "nemu64_test": {
+    "repository": "https://github.com/thelemmy/nemu64-test",
+    "revision": "2084333b19399632d9f33a734b3c053392d60b65",
+    "skip_patch_sha256": null
+  },
+  "observed": {
+    "cartridge_sha256": "63afbf5df2fb11375a2368e8e96bedddac770178ea61f6e2130f151722b77da7",
+    "execution": null,
+    "host": {
+      "arch": "x86_64",
+      "os": "linux"
+    },
+    "pinch64_version": "0.1.0",
+    "renderer": "llvmpipe (LLVM 19.1.7, 256 bits) [10005:0000, type 4], Vulkan 1.4.305, driver llvmpipe (Mesa 25.0.7-2+deb13u1 (LLVM 19.1.7), id 13, version 0x1), RDRAM imported",
+    "timing": {
+      "effective": [
+        {
+          "event": "boot",
+          "profile": {
+            "costs": {},
+            "name": "exact",
+            "version": 1
+          },
+          "request": 0,
+          "ticks": 0
+        }
+      ],
+      "requested": {
+        "costs": {},
+        "name": "exact",
+        "version": 1
+      },
+      "schema": 1
+    }
+  },
+  "summary": "Finished in 0.04s. Cycle: Failed 0 of 9 tests (100% success rate)",
+  "tests": [
+    {
+      "name": "icache: Self-modifying code within basic block (single write) (cycle accurate)",
+      "status": "pass"
+    },
+    {
+      "name": "icache: Modify target of branch (from within delay slot) (cycle accurate)",
+      "status": "pass"
+    },
+    {
+      "name": "icache: Self-modifying code within basic block (with explicit dcache HitWriteBack) (cycle accurate)",
+      "status": "pass"
+    },
+    {
+      "name": "icache: Self-modifying code within basic block (with implicit dcache write back) (cycle accurate)",
+      "status": "pass"
+    },
+    {
+      "name": "icache: Self-modifying code within basic block (with i-cache invalidation) (cycle accurate)",
+      "status": "pass"
+    },
+    {
+      "name": "icache: Self-modifying code within basic block (multiple writes)",
+      "status": "pass"
+    },
+    {
+      "name": "Fire exception through CTC1 (followed by MFC1)",
+      "status": "pass"
+    },
+    {
+      "name": "Fire exception through CTC1 (followed by MFC2)",
+      "status": "pass"
+    }
+  ],
+  "version": 2
+}

@@ -22,6 +22,23 @@ fn wrong_revision_is_a_json_failure() -> Result<()> {
 }
 
 #[test]
+fn requesting_the_game_apk_still_requires_the_checked_revision() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let apk = temp.path().join("private game.apk");
+    let output = Command::new(TOOL)
+        .args(["check", "short", "--game-apk"])
+        .arg(&apk)
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["revision"], "short");
+    assert_eq!(result["outcome"], "failed");
+    assert!(String::from_utf8(output.stderr)?.contains("Wrong revision"));
+    assert_eq!(fs::read_dir(temp.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
 fn adb_failure_is_unavailable_without_disclosing_the_device() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let repo = temp.path().join("empty checkout");

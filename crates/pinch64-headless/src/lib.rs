@@ -1237,9 +1237,9 @@ fn inspect_cartridge(path: &Path, format: Format) -> Result<(), String> {
             "ipl2_matches_6102": checksum_matches,
             "cic": cic.map(CartridgeCic::name),
             "player_hardware": {
-                "television": if plan.television.is_pal() { "pal" } else { "ntsc" },
+                "television": plan.television.console().name(),
                 "television_source": match plan.television {
-                    BootTelevision::PalDestination => "header_destination",
+                    BootTelevision::PalDestination | BootTelevision::MpalDestination => "header_destination",
                     BootTelevision::NtscDefault => "default",
                     BootTelevision::NtscRegionFree => "region_free_declaration",
                 },

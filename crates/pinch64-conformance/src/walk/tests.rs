@@ -68,6 +68,8 @@ impl Fixture {
             pinch64: binary,
             out_dir: dir.join("results"),
             fields: 2,
+            level: Level::Base,
+            engine: Engine::Reference,
             no_render: true,
             pinch64_source: None,
             explain_stops: None,
@@ -123,6 +125,7 @@ impl Fixture {
 
 fn observed(output: &str) -> Value {
     json!({"pinch64_version":"fixture-version","host":{"os":"fixture-host"},"renderer":null,
+        "timing":{"requested":{"name":"exact"},"effective":[{"event":"boot","profile":{"name":"exact"}}]},
         "cartridge_sha256":"a".repeat(64),"fields":[{"ticks":10}],"halt":null,
         "is_viewer":{"output":output,"output_found":output.contains(summary::MARKER)}})
 }
@@ -231,6 +234,78 @@ fn stock_run_resumes_with_no_skips_or_patch_and_preserves_prior_evidence() -> Re
     assert_eq!(baseline["tests"], json!([{"name":"Good","status":"pass"}]));
     assert_eq!(baseline["command"][3], "ROM.z64");
     Ok(())
+}
+
+#[test]
+fn level_binds_build_summary_and_resume() -> Result<()> {
+    let mut f = Fixture::new()?;
+    assert_eq!(f.identity()?["options"]["level"], "base");
+    for (level, feature, name) in [
+        (Level::Timing, "timing", "Timing"),
+        (Level::Cycle, "cycle", "Cycle"),
+    ] {
+        f.args.level = level;
+        let cmd = f.args.guest_build(&Skips::new())?;
+        assert!(cmd.get_args().collect::<Vec<_>>().ends_with(&[
+            "--no-default-features".as_ref(),
+            "--features".as_ref(),
+            feature.as_ref()
+        ]));
+        let text = COMPLETE.replace("Base", name);
+        assert!(summary::parse(COMPLETE, &Skips::new(), Some(level)).is_err());
+        assert!(
+            summary::parse(
+                &format!("{COMPLETE}{name}: Failed 0 of 1 tests (100% success rate)\n"),
+                &Skips::new(),
+                Some(level)
+            )
+            .is_err()
+        );
+        summary::parse(&text, &Skips::new(), Some(level))?;
+        assert_eq!(f.identity()?["options"]["level"], feature);
+    }
+    f.args.walk(&f.pin(), |_| {
+        Ok(observed(&COMPLETE.replace("Base", "Cycle")))
+    })?;
+    f.args.level = Level::Timing;
+    f.args.resume = true;
+    f.before_and_after("cannot resume")
+}
+
+#[test]
+fn engine_binds_command_report_baseline_and_resume() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let exact = observed(COMPLETE);
+    assert_eq!(f.identity()?["options"]["engine"], "reference");
+    assert!(!f.args.flags().iter().any(|arg| arg == "--fast"));
+    f.args.engine = Engine::Fast;
+    let mut fast = exact.clone();
+    fast["engine"] = json!("fast");
+    fast["timing"]["requested"] = json!({"name":"fast","version":3});
+    assert!(Engine::Fast.check(&fast).is_err());
+    fast["timing"]["effective"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"event":"switch","request":0,
+        "profile":{"name":"fast","version":3}}));
+    assert!(Engine::Reference.check(&fast).is_err());
+    assert!(f.args.walk(&f.pin(), |_| Ok(exact.clone())).is_err());
+    let out = &f.args.out_dir;
+    assert!(!out.join("report.json").exists());
+    assert!(!out.join("baseline.json").exists());
+    f.args.resume = true;
+    f.args.walk(&f.pin(), |_| Ok(fast.clone()))?;
+    let record = parse_json(&fs::read(out.join("baseline.json"))?)?;
+    assert_eq!(record["identity"]["options"]["engine"], "fast");
+    assert_eq!(record["observed"]["timing"], fast["timing"]);
+    assert!(
+        record["command"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--fast"))
+    );
+    f.args.engine = Engine::Reference;
+    f.before_and_after("cannot resume")
 }
 
 #[test]
@@ -524,6 +599,15 @@ fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> 
     let baseline = parse_json(include_bytes!(
         "../../../../conformance/nemu64-test/baseline.json"
     ))?;
+    let fast = parse_json(include_bytes!(
+        "../../../../conformance/nemu64-test/baseline-fast.json"
+    ))?;
+    assert_eq!(baseline["identity"]["options"]["engine"], "reference");
+    assert_eq!(fast["identity"]["options"]["engine"], "fast");
+    assert_eq!(baseline["nemu64_test"], fast["nemu64_test"]);
+    assert_eq!(baseline["nemu64_test"]["revision"], REVISION);
+    assert_eq!(baseline["tests"].as_array().unwrap().len(), 1121);
+    assert_eq!(fast["tests"].as_array().unwrap().len(), 1121);
     let mut text = String::new();
     for entry in baseline["tests"].as_array().unwrap() {
         text.push_str(&format!("Running {}...\n", entry["name"].as_str().unwrap()));
@@ -536,12 +620,61 @@ fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> 
         expected.len()
     ));
     let skips = Skips::new();
-    let (_, ordered) = summary::results(&text, &skips)?;
+    let (_, ordered) = summary::parse(&text, &skips, Some(Level::Base))?;
     assert_eq!(ordered.len(), expected.len());
-    for (result, original) in ordered.iter().zip(expected) {
+    for ((result, original), other) in ordered
+        .iter()
+        .zip(expected)
+        .zip(fast["tests"].as_array().unwrap())
+    {
+        assert_eq!(other["name"], original["name"]);
+        assert_eq!(other["occurrence"], original["occurrence"]);
         let result = json!(result);
         assert_eq!(result["name"], original["name"]);
         assert_eq!(result["occurrence"], original["occurrence"]);
     }
+    Ok(())
+}
+
+#[test]
+fn exact_level_records_keep_the_full_walk_and_repeated_input() -> Result<()> {
+    let timing = parse_json(include_bytes!(
+        "../../../../conformance/nemu64-test/baseline-timing.json"
+    ))?;
+    let cycle = parse_json(include_bytes!(
+        "../../../../conformance/nemu64-test/baseline-cycle.json"
+    ))?;
+    for (record, level, count, totals) in [
+        (&timing, Level::Timing, 27, "Timing: Failed 9 of 1630 tests"),
+        (&cycle, Level::Cycle, 8, "Cycle: Failed 0 of 9 tests"),
+    ] {
+        assert_eq!(record["identity"]["options"]["level"], json!(level));
+        assert_eq!(record["identity"]["options"]["engine"], "reference");
+        assert_eq!(record["nemu64_test"]["revision"], REVISION);
+        Engine::Reference.check(&record["observed"])?;
+        assert!(record["summary"].as_str().unwrap().contains(totals));
+        let entries = record["tests"].as_array().unwrap();
+        assert_eq!(entries.len(), count);
+        for (index, entry) in entries.iter().enumerate() {
+            if level == Level::Timing && index == 21 {
+                assert_eq!(
+                    entry["name"],
+                    "Timing: Load from uncached (with VI disabled)"
+                );
+                assert_eq!(entry["status"], "fail");
+                let failures = entry["failures"].as_array().unwrap();
+                assert_eq!(failures.len(), 9);
+                for (i, failure) in failures.iter().enumerate() {
+                    assert_eq!(failure["input"], format!("a0{}00000", i.min(7)));
+                }
+            } else {
+                assert_eq!(entry["status"], "pass");
+            }
+        }
+    }
+    assert_ne!(
+        timing["observed"]["cartridge_sha256"],
+        cycle["observed"]["cartridge_sha256"]
+    );
     Ok(())
 }
