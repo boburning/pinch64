@@ -73,6 +73,17 @@ limit but never suppresses rendering or trace checks. Both controls mute
 device audio after checking guest PCM. Pause clears the hold and speed.
 Movie shortcuts and queued steps expire with playback.
 
+While paused with a checked, unfinished prefix, `Action::Practice` forks
+a disposable third session from a snapshot of the frozen movie. Each retry
+drops the previous fork first. Only the movie retains its verifier, script,
+speech cursor and last scanout. Attempts take live controllers after release
+and publish pictures only. They have no progress bindings, history or audio
+output. `Observation::practicing` distinguishes attempts within Watching.
+On failure the checked movie stays paused. `Action::ReturnToMovie` discards
+a paused attempt and continues the original verification. The ignored
+`solo_movies` tests also exercise repeated SRAM writes and guest controller
+reads across a simulated failure, retry, return and stop.
+
 ## Who owns a request
 
 [Player](src/player.rs) accepts commands and publishes observations.

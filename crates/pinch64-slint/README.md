@@ -950,7 +950,8 @@ runs slowly. While playing with another player, and after that player has left,
 a button that repeats is an ordinary button.
 
 Both are saved per port in `toggles.bin` and apply to every device on that
-port, including the keyboard on controller 1. Pausing or leaving the game
+port, including the keyboard on controller 1. In movie practice, both act
+as ordinary buttons. Pausing or leaving the game
 picture lets go of every toggle, and a gamepad that disconnects lets go of its
 controller's toggles. **Make every button ordinary again** clears both.
 
@@ -1473,6 +1474,22 @@ The result says whether every request matched the recording or which
 request first differed. Requests start at zero and include steps that
 didn’t draw a picture. The comparison covers game state, new pictures
 and game sound before the player adjusts the picture or volume.
+
+### Practice from a movie
+
+Pause after at least one checked request, before the movie ends. Choose
+**Practice from here** and release the keys, buttons and sticks before
+playing. Use live buttons and sticks. Toggle and repeat buttons act as
+ordinary buttons, and voice answers are unavailable.
+Practice is silent and offline. Nothing you do here is saved. Quick saves,
+slots, rewind, cheats, recording and rooms are unavailable. The checked
+request count stays at your starting point.
+
+Pause again to **Resume practice**, **Try again** from that same point,
+**Return to movie** to watch the original inputs from there, or **Stop
+movie** to leave. If practice fails, retry or resume the paused movie.
+A difference during verification ends playback and shows the first
+differing request. You cannot practice from that result.
 
 ## Manage progress
 

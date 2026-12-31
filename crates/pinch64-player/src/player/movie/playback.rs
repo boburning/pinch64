@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A movie owns no profile, progress, state files or input sampler.
+//! A movie owns no profile, progress or state files.
 //! The ordinary session stays paused for the whole nested command loop.
 use super::*;
 use MovieStatus::*;
@@ -148,6 +148,8 @@ impl Player {
 struct Playback {
     session: CartridgeSession,
     script: Script,
+    last_frame: Option<Scanout>,
+    fields: u64,
     verifier: TraceVerifier,
     spoken: u32,
     said: std::iter::Peekable<std::vec::IntoIter<SayEvent>>,
@@ -259,6 +261,33 @@ impl Playback {
                 _ => return Err(WrongHardware),
             };
         }
+        let session = Self::disposable(game, save, accessories, clock.as_deref().copied())?;
+        Ok(Self {
+            session,
+            script,
+            last_frame: None,
+            fields: 0,
+            verifier: TraceVerifier::new(lines),
+            spoken: 0,
+            said: voice
+                .map(|unit| unit.said)
+                .unwrap_or_default()
+                .into_iter()
+                .peekable(),
+            mixer: Mixer::movie(),
+        })
+    }
+
+    fn disposable(
+        game: &CartridgeSession,
+        save: Option<Box<[u8]>>,
+        mut accessories: [Option<Accessory>; 4],
+        clock: Option<pinch64_core::CartridgeClock>,
+    ) -> Result<CartridgeSession, MovieStatus> {
+        let image = game.machine().cartridge_image().ok_or(WrongGame)?;
+        let hardware = game.hardware();
+        let port = game.machine().voice_unit_port();
+        let scale = game.render_scale().ok_or(MovieStatus::Renderer)?;
         // Reuse only the mounted, normalized image. Never reopen a game path.
         let image = CartridgeImage::from_bytes(image.bytes().to_vec()).map_err(|_| WrongGame)?;
         let mut session =
@@ -270,7 +299,7 @@ impl Playback {
             }
         }
         if let Some(clock) = clock
-            && !session.set_cartridge_clock(**clock)
+            && !session.set_cartridge_clock(clock)
         {
             return Err(Media);
         }
@@ -288,18 +317,49 @@ impl Playback {
         if !session.attach_renderer(renderer) {
             return Err(MovieStatus::Renderer);
         }
-        Ok(Self {
-            session,
-            script,
-            verifier: TraceVerifier::new(lines),
-            spoken: 0,
-            said: voice
-                .map(|unit| unit.said)
-                .unwrap_or_default()
-                .into_iter()
-                .peekable(),
-            mixer: Mixer::movie(),
-        })
+        Ok(session)
+    }
+
+    // Fork only from the already validated in-memory movie. Never reopen
+    // even the movie folder, which may have changed since playback began.
+    fn fork(&mut self) -> Option<CartridgeSession> {
+        let source = &mut self.session;
+        let snapshot = source.snapshot()?;
+        let mut accessories: [Option<Accessory>; 4] = Default::default();
+        for (port, pak) in PakChoice::installed(source).into_iter().enumerate() {
+            accessories[port] = match pak {
+                PakChoice::Controller | PakChoice::GameCard => Some(Accessory::ControllerPak(
+                    Box::new(*card_bytes(source, port)?),
+                )),
+                PakChoice::Rumble => Some(Accessory::RumblePak),
+                PakChoice::Transfer => {
+                    Some(Accessory::TransferPak(transfer_pak(source, port)?.cloned()))
+                }
+                PakChoice::Voice | PakChoice::NoPak => None,
+                PakChoice::Mouse => return None,
+            };
+        }
+        let mut session = Self::disposable(
+            source,
+            source.save().map(Into::into),
+            accessories,
+            source.cartridge_clock(),
+        )
+        .ok()?;
+        session.restore_owned(snapshot).ok()?;
+        // Check the restored guest against the verified machine before
+        // admitting even the first live input.
+        (session.machine().state_digest() == source.machine().state_digest()).then_some(session)
+    }
+
+    fn show_moment(&self, m: &mut PlaybackOutput) {
+        m.fields = self.fields;
+        m.ticks = self.session.machine().observe_cpu().time.ticks();
+        if let Some(frame) = self.last_frame.clone() {
+            m.pictures.publish(m.fields, frame, false);
+        } else {
+            m.pictures.clear();
+        }
     }
 
     fn step(
@@ -376,7 +436,9 @@ impl Playback {
         movie.matched = self.verifier.matched();
         movie.ticks = ticks;
         if outcome == CartridgeField::Field {
-            movie.fields += 1;
+            self.last_frame = frame.clone();
+            self.fields += 1;
+            movie.fields = self.fields;
             if let Some(frame) = frame {
                 movie.pictures.publish(movie.fields, frame, false);
             } else {
@@ -411,6 +473,72 @@ impl Playback {
         }
         Ok(now + delay)
     }
+}
+
+// Attempts publish pictures only. Drain guest audio without sending it
+// to the live device. No ordinary worker, recorder or rewind queue runs.
+fn practice_step(
+    session: &mut CartridgeSession,
+    exchange: &Exchange,
+    clock: &mut Clock,
+) -> Option<Instant> {
+    let mut ports = {
+        let output = exchange.observation();
+        let input = output.playback.as_ref()?.practice.as_ref()?;
+        InputSample {
+            keyboard: Player::keyboard(input.keys, true),
+            gamepads: input.ports,
+            sticks: exchange.input.lock().unwrap().sticks,
+            ..Default::default()
+        }
+        .gameplay(output.active_presence)
+    };
+    if let Some(port) = session.machine().voice_unit_port() {
+        ports[port] = None;
+    }
+    let before = session.machine().observe_cpu().time.ticks();
+    let result = session.run_field_with_ports(ports);
+    session.finish_drawing();
+    if session.halted().is_some() {
+        return None;
+    }
+    session.take_audio();
+    let frame = if result == CartridgeField::Field {
+        session
+            .take_pending_frame()
+            .map(PendingScanout::finish)
+            .transpose()
+            .ok()?
+    } else {
+        None
+    };
+    let ticks = session.machine().observe_cpu().time.ticks();
+    let mut output = exchange.observation();
+    let m = output.playback.as_mut()?;
+    #[cfg(test)]
+    {
+        m.practice_poll = session
+            .machine()
+            .last_cartridge_poll(0)
+            .map(|(_, bytes)| (bytes[0], session.save().map_or(0, |s| s[3])));
+        if let Some((started, resume)) = m.fail_attempt.take() {
+            drop(output);
+            started.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(60)).unwrap();
+            return None;
+        }
+    }
+    m.ticks = ticks;
+    if result == CartridgeField::Field {
+        m.fields += 1;
+        if let Some(frame) = frame {
+            m.pictures.publish(m.fields, frame, false);
+        } else {
+            m.pictures.clear();
+        }
+    }
+    let now = Instant::now();
+    Some(now + clock.delay(pace_for(ticks - before), now))
 }
 
 // A speed change starts a fresh host schedule. No guest state lives here.
@@ -483,6 +611,7 @@ pub(in crate::player) fn watch(
         output.pending = Pending::None;
     }
     wake();
+    let mut attempt = None;
     let mut paused = false;
     let mut holding = false;
     let mut clock = Clock::normal();
@@ -498,6 +627,43 @@ pub(in crate::player) fn watch(
         let finished = match action {
             Ok(Action::StopMovie) | Err(mpsc::RecvTimeoutError::Disconnected) => Some(Stopped),
             _ if movie.verifier.complete() => Some(Complete),
+            Ok(Action::Practice | Action::ReturnToMovie) => {
+                // Retire the last attempt before allocating another. The
+                // verifier, remaining speech and movie renderer never move.
+                drop(attempt.take());
+                let practice = matches!(action, Ok(Action::Practice));
+                if practice {
+                    attempt = movie.fork();
+                }
+                paused = practice && attempt.is_none();
+                clock = Clock::normal();
+                deadline = Instant::now();
+                let mut output = exchange.observation();
+                output.timeline += 1;
+                let m = output.playback.as_mut().unwrap();
+                m.practice = attempt.as_ref().map(|_| PracticeInput::default());
+                m.failed = paused;
+                m.keyboard_fast = false;
+                m.pad_fast = false;
+                movie.show_moment(m);
+                #[cfg(test)]
+                {
+                    m.practice_start = attempt.as_ref().map(|s| {
+                        (
+                            s.machine().state_digest(),
+                            s.save().map_or(0, |bytes| bytes[3]),
+                        )
+                    });
+                    m.practice_poll = None;
+                }
+                output.phase = if paused {
+                    Phase::Paused
+                } else {
+                    Phase::Playing
+                };
+                output.pending = Pending::None;
+                None
+            }
             Ok(Action::Pause | Action::Resume) => {
                 paused = matches!(action, Ok(Action::Pause));
                 holding = false;
@@ -505,6 +671,15 @@ pub(in crate::player) fn watch(
                 deadline = Instant::now();
                 movie.mixer.clear(&exchange.audio);
                 let mut output = exchange.observation();
+                let m = output.playback.as_mut().unwrap();
+                // A pause queued during the failing field must not erase
+                // the failure or turn focus recovery into a movie resume.
+                if !paused {
+                    m.failed = false;
+                }
+                if let Some(input) = &mut m.practice {
+                    *input = PracticeInput::default();
+                }
                 output.phase = if paused {
                     Phase::Paused
                 } else {
@@ -518,6 +693,24 @@ pub(in crate::player) fn watch(
             // Pause and Stop reserve the session when sent. Like ordinary
             // play, discard queued steps behind the one already in flight.
             Ok(Action::Advance) if exchange.observation().pending != Pending::None => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) if attempt.is_some() => {
+                if let Some(next) = practice_step(attempt.as_mut().unwrap(), exchange, &mut clock) {
+                    deadline = next;
+                } else {
+                    drop(attempt.take());
+                    paused = true;
+                    let mut output = exchange.observation();
+                    let m = output.playback.as_mut().unwrap();
+                    movie.show_moment(m);
+                    m.practice = None;
+                    m.failed = true;
+                    m.keyboard_fast = false;
+                    m.pad_fast = false;
+                    output.timeline += 1;
+                    output.phase = Phase::Paused;
+                }
+                None
+            }
             Ok(Action::Advance) if !holding => {
                 holding = true;
                 clock = Clock::normal();
