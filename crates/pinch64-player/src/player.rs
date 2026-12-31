@@ -798,10 +798,19 @@ pub enum GameChoice {
 }
 
 impl PakChoice {
+    // Keep the previous Auto device as restore authority. Resolve the fresh
+    // slot only after checking saved choices, assignments and overrides.
+    fn fresh_auto(self) -> Self {
+        match self {
+            Self::Transfer => Self::NoPak,
+            other => other,
+        }
+    }
+
     fn recommendations(game: AutoPakGame, reserved: [bool; 4]) -> [Self; 4] {
         use pinch64_host::{AutoPak, SpecialDevice};
         let mut choices = AutoPak::at_launch(game).map(Self::automatic);
-        if let Some((port, device)) = AutoPak::special_device(game, [true; 4]) {
+        if let Some((port, device)) = AutoPak::recorded_device(game, [true; 4]) {
             choices[port] = match device {
                 SpecialDevice::EmptyTransfer => Self::Transfer,
                 _ if reserved[port] => Self::NoPak,
@@ -1215,7 +1224,7 @@ impl LaunchPorts {
                     ) {
                         auto_device = Some((port, device));
                     }
-                    device
+                    device.fresh_auto()
                 }
                 PakPreference::Manual(choice) => choice,
             }
@@ -1535,7 +1544,7 @@ impl Output {
     fn publish_ports(&mut self, session: &CartridgeSession, auto: Option<(usize, PakChoice)>) {
         self.installed_paks = PakChoice::installed(session);
         self.recorded_layout =
-            auto.is_some_and(|(p, _)| self.installed_paks[p] == PakChoice::NoPak);
+            auto.is_some_and(|(p, choice)| self.installed_paks[p] != choice.fresh_auto());
     }
 
     fn picture(&self) -> Picture {
@@ -3706,7 +3715,7 @@ impl Player {
                         output.missing_save_card(recommendations),
                     )
                     .map(|port| port.get()),
-                    auto_paks: automatic,
+                    auto_paks: automatic.map(PakChoice::fresh_auto),
                     session_ports: self.session_ports,
                     session_paks: next_overrides,
                     requested_paks: next_paks,
@@ -5385,9 +5394,11 @@ impl Active {
         let restore_auto = self.progress.auto_device.filter(|(p, _)| {
             self.movie.is_none() && PakChoice::installed(&self.session)[*p] == PakChoice::NoPak
         });
-        if restore_auto == Some((0, PakChoice::Transfer)) {
-            self.session
-                .reset_with_accessory(Some(pinch64_host::Accessory::TransferPak(None)));
+        if self.movie.is_none()
+            && self.progress.auto_device == Some((0, PakChoice::Transfer))
+            && transfer_pak(&self.session, 0) == Some(None)
+        {
+            self.session.reset_with_accessory(None);
         } else {
             self.session.reset();
             match restore_auto {
@@ -7585,7 +7596,7 @@ mod tests {
         let detect = [Presence::Auto; 4];
         let devices = [Transfer, Mouse, NoPak, Voice];
         let chosen = plan(detect, [None; 4], [Auto; 4], devices);
-        assert_eq!(chosen.paks, devices);
+        assert_eq!(chosen.paks, [NoPak, Mouse, NoPak, Voice]);
         assert!(chosen.presence[0].present(true));
         let mut connected = detect;
         connected[1] = Presence::Connected;

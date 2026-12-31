@@ -857,15 +857,21 @@ pub(in crate::player) fn check_upgrade(
     game: &CartridgeSession,
     root: &Path,
     auto: Option<(usize, PakChoice)>,
+    expected: [PakChoice; 4],
 ) {
-    if auto.is_some() {
+    if expected[0] == PakChoice::Transfer {
+        assert!(matches!(
+            Playback::open(game, root, 1, None),
+            Err(TransferPak)
+        ));
+    } else if auto.is_some() {
         assert!(matches!(
             Playback::open(game, root, 1, None),
             Err(Mouse | WrongHardware)
         ));
     }
     let mut movie = Playback::open(game, root, 1, auto).unwrap();
-    assert_eq!(PakChoice::installed(&movie.session), [PakChoice::NoPak; 4]);
+    assert_eq!(PakChoice::installed(&movie.session), expected);
     let exchange = Exchange::default();
     exchange.observation().playback = Some(PlaybackOutput::default());
     movie.step(&exchange, &mut Clock::normal(), true).unwrap();

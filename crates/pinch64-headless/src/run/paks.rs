@@ -29,12 +29,13 @@ pub struct PakOptions {
     /// and which requests ended with the motor on.
     #[arg(long, conflicts_with = "controller_pak")]
     rumble_pak: bool,
-    /// Keep ordinary controllers instead of automatic voice, mouse and
-    /// Transfer Pak selection. Explicit choices and movie devices still apply.
+    /// Disable automatic voice and mouse selection and the recorded
+    /// empty Transfer Pak fallback. Explicit choices and movie devices
+    /// still apply.
     #[arg(long, conflicts_with = "movie")]
     pub(super) no_auto_devices: bool,
     /// Leave controller 1's slot empty at boot, even for an exact image
-    /// with automatic rumble or Transfer Pak. Other ports are unaffected.
+    /// with automatic rumble. Other ports are unaffected.
     #[arg(long, conflicts_with_all = ["controller_pak", "rumble_pak"])]
     pub(super) no_pak: bool,
     /// Mount an independent copy of an existing 32 KiB Controller Pak on

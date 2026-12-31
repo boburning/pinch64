@@ -28,8 +28,9 @@ impl PortPresence {
     }
 }
 
-/// Qualified normal-play hardware. A mouse or voice unit replaces the pad,
-/// while the empty Transfer Pak leaves its controller connected.
+/// Hardware used by Auto, including previously recorded layouts.
+/// A mouse or voice unit replaces the pad, while the empty Transfer Pak
+/// leaves its controller connected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpecialDevice {
     RequiredVoice,
@@ -43,6 +44,16 @@ impl crate::AutoPak {
     /// Match only a complete normalized cartridge. The caller reserves ports
     /// already owned by settings, input, media or a recording.
     pub fn special_device(
+        game: crate::AutoPakGame,
+        available: [bool; 4],
+    ) -> Option<(usize, SpecialDevice)> {
+        Self::recorded_device(game, available)
+            .filter(|&(_, device)| device != SpecialDevice::EmptyTransfer)
+    }
+
+    /// A recorded Auto start can still use the previously selected empty
+    /// Transfer Pak. It has no cartridge to offer on a fresh launch.
+    pub fn recorded_device(
         game: crate::AutoPakGame,
         available: [bool; 4],
     ) -> Option<(usize, SpecialDevice)> {
@@ -65,14 +76,14 @@ impl crate::AutoPak {
 #[test]
 fn specials_never_move_to_another_port_or_follow_modified_bytes() {
     use SpecialDevice::*;
-    for ((_, image), expected) in IMAGES.into_iter().zip([
+    for ((id, image), expected) in IMAGES.into_iter().zip([
         Some((3, RequiredVoice)),
         Some((1, OptionalMouse)),
         Some((0, EmptyTransfer)),
         None,
     ]) {
         let resolve = |sha256, free| {
-            crate::AutoPak::special_device(
+            crate::AutoPak::recorded_device(
                 crate::AutoPakGame {
                     sha256,
                     has_save: true,
@@ -81,6 +92,22 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                 free,
             )
         };
+        let fresh = crate::AutoPak::special_device(
+            crate::AutoPakGame {
+                sha256: image,
+                has_save: true,
+                uses_rumble: false,
+            },
+            [true; 4],
+        );
+        assert_eq!(
+            fresh,
+            match id {
+                "0283" => Some((3, RequiredVoice)),
+                "0165" => Some((1, OptionalMouse)),
+                _ => None,
+            }
+        );
         let Some(expected) = expected else {
             assert_eq!(resolve(image, [true; 4]), None);
             continue;
@@ -90,7 +117,7 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                 sha256: image,
                 ..Default::default()
             };
-            assert_eq!(crate::AutoPak::special_device(needs_card, [true; 4]), None);
+            assert_eq!(crate::AutoPak::recorded_device(needs_card, [true; 4]), None);
         }
         let mut free = [true; 4];
         assert_eq!(resolve(image, free), Some(expected));
