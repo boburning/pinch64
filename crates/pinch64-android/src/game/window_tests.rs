@@ -8,7 +8,7 @@ use crate::window::GameWindow;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct Screen;
@@ -170,4 +170,121 @@ fn stopped_window_keeps_both_open_routes_after_a_save_error() {
     ui.set_message("Cannot draw\n2\n3\n4\n5\n6\n7".into());
     assert!(!hint_visible(&snapshot(&ui)));
     assert!(requests.take().is_empty());
+}
+
+fn controller_game() -> (tempfile::TempDir, Game) {
+    let dir = tempfile::tempdir().unwrap();
+    let rom = guest::probe::probe_with_prefix(guest::count_sram(0xc00), true, false, 0);
+    let mut game = Game::open(dir.path(), rom).unwrap();
+    for _ in 0..32 {
+        game.run().unwrap();
+        if game.session.machine().last_cartridge_poll(0).is_some() {
+            return (dir, game);
+        }
+    }
+    panic!("guest did not poll");
+}
+
+#[test]
+fn the_first_tap_after_a_lost_release_reaches_the_guest() {
+    use super::lifecycle::{Event::*, Lifecycle};
+
+    slint::platform::set_platform(Box::new(Screen)).unwrap();
+    let ui = GameWindow::new().unwrap();
+    ui.set_playing(true);
+    ui.set_message("".into());
+    ui.show().unwrap();
+    let window = ui.window();
+    window.set_size(PhysicalSize::new(360, 800));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+
+    let (_dir, game) = controller_game();
+    let game = Rc::new(RefCell::new(game));
+    let input = game.clone();
+    ui.on_button(move |mask, down| input.borrow_mut().button(mask as u16, down));
+    let expect = |value| {
+        let mut game = game.borrow_mut();
+        let start = game.ticks();
+        assert!(game.run().unwrap());
+        let polls = game.session.machine().cartridge_polls(0).unwrap();
+        assert!(start <= polls.first.0.ticks() && polls.first.0 < polls.last.0);
+        assert_eq!(polls.first.1, [value, 0, 0, 0]);
+        assert_eq!(polls.last.1, [value, 0, 0, 0]);
+    };
+    let mut lifecycle = Lifecycle::default();
+    let view = ui.as_weak();
+    let mut dispatch = |event| {
+        lifecycle.dispatch(event, Some(&view), |active| {
+            if !active {
+                game.borrow_mut().pause();
+            }
+        });
+    };
+    dispatch(Resume { focused: true });
+    dispatch(Surface(true));
+
+    let (x, y, w, h) = bounds(&snapshot(&ui), 0x67f5c7, 56);
+    assert!(w > 0 && h > 0);
+    let row = (y + h / 2) as f32;
+    let a = LogicalPosition::new((x + w / 2) as f32, row);
+    let b = LogicalPosition::new(180., row);
+    tap(&ui, b);
+    expect(0x40);
+    expect(0);
+
+    let button = PointerEventButton::Left;
+    let press_a = || {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: a,
+            button,
+        });
+    };
+    // Slint maps an explicit Android cancel of a single touch to
+    // release followed by exit. Neither should keep A held.
+    press_a();
+    expect(0x80);
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: a,
+        button,
+    });
+    window.dispatch_event(WindowEvent::PointerExited);
+    expect(0);
+
+    for (loss, back) in [
+        (Focus(false), Focus(true)),
+        (Surface(false), Surface(true)),
+        (Pause, Resume { focused: true }),
+    ] {
+        press_a();
+        expect(0x80);
+        dispatch(Focus(true)); // Duplicate notification must not release A.
+        expect(0x80);
+        let before = game.borrow().ticks();
+        // No Up or Cancel. Slint handles focus before the Android listener.
+        if matches!(loss, Focus(false)) {
+            window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+        }
+        dispatch(loss);
+        if matches!(back, Focus(true)) {
+            window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        }
+        dispatch(back);
+        tap(&ui, b);
+        assert_eq!(game.borrow().ticks(), before);
+        expect(0x40);
+        expect(0);
+    }
+
+    // A late release over the old button must not be a click.
+    let ends = Rc::new(Cell::new(0));
+    let observed = ends.clone();
+    ui.on_end_game(move || observed.set(observed.get() + 1));
+    let position = LogicalPosition::new(288., 32.);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    dispatch(Pause);
+    dispatch(Resume { focused: true });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(ends.get(), 0);
+    tap(&ui, position);
+    assert_eq!(ends.get(), 1);
 }

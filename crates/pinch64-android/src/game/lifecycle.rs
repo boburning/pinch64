@@ -3,6 +3,10 @@
 //! Whether the current window can run the mounted guest. A configuration
 //! change may preserve a focused window without another focus callback.
 
+use crate::window::GameWindow;
+use slint::platform::WindowEvent;
+use slint::{ComponentHandle, Weak};
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Lifecycle {
     pub resumed: bool,
@@ -22,7 +26,25 @@ impl Lifecycle {
         self.resumed && self.focused && self.surface
     }
 
-    pub fn update(&mut self, event: Event) -> Option<bool> {
+    pub fn dispatch(
+        &mut self,
+        event: Event,
+        view: Option<&Weak<GameWindow>>,
+        post: impl FnOnce(bool),
+    ) {
+        let Some(active) = self.update(event) else {
+            return;
+        };
+        post(active);
+        // Android can interrupt a touch without delivering its release.
+        // Once suspension is queued, drop Slint's grab too. A release
+        // would click the old control, possibly even End game.
+        if !active && let Some(ui) = view.and_then(Weak::upgrade) {
+            ui.window().dispatch_event(WindowEvent::PointerExited);
+        }
+    }
+
+    fn update(&mut self, event: Event) -> Option<bool> {
         let was_active = self.active();
         match event {
             Event::Resume { focused } => {
