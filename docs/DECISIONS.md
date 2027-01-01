@@ -886,7 +886,8 @@ Not recorded as an owner decision. Ordinary review can tighten these.
   [research rules](WORK_SELECTION.md#exploration-verification-and-adoption) already describe.
   Those rules say what is declared before a run and
   [when a result is inconclusive](WORK_SELECTION.md#stopping-or-parking-research). This
-  amendment adds nothing to them. The runner chooses the scenes, measures and method.
+  note adds nothing to them. Within the adoption rule above, the runner chooses the scenes,
+  measures and method.
   [D30](#d30-delivery-boundaries)'s and [D34](#d34-delivery-boundaries)'s conditions for what is
   switched on still apply.
 - **Revisiting.** Take this up again under [reconsidering a choice](#reconsidering-a-choice)
