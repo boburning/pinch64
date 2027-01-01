@@ -104,27 +104,11 @@ impl State {
         let margin = (bottom - top) / 10;
         if matches!(op(c), 8 | 9 | 12 | 13) && self.mode[1] & 0x4000 != 0 {
             let y = |v: u32| (v as i32) << 18 >> 18;
-            let (yh, ym, yl) = (y(c[1]), y(c[1] >> 16), y(c[0]));
+            let (yh, yl) = (y(c[1]), y(c[0]));
             if yh > (top + margin) as i32 || yl < (bottom - margin) as i32 {
                 return false;
             }
-            // Match the RDP's signed 28-bit edges and slopes per quarter
-            // line. XL is unused for a flat bottom, XM for a flat top.
-            // Either half of a diagonal fade must keep its full width.
-            let signed = |v: u32| i64::from(((v as i32) << 4 >> 4) >> 1);
-            let (mut left, mut right) = (i64::MAX, i64::MIN);
-            let mut edge = |i: usize, base: i32, start: i32, end: i32| {
-                if start < end {
-                    for line in [start, end - 1] {
-                        let x = signed(c[i]) + i64::from(line - base) * signed(c[i + 1] >> 2);
-                        left = left.min(x >> 15);
-                        right = right.max(x >> 15);
-                    }
-                }
-            };
-            edge(4, yh & !3, yh, yl);
-            edge(6, yh & !3, yh, ym.min(yl));
-            edge(2, ym, ym.max(yh), yl);
+            let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
             return left <= i64::from(w / 20) && right >= i64::from(w - w / 20);
         }
         scene
@@ -186,6 +170,7 @@ pub(super) struct Layer {
     screens: VecDeque<Screen>,
     previous: Option<Field>,
     pending_strip: Option<Strip>,
+    backdrop: Backdrop,
     state: State,
     scene: bool,
 }
@@ -319,7 +304,7 @@ impl Layer {
             *self = Self::from_state(rdp);
             return;
         }
-        let sky = backdrops(capture, &camera, self.state);
+        let sky = backdrops(capture, &camera, self.state, &mut self.backdrop);
         let mut out = RdpCommands::default();
         // The host may drain each submission immediately or group them
         // in one capture. Keep the same tile evidence in either case.
@@ -445,31 +430,99 @@ impl Layer {
     }
 }
 
-/// Mark contiguous rows of scenery drawn before a substantial camera
-/// pass. A small inset or a single model on a title must not make every
-/// menu a backdrop. Never look through another image or full sync.
-fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<bool> {
-    const SCENE: usize = 20;
-    if !camera.contains(&true) {
-        return Vec::new();
+/// Active horizontal extent in whole pixels, over a quarter-line interval.
+fn triangle_extent(c: &[u32], top: i32, bottom: i32) -> (i64, i64) {
+    let y = |v: u32| (v as i32) << 18 >> 18;
+    let (yh, ym, yl) = (y(c[1]), y(c[1] >> 16), y(c[0]));
+    // Match the RDP's signed 28-bit edges and slopes per quarter
+    // line. XL is unused for a flat bottom, XM for a flat top.
+    let signed = |v: u32| i64::from(((v as i32) << 4 >> 4) >> 1);
+    let (mut left, mut right) = (i64::MAX, i64::MIN);
+    let mut edge = |i: usize, base: i32, start: i32, end: i32| {
+        let start = start.max(top);
+        let end = end.min(bottom);
+        if start < end {
+            for line in [start, end - 1] {
+                let x = signed(c[i]) + i64::from(line - base) * signed(c[i + 1] >> 2);
+                left = left.min(x >> 15);
+                right = right.max(x >> 15);
+            }
+        }
+    };
+    edge(4, yh & !3, yh, yl);
+    edge(6, yh & !3, yh, ym.min(yl));
+    edge(2, ym, ym.max(yh), yl);
+
+    (left, right)
+}
+
+/// A later submission cannot change an already published strip. Retain
+/// evidence for the next picture, never commands or destination addresses.
+#[derive(Clone, Default)]
+struct Backdrop {
+    previous_width: Option<u32>,
+    strip: bool,
+    triangles: usize,
+    left: bool,
+    right: bool,
+}
+
+impl Backdrop {
+    fn scene(&self) -> bool {
+        self.triangles >= 20 && self.left && self.right
     }
+
+    fn finish(&mut self, width: u32) {
+        // Depth clears and state-only lists between pictures are neutral.
+        if self.strip || self.triangles != 0 {
+            let previous_width = (self.strip && self.scene()).then_some(width);
+            *self = Self {
+                previous_width,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn observe(&mut self, state: State, c: &[u32]) {
+        let (left, right) = triangle_extent(
+            c,
+            (state.clip[0] & 4095) as i32,
+            (state.clip[1] & 4095) as i32,
+        );
+        let w = i64::from(state.width());
+        if right < left || right < 0 || left >= w {
+            return;
+        }
+        self.triangles = self.triangles.saturating_add(1);
+        self.left |= left <= w / 20 && x(state.clip[0]) <= state.width() / 5;
+        self.right |=
+            right >= w - w / 20 && x(state.clip[1]) >= 4 * state.width() - state.width() / 5;
+    }
+}
+
+/// Qualify a spanning strip immediately if this submission proves it,
+/// or use the preceding picture when the scene arrives separately.
+fn backdrops(
+    capture: &RdpCapture,
+    camera: &[bool],
+    mut state: State,
+    past: &mut Backdrop,
+) -> Vec<bool> {
     let mut sky = vec![false; camera.len()];
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     let mut row = None;
     let mut first = 0;
-    let mut count = 0;
     let mut boundaries = capture.submission_boundaries.iter().peekable();
     for (i, c) in capture.commands.iter().enumerate() {
         // Immediate publication cannot see the next submission either.
         while boundaries.next_if(|b| **b == i).is_some() {
             candidates.clear();
             row = None;
-            count = 0;
         }
         let code = op(c);
         if code == super::SYNC_FULL || code == 0x3f && state.color != c[..2] {
             candidates.clear();
-            count = 0;
+            past.finish(state.width());
             row = None;
         }
         if code == 0x2d && state.clip != c[..2] {
@@ -479,8 +532,8 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
         if matches!(code, 8..=15) {
             row = None;
             if camera[i] && state.spans(x(state.clip[0]), x(state.clip[1])) {
-                count += 1;
-                if count == SCENE {
+                past.observe(state, c);
+                if past.scene() {
                     for (start, end) in candidates.drain(..) {
                         sky[start..=end].fill(true);
                     }
@@ -488,7 +541,7 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
             }
         } else if code == 0x36 {
             row = None;
-        } else if count == 0 && matches!(code, 0x24 | 0x25) {
+        } else if past.triangles == 0 && matches!(code, 0x24 | 0x25) {
             let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
             let tile = Strip::new(state, c, x(c[1]), right);
             // A short remainder can follow an already spanning row.
@@ -506,6 +559,10 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
             if let Some(strip) = row
                 && strip.spans(state)
             {
+                past.strip = true;
+                if past.previous_width == Some(state.width()) {
+                    sky[first..=i].fill(true);
+                }
                 if let Some((start, end)) = candidates.last_mut()
                     && *start == first
                 {
@@ -1129,7 +1186,12 @@ mod tests {
                 list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
             }
             camera.resize(list.len(), true);
-            let marked = backdrops(&capture, &camera, State::default());
+            let marked = backdrops(
+                &capture,
+                &camera,
+                State::default(),
+                &mut Backdrop::default(),
+            );
             let scene = !sync && count >= 20;
             assert_eq!(&marked[2..4], &[scene, scene]);
             assert_eq!(&marked[4..6], &[sky, sky]);
@@ -1209,5 +1271,50 @@ mod tests {
             }
         }
         assert!(layer.screens.is_empty());
+    }
+
+    #[test]
+    fn a_separate_scene_needs_both_edges_before_the_next_background() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            ..Default::default()
+        };
+        let strip = [0x24500100, 0, 0, 0x04000400];
+        for (left, right, expected) in [
+            (0, 320, true),
+            (40, 320, false),
+            (0, 240, false),
+            (40, 240, false),
+        ] {
+            // Flat bottom. Unused XL at zero cannot prove the left side.
+            let tri = [0x088003c0, 0x03c00000, 0, 0, left << 16, 0, right << 16, 0];
+            for separate in [true, false] {
+                let mut past = Backdrop::default();
+                let mut page = RdpCapture::default();
+                page.commands.push(&strip);
+                let mut scene = RdpCapture::default();
+                let mut marks = vec![];
+                if !separate {
+                    scene.commands.push(&strip);
+                    scene.submission_boundaries.push(1);
+                    marks.push(false);
+                } else {
+                    assert!(!backdrops(&page, &[false], state, &mut past)[0]);
+                }
+                for _ in 0..20 {
+                    scene.commands.push(&tri);
+                }
+                marks.resize(scene.commands.len(), true);
+                scene.commands.push(&[0x29000000, 0]);
+                marks.push(false);
+                assert!(!backdrops(&scene, &marks, state, &mut past)[0]);
+                assert_eq!(backdrops(&page, &[false], state, &mut past)[0], expected);
+                let mut sync = RdpCapture::default();
+                sync.commands.push(&[0x29000000, 0]);
+                backdrops(&sync, &[false], state, &mut past);
+                assert!(!backdrops(&page, &[false], state, &mut past)[0]);
+            }
+        }
     }
 }
