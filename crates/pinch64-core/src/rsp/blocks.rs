@@ -359,7 +359,7 @@ enum Call {
     Move(u32),
     /// A local COP0 move with RT's value.
     Control(u32),
-    /// A group of shadow operations with at most one address, at the start.
+    /// A group of shadow operations with up to two DMEM bases in transfer order.
     Camera(Box<[u32]>),
 }
 
@@ -383,8 +383,16 @@ impl Host for BlockHost<'_> {
         match calls[index as usize] {
             Call::Camera(ref words) => {
                 let camera = self.memory.camera.as_mut().expect("camera plan");
+                if camera.resting {
+                    return 0;
+                }
+                // Only the low twelve bits participate in DMEM addressing.
+                let mut pair = operand;
                 for &word in words {
-                    camera.step(word, operand);
+                    camera.step(word, pair);
+                    if word >> 26 >= 0x20 {
+                        pair >>= 16;
+                    }
                 }
                 0
             }
@@ -1096,10 +1104,10 @@ impl Plan {
         let mut segments = Vec::new();
         // The end of the segment, once its branch or jump has been seen.
         let mut end = words.len();
-        let (mut first, mut at) = (0, 0);
+        let mut group = CameraGroup::default();
         for (index, (word_pc, word)) in addresses(pc, words).enumerate() {
-            if camera && index == first {
-                at = operations.len();
+            if camera && word >> 26 >= 0x20 {
+                group.address(operations.len(), ((word >> 21) & 31) as u8);
             }
             let before = operations.len();
             match decode(word, word_pc, &mut operations) {
@@ -1170,27 +1178,9 @@ impl Plan {
                 Word::Stop => unreachable!("a covered word"),
             }
             work.words += 1;
-            // Shadow arithmetic reads only shadow registers, so run it
-            // together before the corresponding guest operations. A load
-            // or store needs the real base as of that instruction. Start
-            // a new group there, and never cross a possible block exit.
             let boundary = index + 1 == end;
-            if camera && (boundary || words[index + 1] >> 26 >= 0x20) {
-                let base = if words[first] >> 26 >= 0x20 {
-                    ((words[first] >> 21) & 31) as u8
-                } else {
-                    0
-                };
-                operations.insert(
-                    at,
-                    Operation::Call {
-                        index: calls.len() as u32,
-                        input: base,
-                        output: 0,
-                    },
-                );
-                calls.push(Call::Camera(words[first..=index].into()));
-                first = index + 1;
+            if camera && (boundary || (group.second.is_some() && words[index + 1] >> 26 >= 0x20)) {
+                group.finish(&words[..=index], &mut operations, &mut calls);
             }
             if boundary {
                 segments.push(work);
@@ -1245,6 +1235,113 @@ fn interpreted(word: u32) -> bool {
 
 fn sequential(pc: u16) -> u16 {
     pc.wrapping_add(4) & Rsp::PC_MASK
+}
+
+// Camera steps read only shadow state and the base of each memory
+// instruction. Capture up to two bases at their original instructions,
+// then update the shadow together. No callback spans a possible exit.
+#[derive(Default)]
+struct CameraGroup {
+    start: usize,
+    first: Option<(usize, u8)>,
+    second: Option<(usize, u8)>,
+}
+impl CameraGroup {
+    fn address(&mut self, slot: usize, input: u8) {
+        if self.first.is_none() {
+            self.first = Some((slot, input));
+        } else {
+            debug_assert!(self.second.is_none());
+            self.second = Some((slot, input));
+        }
+    }
+    fn finish(&mut self, prefix: &[u32], operations: &mut Vec<Operation>, calls: &mut Vec<Call>) {
+        let words = camera_words(&prefix[self.start..]);
+        self.start = prefix.len();
+        if words.is_empty() {
+            debug_assert!(self.first.is_none());
+            return;
+        }
+        let index = calls.len() as u32;
+        let (at, input) = self.first.take().unwrap_or((operations.len(), 0));
+        if let Some((last, second)) = self.second.take() {
+            // Insert from right to left so both positions still refer
+            // to the original operations.
+            operations.insert(
+                last,
+                Operation::CallPair {
+                    index,
+                    input: second,
+                },
+            );
+            operations.insert(at, Operation::SaveBase(input));
+        } else {
+            operations.insert(
+                at,
+                Operation::Call {
+                    index,
+                    input,
+                    output: 0,
+                },
+            );
+        }
+        calls.push(Call::Camera(words));
+    }
+}
+
+// Shadow arithmetic reads register masks, never the numerical guest
+// operands. Branches without links and in-place scalar immediates have
+// no shadow effect. Vector results overwritten before use can also go,
+// provided the accumulator slices they write are dead as well.
+fn camera_words(words: &[u32]) -> Box<[u32]> {
+    let mut live = u64::MAX;
+    let mut kept = Vec::new();
+    const LOW: u64 = 1 << 32;
+    const ALL: u64 = 7 << 32;
+    for &word in words.iter().rev() {
+        let op = word >> 26;
+        let reg = |n: u32| (word >> n) & 31;
+        let (rs, rt, rd) = (reg(21), reg(16), reg(11));
+        match op {
+            0 if rd == 0 || word & 63 == 8 => continue,
+            1 if rt < 16 => continue,
+            2 | 4..=7 => continue,
+            8..=14 if rt == rs || rt == 0 => continue,
+            15 if rt == 0 => continue,
+            16 if rs != 0 => continue,
+            18 if rs >= 16 => {
+                let f = word & 63;
+                if matches!(f, 0x37 | 0x3f) {
+                    continue;
+                }
+                if f < 0x30 {
+                    let writes = 1 << reg(6)
+                        | match f {
+                            0..=15 => ALL,
+                            0x1d => 0,
+                            _ => LOW,
+                        };
+                    if live & writes == 0 {
+                        continue;
+                    }
+                    live &= !writes;
+                    live |= (1 << rd) | (1 << rt);
+                    if matches!(f, 2 | 8..=15 | 0x1d) {
+                        live |= ALL;
+                    }
+                } else {
+                    // Reciprocal and move operations write partial lanes.
+                    live = u64::MAX;
+                }
+            }
+            // Transfers, scalar moves and transposes can expose any lane.
+            18 | 0x32 | 0x3a => live = u64::MAX,
+            _ => {}
+        }
+        kept.push(word);
+    }
+    kept.reverse();
+    kept.into()
 }
 
 /// Append the operations for `word` at `pc` and classify it. Mirrors

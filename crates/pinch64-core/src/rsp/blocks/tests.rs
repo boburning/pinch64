@@ -2820,7 +2820,7 @@ fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
 }
 
 #[test]
-fn camera_groups_stop_at_address_reads_and_exits() {
+fn camera_groups_pair_addresses_but_stop_at_exits() {
     use super::{Call, Plan};
     // A taken branch executes its delay slot but not the next segment.
     let words = [
@@ -2838,16 +2838,25 @@ fn camera_groups_stop_at_address_reads_and_exits() {
                 .collect::<Vec<_>>()
         };
         assert!(groups(false).is_empty());
-        assert_eq!(
-            groups(true),
-            [
-                words[..3].to_vec(),
-                words[3..6].to_vec(),
-                words[6..7].to_vec(),
-                words[7..].to_vec()
-            ]
-        );
+        assert_eq!(groups(true), [words[..4].to_vec(), words[6..8].to_vec(),]);
     }
+}
+
+#[test]
+fn camera_groups_elide_only_unobservable_changes() {
+    use super::{Call, Plan, camera_words};
+    for promote in [true, false] {
+        let plan = Plan::lower(0, &[0x24210010, 0x10000001, 0], promote, true).unwrap();
+        assert!(!plan.calls.iter().any(|c| matches!(c, Call::Camera(_))));
+    }
+    // Products overwrite the full accumulator. A following add leaves
+    // its upper slices live, and a multiply-add uses all three.
+    let product = 0x4a0208c4;
+    let next = 0x4a0408c5;
+    for consumer in [0x4a0408d0, 0x4a0408cc, 0x4a0418c5] {
+        assert_eq!(&*camera_words(&[product, consumer]), &[product, consumer]);
+    }
+    assert_eq!(&*camera_words(&[product, next]), &[next]);
 }
 
 #[test]
