@@ -108,6 +108,12 @@ impl State {
                 && !self.spans(x(c[1]), x(c[0]) + if self.cycle() >= 2 { 4 } else { 0 }))
     }
 
+    // Half as many lines as a low resolution row has pixels. Wider
+    // pictures often keep the same 240 lines.
+    fn tall(self) -> u32 {
+        2 * self.width().min(320)
+    }
+
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
@@ -119,13 +125,21 @@ impl State {
         let bottom = self.clip[1] & 4095;
         let w = self.width();
         // Require a screen-sized window, not just a clipped HUD element.
-        if bottom - top < 2 * w || !self.spans(x(self.clip[0]), x(self.clip[1])) {
+        if bottom - top < self.tall() || !self.spans(x(self.clip[0]), x(self.clip[1])) {
             return false;
         }
         // The frame can include a top and bottom border. Match the active
         // picture even when the fade stops at those borders.
         let margin = (bottom - top) / 10;
-        if matches!(op(c), 8 | 9 | 12 | 13) && self.mode[1] & 0x4000 != 0 {
+        let fade = match op(c) {
+            8 | 9 | 12 | 13 => true,
+            // A texture may be set up but unused, or so large that the
+            // triangle alone hides everything. Parts of a textured wipe
+            // must move together instead.
+            10 | 11 | 14 | 15 => self.oversized(c) && (self.textureless() || self.hides_all(c)),
+            _ => false,
+        };
+        if fade && self.mode[1] & 0x4000 != 0 {
             let y = |v: u32| (v as i32) << 18 >> 18;
             let (yh, yl) = (y(c[1]), y(c[0]));
             if yh > (top + margin) as i32 || yl < (bottom - margin) as i32 {
@@ -158,13 +172,14 @@ impl State {
         }
         let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
         let [top, bottom] = self.clip.map(|v| (v & 4095) as i32);
-        if !self.spans(x(self.clip[0]), x(self.clip[1])) || bottom - top < 2 * self.width() as i32 {
+        if !self.spans(x(self.clip[0]), x(self.clip[1])) || bottom - top < self.tall() as i32 {
             return false;
         }
         let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
         let y = |word: u32| (word as i32) << 18 >> 18;
         let (first, last) = (y(c[1]), y(c[0]));
-        if right <= left {
+        // Clipping ends a shade at the screen. A wipe goes past it.
+        if right <= left || left < l - 2 || right > r + 2 {
             return false;
         }
         let wide = right.min(r) - left.max(l);
@@ -176,6 +191,46 @@ impl State {
             && (wide >= r - l
                 || tall >= bottom - top
                 || (2 * wide >= r - l && 2 * tall >= bottom - top))
+    }
+
+    // Outside two-cycle mode only the second set of inputs counts.
+    // Inputs 1 and 2 are texels, the color multiplier has their alpha
+    // as 8 and 9.
+    fn textureless(self) -> bool {
+        let [h, l] = self.combine;
+        self.cycle() != 1
+            && !matches!(h & 31, 1 | 2 | 8 | 9)
+            && [(h >> 5) & 15, (l >> 24) & 15]
+                .iter()
+                .all(|v| !matches!(v, 1 | 2))
+            && [21, 18, 6, 3, 0]
+                .iter()
+                .all(|at| !matches!((l >> at) & 7, 1 | 2))
+    }
+
+    // Triangles are convex: the first and the last row decide.
+    fn hides_all(self, c: &[u32]) -> bool {
+        let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
+        let [top, bottom] = self.clip.map(|v| (v & 4095) as i32);
+        [(top, top + 1), (bottom - 1, bottom)]
+            .iter()
+            .all(|&(a, b)| {
+                let (left, right) = triangle_extent(c, a, b);
+                left <= l && right >= r
+            })
+    }
+
+    // A wipe reaches far past the screen, so it still covers both sides
+    // once squeezed. Only a squeezed window would cut it off there.
+    fn oversized(self, c: &[u32]) -> bool {
+        if !self.spans(x(self.clip[0]), x(self.clip[1])) {
+            return false;
+        }
+        let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
+        let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
+        let w = i64::from(self.width());
+        // Small parts past the edge belong to a panel sliding in.
+        right > left && right - left >= w / 3 && (left < l - w / 8 || right > r + w / 8)
     }
 
     /// A game may draw 240 lines but scan just the middle 237.
@@ -456,8 +511,10 @@ impl Layer {
                 out.push(c);
                 continue;
             }
-            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene)
-                || (self.scene && visible.shade_corner(c));
+            let scene = self.scene || self.synced_scene;
+            let oversized = scene && tri && visible.oversized(c);
+            let overlay = visible.screen_overlay(c, scene)
+                || (self.scene && !oversized && visible.shade_corner(c));
             if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
@@ -527,8 +584,11 @@ impl Layer {
                     menu.runs = Runs::default();
                 }
             }
-            let clip = visible.clip.map(|word| with_x(word, squeezed(x(word), w)));
-            out.push(&clip);
+            if oversized {
+                out.push(&visible.clip);
+            } else {
+                out.push(&visible.clip.map(|word| with_x(word, squeezed(x(word), w))));
+            }
             if op(c) == 0x24 && state.cycle() == 2 {
                 copy_scaled(*state, &piece, &mut out);
             } else if op(c) == 0x24
@@ -598,8 +658,23 @@ struct Backdrop {
     // Only repeat split rows with the same vertical extent and width.
     row: Option<Strip>,
     split: bool,
-    split_rows: std::collections::BTreeSet<[u32; 2]>,
-    previous_rows: std::collections::BTreeSet<[u32; 2]>,
+    split_rows: std::collections::BTreeSet<(bool, [u32; 2])>,
+    previous_rows: std::collections::BTreeSet<(bool, [u32; 2])>,
+    // Scenery may be laid column by column: shorter runs of this
+    // picture, and the rows that pairs of them filled. Such a page
+    // can scroll, so later pictures need not repeat the exact rows.
+    flat_row: bool,
+    // The sides of the last tile that widened the row.
+    sides: [u32; 2],
+    // The widest tile of the run, of this picture's proven rows and of
+    // the last picture's, for rectangles and triangles. Artwork on top
+    // is usually narrower.
+    run_tile: u32,
+    tile: [u32; 2],
+    previous_tile: [u32; 2],
+    columns: Vec<(Strip, u32)>,
+    column_rows: Option<[u32; 2]>,
+    previous_columns: Option<[u32; 2]>,
     drew: bool,
     waiting: bool,
     strip: bool,
@@ -622,6 +697,11 @@ impl Coverage {
 }
 
 impl Backdrop {
+    fn break_run(&mut self) {
+        self.row = None;
+        self.columns.clear();
+    }
+
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
         if self.drew {
@@ -634,6 +714,8 @@ impl Backdrop {
                 } else {
                     Default::default()
                 },
+                previous_columns: self.column_rows.filter(|_| previous_width.is_some()),
+                previous_tile: self.tile,
                 ..Self::default()
             };
         }
@@ -695,13 +777,23 @@ fn backdrops(
             } else {
                 past.finish(state.width());
             }
-            past.row = None;
+            past.break_run();
         }
         if code == 0x2d && state.clip != c[..2] {
-            past.row = None;
+            past.break_run();
         }
         state.observe(c);
-        if past.waiting && matches!(code, 0x24 | 0x25) && past.camera.triangles == 0 {
+        // Two flat triangles can make a tile of the background.
+        let flat = matches!(code, 8..=15)
+            && !camera[i]
+            // Opaque surfaces force the blender too, without reading
+            // the image behind them.
+            && state.mode[1] & 0x4040 != 0x4040
+            && !(code & 1 != 0
+                && state.mode[1] & 4 == 0
+                && state.mode[1] & 0x30 != 0
+                && c[c.len() - 3] | c[c.len() - 1] != 0);
+        if past.waiting && (flat || matches!(code, 0x24 | 0x25)) && past.camera.triangles == 0 {
             past.finish(state.width());
         }
         past.drew |= state.artwork(c);
@@ -710,8 +802,8 @@ fn backdrops(
         if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
             unchanged[i] = true;
         }
-        if matches!(code, 8..=15) {
-            past.row = None;
+        if matches!(code, 8..=15) && !flat {
+            past.break_run();
             if camera[i] && state.spans(x(state.clip[0]), x(state.clip[1])) {
                 past.camera.observe(state, c);
                 if past.camera.scene() {
@@ -730,32 +822,99 @@ fn backdrops(
                 past.depth.observe(state, c);
             }
         } else if code == 0x36 {
-            past.row = None;
-        } else if past.camera.triangles == 0 && matches!(code, 0x24 | 0x25) {
-            let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
-            let tile = Strip::new(state, c, x(c[1]), right);
+            past.break_run();
+        } else if past.camera.triangles == 0 && (flat || matches!(code, 0x24 | 0x25)) {
+            let tile = if flat {
+                Strip::triangle(state, c)
+            } else {
+                let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
+                Strip::new(state, c, x(c[1]), right)
+            };
+            if flat != past.flat_row {
+                past.break_run();
+                past.flat_row = flat;
+            }
             // A short remainder can follow an already spanning row.
             // Extend that candidate through either edge, but do not
             // include unrelated artwork laid on top of the row.
             if let Some(joined) = tile.join(past.row)
                 && let Some(prev) = past.row
-                && (joined.left < prev.left || joined.right > prev.right)
+                // The second half of a triangle tile adds nothing, nor do
+                // some of the pieces that clipping leaves. They share a
+                // side with the tile.
+                && (joined.left < prev.left
+                    || joined.right > prev.right
+                    || flat
+                        && (tile.left == past.sides[0] || tile.right == past.sides[1]))
             {
+                if joined.left < prev.left || joined.right > prev.right {
+                    past.sides = [tile.left, tile.right];
+                }
+                past.run_tile = past.run_tile.max(tile.width());
                 past.row = Some(joined);
                 past.split |= resumed;
             } else {
+                if !flat
+                    && let Some(row) = past.row
+                    && !row.spans(state)
+                    && past.columns.len() < 64
+                {
+                    past.columns.push((row, past.run_tile));
+                }
                 first = i;
                 past.row = Some(tile);
+                past.sides = [tile.left, tile.right];
+                past.run_tile = tile.width();
                 past.split = false;
             }
             resumed = false;
-            // A centered score may have exactly the sky's height.
-            // Only predict a split run growing from an active edge.
-            if past.previous_width == Some(state.width())
-                && past.previous_rows.contains(&tile.rows)
-                && past.row.is_some_and(|row| {
-                    row.left == x(state.clip[0]) || row.right == x(state.clip[1])
+            if !flat
+                && let Some(row) = past.row
+                && !row.spans(state)
+                && let Some(at) = past.columns.iter().position(|(other, _)| {
+                    other
+                        .join(Some(row))
+                        .is_some_and(|whole| whole.spans(state))
                 })
+            {
+                // Either half may finish with a clipped tile. Keep the
+                // widest tile across both runs in either drawing order.
+                let (_, earlier) = past.columns.swap_remove(at);
+                let [top, bottom] = row.rows;
+                past.column_rows = Some(match past.column_rows {
+                    Some([a, b]) => [a.min(top), b.max(bottom)],
+                    None => row.rows,
+                });
+                past.tile[0] = past.tile[0].max(past.run_tile).max(earlier);
+                past.strip = true;
+            }
+            // A centered score can share the sky's height. Require a run
+            // from an edge, or a tile about as wide as the sky's. Clipping
+            // and scrolling cut tiles, so neither their sides nor the
+            // exact rows repeat.
+            let [top, bottom] = tile.rows;
+            let edge = past
+                .row
+                .is_some_and(|row| row.left == x(state.clip[0]) || row.right == x(state.clip[1]));
+            // Only clipping cuts a triangle away from the edge.
+            let least = past.previous_tile[usize::from(flat)] / if flat { 4 } else { 2 };
+            let scenery = edge || least > 0 && tile.width() >= least;
+            let known = if flat {
+                scenery
+                    && past
+                        .previous_rows
+                        .iter()
+                        .any(|&(triangle, [t, b])| triangle && t <= top && bottom <= b)
+            } else {
+                edge && past.previous_rows.contains(&(false, tile.rows))
+                    || scenery
+                        && past
+                            .previous_columns
+                            .is_some_and(|[a, b]| a <= top + 32 && bottom <= b + 32)
+            };
+            if past.previous_width == Some(state.width())
+                && known
+                && state.spans(x(state.clip[0]), x(state.clip[1]))
             {
                 unchanged[i] = true;
             }
@@ -764,17 +923,23 @@ fn backdrops(
             {
                 past.strip = true;
                 if past.split && past.split_rows.len() < 1024 {
-                    past.split_rows.insert(strip.rows);
+                    past.split_rows.insert((flat, strip.rows));
+                    past.tile[usize::from(flat)] = past.tile[usize::from(flat)].max(past.run_tile);
                 }
-                if past.previous_width == Some(state.width()) {
-                    unchanged[first..=i].fill(true);
-                }
-                if let Some((start, end)) = candidates.last_mut()
+                // Repeated triangles can share a bounding box. Only
+                // visit the new suffix when extending a spanning row.
+                let from = if let Some((start, end)) = candidates.last_mut()
                     && *start == first
                 {
+                    let next = *end + 1;
                     *end = i;
+                    next
                 } else {
                     candidates.push((first, i));
+                    first
+                };
+                if past.previous_width == Some(state.width()) {
+                    unchanged[from..=i].fill(true);
                 }
             }
         }
@@ -835,7 +1000,7 @@ fn draw_cutout(s: State, [left, right]: [[u32; 4]; 2], out: &mut RdpCommands) {
     out.push(&s.mode);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Strip {
     rows: [u32; 2],
     left: u32,
@@ -854,6 +1019,16 @@ impl Strip {
         }
     }
 
+    /// Two flat triangles make a tile, so each counts as its whole box.
+    fn triangle(s: State, c: &[u32]) -> Self {
+        let y = |v: u32| ((v as i32) << 18 >> 18).clamp(0, 4095) as u32;
+        let (left, right) =
+            triangle_extent(c, (s.clip[0] & 4095) as i32, (s.clip[1] & 4095) as i32);
+        let side = |v: i64| v.clamp(0, 1023) as u32;
+        let rows = [0x24000000 | y(c[0]), y(c[1])];
+        Self::new(s, &rows, 4 * side(left), 4 * side(right))
+    }
+
     fn join(self, previous: Option<Self>) -> Option<Self> {
         let other = previous?;
         (self.rows == other.rows && self.left <= other.right && self.right >= other.left).then(
@@ -863,6 +1038,10 @@ impl Strip {
                 ..self
             },
         )
+    }
+
+    fn width(self) -> u32 {
+        self.right.saturating_sub(self.left)
     }
 
     fn spans(self, s: State) -> bool {
@@ -1270,6 +1449,33 @@ mod tests {
         assert!(state.screen_overlay(&fade, false));
         fade[0] = 0x0f8003c0;
         assert!(!state.screen_overlay(&fade, false), "textured");
+        fade[2] = 640 << 16;
+        assert!(state.screen_overlay(&fade, false), "far past the screen");
+        let textured = State {
+            combine: [0, 1 << 6],
+            ..state
+        };
+        fade[1] = 0;
+        assert!(textured.screen_overlay(&fade, false), "hides everything");
+        let mut wipe = fade;
+        wipe[3] = (-0x20000_i32) as u32; // The right edge ends at 160.
+        assert!(state.screen_overlay(&wipe, false), "texture unused");
+        for combine in [[1 << 5, 0], [0, 1 << 24], [9, 0], [0, 2 << 18], [0, 1]] {
+            assert!(!State { combine, ..state }.textureless());
+        }
+        let empty = [0x0f800000, 0, 0, 0, 0, 0, 0, 0];
+        assert!(!state.oversized(&empty));
+        let near = [0x0f800491, 0, 1754 << 16, (-6_i32 << 16) as u32, 0, 0, 0, 0];
+        assert!(!textured.hides_all(&near));
+        assert!(!textured.screen_overlay(&wipe, false), "part of a wipe");
+        // 512 pixels a row and still 240 lines.
+        let wide = State {
+            color: [0x3f1001ff, 0x100000],
+            clip: [0x2d000000, 0x8003c0],
+            ..state
+        };
+        fade[2] = 768 << 16;
+        assert!(wide.screen_overlay(&fade, false), "high resolution");
         fade[0] = 0x0d800040;
         assert!(!state.screen_overlay(&fade, true), "shallow");
         for mask in [[0x24030380, 32], [0x24500380, 0x4d0020]] {
@@ -1507,6 +1713,211 @@ mod tests {
             let scene = !sync && count >= 20;
             assert_eq!(&marked[2..4], &[scene, scene]);
             assert_eq!(&marked[4..6], &[sky, sky]);
+        }
+    }
+
+    #[test]
+    fn scenery_in_columns_or_flat_triangles_stays_wide_in_the_next_picture() {
+        let tile = |l: u32, r: u32, top: u32| [0x24000100 + (r << 14) + top, (l << 14) + top, 0, 0];
+        let half = |l: u32, r: u32, top: u32| {
+            let bottom = top + 256;
+            [
+                0x08800000 | bottom,
+                bottom << 16 | top,
+                0,
+                0,
+                l << 16,
+                0,
+                r << 16,
+                0,
+            ]
+        };
+        let mut past = Backdrop::default();
+        let mut state = State::default();
+        let mut picture = |origin: u32, mode: u32, page: &[Vec<u32>]| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, origin]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            list.push(&[0x2f000000, mode]);
+            page.iter().for_each(|c| list.push(c));
+            let mut camera = vec![false; list.len()];
+            for _ in 0..20 {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            camera.resize(list.len(), true);
+            let keep = backdrops(&capture, &camera, state, &mut past);
+            capture.commands.iter().for_each(|c| state.observe(c));
+            keep[3..3 + page.len()].to_vec()
+        };
+        // The left half of every row comes first. The page then scrolls.
+        let columns = |top: u32| {
+            [
+                (0, 160, top),
+                (0, 160, top + 256),
+                (160, 320, top),
+                (160, 320, top + 256),
+            ]
+            .map(|(l, r, y)| tile(l, r, y).to_vec())
+        };
+        assert_eq!(picture(0x100000, 0, &columns(64)), [false; 4]);
+        assert_eq!(picture(0x200000, 0, &columns(80)), [true; 4]);
+        assert_eq!(
+            picture(0x100000, 0, &[tile(152, 168, 100).to_vec()]),
+            [false]
+        );
+        picture(0x200000, 0, &columns(80));
+        // A lone half is a panel, also where the page was before.
+        assert_eq!(picture(0x100000, 0, &columns(64)[..1]), [true]);
+        assert_eq!(picture(0x200000, 0, &columns(64)[..1]), [false]);
+
+        let mut interrupted = columns(64).to_vec();
+        interrupted.insert(2, vec![0x365003c0, 0]);
+        picture(0x100000, 0, &interrupted);
+        assert_eq!(picture(0x200000, 0, &columns(64)[..1]), [false]);
+        let gap = [half(0, 159, 0).to_vec(), half(160, 320, 0).to_vec()];
+        assert_eq!(picture(0x100000, 0, &gap), [false; 2]);
+        let centered = [
+            half(0, 160, 0).to_vec(),
+            half(160, 320, 0).to_vec(),
+            half(152, 168, 0).to_vec(),
+        ];
+        assert_eq!(picture(0x200000, 0, &centered), [true, true, false]);
+        // Flat triangles count unless they blend with the image.
+        let sky = [half(0, 160, 0).to_vec(), half(160, 320, 0).to_vec()];
+        for (mode, expected) in [(0x0f0a4000, true), (0x00504240, false)] {
+            picture(0x100000, mode, &sky);
+            assert_eq!(picture(0x200000, mode, &sky), [expected; 2], "{mode:08x}");
+        }
+
+        // A game may also submit every piece by itself.
+        let mut past = Backdrop::default();
+        let mut state = State::default();
+        let mut picture = |origin: u32, page: &[Vec<u32>]| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            for c in [
+                [0x3f10013f, origin],
+                [0x2d000000, 0x5003c0],
+                [0x2f000000, 0],
+            ] {
+                list.push(&c);
+            }
+            page.iter().for_each(|c| list.push(c));
+            capture.submission_boundaries = (4..=list.len()).collect();
+            let mut camera = vec![false; list.len()];
+            for _ in 0..20 {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            camera.resize(list.len(), true);
+            let keep = backdrops(&capture, &camera, state, &mut past);
+            capture.commands.iter().for_each(|c| state.observe(c));
+            keep[3..3 + page.len()].to_vec()
+        };
+        // Each half may be a run of several tiles. Scrolling sideways
+        // moves their sides and cuts the outer ones. The broad triangles
+        // above them say nothing about the size of a tile.
+        let runs = |by: u32| {
+            let sides = [0, 80 - by, 160 - by, 240 - by, 320 - by, 320];
+            [0, 2]
+                .into_iter()
+                .flat_map(|half| [64, 320].map(|top| (half, top)))
+                .flat_map(|(half, top)| {
+                    (half..half + 2 + half / 2).map(move |i| (sides[i], sides[i + 1], top))
+                })
+                .filter(|(l, r, _)| l < r)
+                .map(|(l, r, top)| tile(l, r, top).to_vec())
+                .chain([half(0, 300, 640).to_vec(), half(20, 320, 640).to_vec()])
+                .collect::<Vec<_>>()
+        };
+        picture(0x100000, &runs(0));
+        let scrolled = runs(5);
+        let keep = picture(0x200000, &scrolled);
+        assert_eq!(keep, vec![true; scrolled.len()]);
+        let score = [tile(152, 168, 100).to_vec()];
+        assert_eq!(picture(0x100000, &score), [false]);
+        // A narrow final column must not reduce the width threshold.
+        for sides in [[(0, 300), (300, 320)], [(300, 320), (0, 300)]] {
+            let asymmetric = sides
+                .into_iter()
+                .flat_map(|(l, r)| [64, 320].map(|y| tile(l, r, y).to_vec()))
+                .collect::<Vec<_>>();
+            picture(0x200000, &asymmetric);
+            assert_eq!(picture(0x100000, &score), [false]);
+        }
+        // The sides of a small score window are not scenery edges.
+        let narrow = vec![0x2d260000, 0x2a03c0];
+        picture(0x200000, &columns(64));
+        assert_eq!(
+            picture(0x100000, &[narrow.clone(), score[0].clone()]),
+            [false; 2]
+        );
+        // Clipping leaves pieces of a tile in any order, the first of
+        // them away from the edge and some inside the row so far.
+        let clipped = [
+            (15, 158),
+            (0, 158),
+            (58, 158),
+            (140, 158),
+            (158, 203),
+            (158, 318),
+            (218, 318),
+            (158, 190),
+            (318, 319),
+            (318, 320),
+        ];
+        for mirrored in [false, true] {
+            let pieces = clipped.map(|(l, r)| {
+                let (l, r) = if mirrored { (320 - r, 320 - l) } else { (l, r) };
+                half(l, r, 0).to_vec()
+            });
+            picture(0x200000, &pieces);
+            assert_eq!(picture(0x300000, &pieces), [true; 10]);
+        }
+        assert_eq!(picture(0x100000, &centered[2..]), [false]);
+        picture(0x200000, &sky);
+        assert_eq!(
+            picture(0x100000, &[narrow, centered[2].clone()]),
+            [false; 2]
+        );
+    }
+
+    #[test]
+    fn a_wipe_past_the_screen_covers_the_sides_but_a_sliding_panel_does_not() {
+        let clip = [0x2d000000, 0x5003c0];
+        let squeezed = [0x2d0a0000, 0x4603c0];
+        // Left edge, right edge and the window the piece is drawn in.
+        for (left, right, window) in [
+            (-320, 30, clip),
+            (160, 400, clip),
+            (-80, 10, squeezed),
+            (-20, 200, squeezed),
+        ] {
+            let mut layer = Layer::default();
+            layer.screens.push_front(Screen {
+                origin: 0x100000,
+                width: 320,
+                columns: 320,
+                size: 2,
+                rows: 240,
+                changes: 0,
+                idle: 0,
+            });
+            let mut capture = RdpCapture::default();
+            for c in [[0x3f10013f, 0x100000], clip, [0x2f000000, 0x00504340]] {
+                capture.commands.push(&c);
+            }
+            capture
+                .commands
+                .push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            let edge = |v: i32| (v << 16) as u32;
+            let piece = [0x08800200, 0x02000100, 0, 0, edge(left), 0, edge(right), 0];
+            capture.commands.push(&piece);
+            layer.camera = vec![false, false, false, true, false];
+            layer.reshape(&mut capture, &Default::default());
+            let list: Vec<_> = capture.commands.iter().collect();
+            let at = list.iter().rposition(|c| op(c) == 8).unwrap();
+            assert_eq!(list[at - 1], window, "{left}..{right}");
         }
     }
 
@@ -1806,6 +2217,10 @@ mod tests {
         assert!(s.shade_corner(&part(100, 320, 80, 960)));
         assert!(!s.shade_corner(&part(40, 320, 80, 896)));
         assert!(!s.shade_corner(&part(0, 40, 0, 32)));
+        // Rounding may end a clipped piece one pixel outside.
+        let outside = |pixels: i32| part(-pixels as u32, 200, 0, 960);
+        assert!(s.shade_corner(&outside(1)));
+        assert!(!s.shade_corner(&outside(10)));
         s.mode[1] = 0x4000;
         assert!(!s.shade_corner(&part(0, 320, 0, 16)));
     }
