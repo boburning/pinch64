@@ -8409,7 +8409,7 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         if short {
             let bytes = std::fs::read(out).unwrap();
             assert_eq!(bytes.len(), 307_200);
-            for line in bytes.chunks_exact(1280) {
+            for line in bytes.as_chunks::<1280>().0 {
                 assert_eq!(&line[1278..], &GREEN.to_be_bytes());
             }
         }
