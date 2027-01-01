@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Adjust the renderer's copy only after the DPC has charged the original
+//! commands. All positions below are in quarter pixels unless noted.
+
+use super::{RdpCapture, RdpCommands};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Screen {
+    origin: u32,
+    width: u32,
+    size: u32,
+    rows: u32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct State {
+    color: [u32; 2],
+    depth: u32,
+    clip: [u32; 2],
+    mode: [u32; 2],
+    fill: [u32; 2],
+    combine: [u32; 2],
+    blend: [u32; 2],
+}
+
+fn op(c: &[u32]) -> u32 {
+    (c[0] >> 24) & 63
+}
+fn x(word: u32) -> u32 {
+    (word >> 12) & 4095
+}
+fn with_x(word: u32, x: u32) -> u32 {
+    (word & !0xfff000) | (x.min(4095) << 12)
+}
+fn squeezed(x: u32, width: u32) -> u32 {
+    (3 * x + width * 2 + 2) / 4
+}
+fn edge(x: u32, width: u32) -> u32 {
+    let value = squeezed(x, width);
+    if x.is_multiple_of(4) {
+        (value + 2) & !3
+    } else {
+        value
+    }
+}
+
+impl State {
+    fn observe(&mut self, c: &[u32]) {
+        let pair = [c[0], c[1]];
+        match op(c) {
+            0x3f => self.color = pair,
+            0x3e => self.depth = c[1] & 0xffffff,
+            0x2d => self.clip = pair,
+            0x2f => self.mode = pair,
+            0x37 => self.fill = pair,
+            0x39 => self.blend = pair,
+            0x3c => self.combine = pair,
+            _ => {}
+        }
+    }
+    fn width(self) -> u32 {
+        (self.color[0] & 1023) + 1
+    }
+    fn cycle(self) -> u32 {
+        (self.mode[0] >> 20) & 3
+    }
+    /// A game may draw 240 lines but scan just the middle 237.
+    /// Intersect with the observed rows before emitting *any* drawing.
+    /// Never move a depth write or use width alone to identify a target.
+    fn visible(mut self, screens: &VecDeque<Screen>) -> Option<Self> {
+        let base = self.color[1] & 0xffffff;
+        let size = (self.color[0] >> 19) & 3;
+        if base == self.depth
+            || self.color[0] & 0xe00000 != 0
+            || self.clip[0] == 0
+            || x(self.clip[1]) > self.width() * 4
+            || self.mode[0] == 0
+            || self.mode[1] & 0x20 != 0
+        {
+            return None;
+        }
+        for s in screens {
+            let stride = s.width * (1 << (s.size - 1));
+            let Some(skip) = s.origin.checked_sub(base) else {
+                continue;
+            };
+            if s.width != self.width()
+                || s.size != size
+                || !skip.is_multiple_of(stride)
+                || skip > 4 * stride
+            {
+                continue;
+            }
+            let start = skip / stride;
+            let top = (self.clip[0] & 4095).max(start * 4);
+            let bottom = (self.clip[1] & 4095).min((start + s.rows) * 4);
+            if bottom <= top {
+                return None;
+            }
+            self.clip[0] = (self.clip[0] & !4095) | top;
+            self.clip[1] = (self.clip[1] & !4095) | bottom;
+            return Some(self);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Layer {
+    pub(super) edge: bool,
+    pub(super) camera: Vec<bool>,
+    screens: VecDeque<Screen>,
+    state: State,
+    scene: bool,
+}
+
+impl Layer {
+    pub(super) fn from_state(rdp: &super::RdpState) -> Self {
+        let mut layer = Self::default();
+        for &opcode in &super::STATE_OPCODES {
+            if let Some(pair) = rdp.register(opcode) {
+                layer.state.observe(&pair);
+            }
+        }
+        layer
+    }
+
+    pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
+        let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
+        // Match VideoInterface::decode_vi_registers in the pinned
+        // paraLLEl-RDP. Decline cropped starts, skipped source lines and
+        // whole-pixel offsets. A fractional bias still starts in pixel 0.
+        let (h_offset, v_offset, v_end) = if vi[6] & 1023 > 550 {
+            (128, 44, 621)
+        } else {
+            (108, 34, 515)
+        };
+        let start = |v: u32| (v >> 16) & 1023;
+        let h = start(vi[9]);
+        let v = start(vi[10]);
+        let horizontal = (vi[9] & 1023).min(h_offset + 640).saturating_sub(h);
+        let vertical = (vi[10] & 1023).min(v_end).saturating_sub(v) / 2;
+        let samples = |count: u32, scale: u32| {
+            let step = scale & 4095;
+            let bias = (scale >> 16) & 4095;
+            if count == 0 || step == 0 || step > 1024 || bias >= 1024 {
+                0
+            } else {
+                1 + (bias + (count - 1) * step) / 1024
+            }
+        };
+        let rows = samples(vertical, vi[13]);
+        if size < 2
+            || origin == 0
+            || !origin.is_multiple_of(1 << (size - 1))
+            || !(200..=1023).contains(&width)
+            || rows == 0
+            || h < h_offset
+            || v < v_offset
+            || samples(horizontal, vi[12]) < width
+            || origin + rows * width * (1 << (size - 1)) > ram as u32
+        {
+            self.screens.clear();
+            return;
+        }
+        // Age by fields, even when the same two buffers alternate.
+        if self
+            .screens
+            .front()
+            .is_some_and(|s| s.width != width || s.size != size)
+        {
+            self.screens.clear();
+        }
+        self.screens.push_front(Screen {
+            size,
+            origin,
+            width,
+            rows,
+        });
+        self.screens.truncate(4);
+    }
+    pub(super) fn reshape(&mut self, capture: &mut RdpCapture, rdp: &super::RdpState) {
+        let mut camera = std::mem::take(&mut self.camera);
+        if capture.incomplete || camera.len() != capture.commands.len() {
+            *self = Self::from_state(rdp);
+            return;
+        }
+        let mut out = RdpCommands::default();
+        let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
+        for (index, c) in capture.commands.iter().enumerate() {
+            while let Some(b) = boundaries.next_if(|b| **b == index) {
+                *b = out.len();
+            }
+            let state = &mut self.state;
+            if op(c) == 0x3f && state.color[1] != c[1] {
+                self.scene = false;
+            }
+            state.observe(c);
+            let w = state.width();
+            let tri = matches!(op(c), 8..=15);
+            if tri && camera[index] {
+                self.scene = true;
+            }
+            if op(c) == super::SYNC_FULL {
+                self.scene = false;
+            }
+            if !(tri || matches!(op(c), 0x24 | 0x25 | 0x36)) || (tri && camera[index]) {
+                out.push(c);
+                continue;
+            }
+            let Some(visible) = state.visible(&self.screens) else {
+                out.push(c);
+                continue;
+            };
+            let mut piece = c.to_vec();
+            if tri {
+                triangle(&mut piece, w);
+            } else {
+                let inclusive = state.cycle() >= 2;
+                let l = x(c[1]);
+                let r = x(c[0]) + if inclusive { 4 } else { 0 };
+                let spans = l <= w / 5 && r >= w * 4 - w / 5;
+                // Keep clears, fades and scenery reaching both sides.
+                if r <= l
+                    || (spans && (op(c) == 0x36 || self.scene))
+                    || !rectangle(&mut piece, w, state.cycle())
+                {
+                    out.push(c);
+                    continue;
+                }
+                if spans && op(c) != 0x36 && !self.scene {
+                    bars(visible, c, &mut out);
+                }
+            }
+            let clip = visible.clip.map(|word| with_x(word, squeezed(x(word), w)));
+            out.push(&clip);
+            if op(c) == 0x24 && state.cycle() == 2 {
+                copy_scaled(*state, &piece, &mut out);
+            } else {
+                out.push(&piece);
+            }
+            out.push(&state.clip);
+        }
+        for b in boundaries {
+            *b = out.len();
+        }
+        capture.commands = out;
+        camera.clear();
+        self.camera = camera;
+    }
+}
+
+// Fill only inside the original scissor in the confirmed color image.
+// No depth testing or updates. Restore all changes before the guest sync.
+fn bars(s: State, original: &[u32], out: &mut RdpCommands) {
+    if s.fill[0] == 0 {
+        return;
+    }
+    // Keep every fill in the rows covered by this draw, even when a
+    // title spans multiple captures. The core bounds deferred writes by
+    // those rows, and another submission may reuse the target.
+    let top = ((original[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
+    let end = (original[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
+    let bottom = end.min(s.clip[1] & 4095) & !3;
+    let w = s.width();
+    if bottom < top + 4 || x(s.clip[0]) > w / 2 || x(s.clip[1]) < 7 * w / 2 {
+        return;
+    }
+    out.push(&[0x27000000, 0]);
+    out.push(&[0x2f300000, 0]);
+    out.push(&[
+        0x37000000,
+        if s.color[0] & 0x180000 == 0x180000 {
+            255
+        } else {
+            0x10001
+        },
+    ]);
+    for (left, right) in [(x(s.clip[0]), w / 2), (7 * w / 2, x(s.clip[1]))] {
+        if right >= left + 4 {
+            out.push(&[
+                0x36000000 | ((right - 4) << 12) | (bottom - 4),
+                left << 12 | top,
+            ]);
+        }
+    }
+    out.push(&[0x27000000, 0]);
+    out.push(&s.fill);
+    out.push(&s.mode);
+}
+
+fn copy_scaled(s: State, c: &[u32], out: &mut RdpCommands) {
+    // Copy mode can only advance in whole texels. Use one cycle with
+    // TEXEL0 and preserve the original one-bit alpha test.
+    out.push(&[0x27000000, 0]);
+    out.push(&[0x2f000cf0 | (s.mode[0] & 0xc000), 0x200 | (s.mode[1] & 1)]);
+    out.push(&[0xfcffffff, 0xfffcf279]);
+    out.push(&[0x39000000, 128]);
+    out.push(c);
+    out.push(&[0x27000000, 0]);
+    out.push(&s.mode);
+    out.push(&[0x3c000000 | s.combine[0], s.combine[1]]);
+    out.push(&[0x39000000 | s.blend[0], s.blend[1]]);
+}
+
+fn rectangle(c: &mut [u32], w: u32, cycle: u32) -> bool {
+    let fill = op(c) == 0x36;
+    let flipped = op(c) == 0x25;
+    if !fill && (cycle == 3 || flipped && cycle == 2) {
+        return false;
+    }
+    let l = x(c[1]);
+    let r = x(c[0]) + if cycle >= 2 { 4 } else { 0 };
+    let left = edge(l, w);
+    let right = edge(r, w);
+    if right <= left || (fill && cycle >= 2 && right - left < 4) {
+        return false;
+    }
+    c[1] = with_x(c[1], left);
+    c[0] = with_x(c[0], if fill && cycle >= 2 { right - 4 } else { right });
+    if !fill {
+        let shift = if flipped { 0 } else { 16 };
+        let mut step = i32::from((c[3] >> shift) as i16);
+        if cycle == 2 {
+            step /= 4;
+            c[0] |= 3;
+        }
+        let grown = (step * (r - l) as i32 / (right - left) as i32).clamp(-32768, 32767);
+        let start = i32::from((c[2] >> shift) as i16) + (grown - step) / 64;
+        for (i, v) in [(2, start), (3, grown)] {
+            c[i] = (c[i] & !(65535 << shift)) | ((v as u16 as u32) << shift);
+        }
+    }
+    true
+}
+
+fn triangle(c: &mut [u32], w: u32) {
+    // 16.16 edges move about the center. Horizontal derivatives grow
+    // inversely. Vertical and along-edge derivatives remain unchanged.
+    for i in [2, 4, 6] {
+        c[i] = ((3 * i64::from(c[i] as i32) + (i64::from(w) << 15)) / 4) as u32;
+        c[i + 1] = (3 * i64::from(c[i + 1] as i32) / 4) as u32;
+    }
+    let scale =
+        |v: u32| (4 * i64::from(v as i32) / 3).clamp(i32::MIN.into(), i32::MAX.into()) as u32;
+    let mut base = 8;
+    for bit in [4, 2] {
+        if op(c) & bit != 0 {
+            for i in [base + 2, base + 3] {
+                let a = scale((c[i] & 0xffff0000) | (c[i + 4] >> 16));
+                let b = scale((c[i] << 16) | (c[i + 4] & 65535));
+                c[i] = (a & 0xffff0000) | (b >> 16);
+                c[i + 4] = (a << 16) | (b & 65535);
+            }
+            base += 16;
+        }
+    }
+    if op(c) & 1 != 0 {
+        c[base + 1] = scale(c[base + 1]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(target: u32) -> RdpCapture {
+        let mut commands = RdpCommands::default();
+        for c in [
+            [0x3f10013f, target],
+            [0x2d000000, 0x5003c0],
+            [0x2f200000, 1],
+            [0x37000000, 0x12341234],
+        ] {
+            commands.push(&c);
+        }
+        commands.push(&[0x244fc3bc, 0, 0, 0x10000400]);
+        commands.push(&[0x29000000, 0]);
+        RdpCapture {
+            commands,
+            submission_boundaries: vec![4, 5],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn copy_and_bars_require_the_scanned_extent() {
+        let mut layer = Layer::default();
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[9] = (108 << 16) | 748;
+        vi[10] = 480;
+        vi[12] = 512;
+        vi[13] = 1024;
+        for (target, rows, expect) in [
+            (0x200000, 480, false),
+            (0x100000 - 639, 480, false),
+            (0x100000 - 640, 480, true),
+            (0x100000, 478, true),
+            (0x100000, 480, true),
+        ] {
+            vi[10] = (34 << 16) | (34 + rows);
+            layer.shown(vi, 8 << 20);
+            let mut capture = picture(target);
+            layer.camera = vec![false; capture.commands.len()];
+            layer.reshape(&mut capture, &Default::default());
+            if !expect {
+                assert_eq!(capture, picture(target));
+                continue;
+            }
+            let ops: Vec<_> = capture.commands.iter().map(op).collect();
+            assert_eq!(ops.iter().filter(|&&o| o == 0x36).count(), 2);
+            assert_eq!(ops.iter().filter(|&&o| o == 0x24).count(), 1);
+            let start = (vi[1] - target) / 640;
+            for fill in capture.commands.iter().filter(|c| op(c) == 0x36) {
+                assert!((fill[1] & 4095) >= start * 4);
+                assert!((fill[0] & 4095) + 4 <= (start + rows / 2) * 4);
+            }
+            let copy = capture.commands.iter().find(|c| op(c) == 0x24).unwrap();
+            assert_eq!((x(copy[1]), x(copy[0])), (160, 1120));
+            assert_eq!(ops[capture.submission_boundaries[1]], 0x29);
+            assert_eq!(ops.last(), Some(&0x29));
+        }
+    }
+
+    #[test]
+    fn use_the_renderer_limits_and_inherited_registers() {
+        let mut rdp = super::super::RdpState::default();
+        let blend = [0x39000000, 0x11223344];
+        let combine = [0x3c111111, 0x22223333];
+        rdp.record(&blend);
+        rdp.record(&combine);
+        let mut layer = Layer::from_state(&rdp);
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[6] = 525;
+        vi[9] = (108 << 16) | 748;
+        vi[10] = (34 << 16) | 524;
+        vi[12] = 512;
+        vi[13] = 1024;
+        for register in [12, 13] {
+            vi[register] |= 1024 << 16;
+            layer.shown(vi, 8 << 20);
+            assert!(layer.screens.is_empty());
+            vi[register] &= 4095;
+        }
+        layer.shown(vi, 8 << 20);
+        assert_eq!(layer.screens[0].rows, 240);
+        let mut capture = picture(vi[1]);
+        layer.camera = vec![false; capture.commands.len()];
+        layer.reshape(&mut capture, &rdp);
+        assert!(capture.commands.iter().any(|c| c == blend));
+        assert!(capture.commands.iter().any(|c| c == combine));
+        for origin in [0x200000, 0x300000, 0x200000, 0x300000] {
+            vi[1] = origin;
+            layer.shown(vi, 8 << 20);
+        }
+        assert!(!layer.screens.iter().any(|s| s.origin == 0x100000));
+    }
+}

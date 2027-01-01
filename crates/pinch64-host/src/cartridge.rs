@@ -1144,6 +1144,7 @@ pub struct CartridgeSession {
     engine: pinch64_core::Engine,
     /// Host policy: whether 3D scenes show more from side to side.
     wider_view: bool,
+    flat_shape: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1334,6 +1335,7 @@ impl CartridgeSession {
             cpu_compilation: pinch64_core::CpuCompilation::Off,
             engine: pinch64_core::Engine::Exact,
             wider_view: false,
+            flat_shape: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1400,6 +1402,11 @@ impl CartridgeSession {
     /// it. See [`Machine::set_wider_view`].
     pub fn set_wider_view(&mut self, wider: bool) {
         self.wider_view = wider;
+    }
+
+    /// Keep scores and menus in shape while Wider 3D view is active.
+    pub fn set_flat_shape(&mut self, enabled: bool) {
+        self.flat_shape = enabled;
     }
 
     /// The engine asked for with [`Self::set_engine`].
@@ -1980,6 +1987,7 @@ impl CartridgeSession {
         self.machine.set_cpu_compilation(self.cpu_compilation);
         self.machine.set_engine(self.engine);
         self.machine.set_wider_view(self.wider_view);
+        self.machine.set_flat_shape(self.flat_shape);
         loop {
             let report = self
                 .machine
@@ -2169,6 +2177,9 @@ impl CartridgeSession {
             && let Err(error) = renderer.scan_out(&mut self.machine, self.pictures)
         {
             return self.halt(Halt::Render(error));
+        }
+        if self.flat_shape {
+            self.machine.note_scanout();
         }
         CartridgeField::Field
     }

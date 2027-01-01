@@ -7,6 +7,8 @@ pub(crate) const BANK_BYTES: usize = 0x1000;
 /// The two SP local-memory banks in guest byte order, with DMEM first.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SpLocalMemory {
+    #[serde(skip)]
+    pub(crate) camera: Option<Box<crate::rsp::camera::Camera>>,
     #[serde(with = "crate::snapshot::bytes")]
     banks: Box<[u8; 2 * BANK_BYTES]>,
     /// Host bookkeeping for compiled RSP blocks; not guest state.
@@ -32,6 +34,7 @@ impl ImemGeneration {
 impl Clone for SpLocalMemory {
     fn clone(&self) -> Self {
         Self {
+            camera: self.camera.clone(),
             banks: self.banks.clone(),
             #[cfg(feature = "native-rsp")]
             imem: self.imem,
@@ -40,6 +43,7 @@ impl Clone for SpLocalMemory {
 
     // Copy into the existing banks instead of allocating new ones.
     fn clone_from(&mut self, source: &Self) {
+        self.camera.clone_from(&source.camera);
         // Local RSP clocks can change DMEM while the same IMEM is
         // reused across many consecutive lead checkpoints.
         #[cfg(feature = "native-rsp")]
@@ -58,6 +62,7 @@ impl Clone for SpLocalMemory {
 impl Default for SpLocalMemory {
     fn default() -> Self {
         Self {
+            camera: None,
             banks: Box::new([0; 2 * BANK_BYTES]),
             #[cfg(feature = "native-rsp")]
             imem: ImemGeneration::fresh(),
@@ -93,6 +98,9 @@ impl SpLocalMemory {
             return false;
         };
         self.touch(offset);
+        if let Some(camera) = &mut self.camera {
+            camera.overwritten(offset);
+        }
         self.banks[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
         true
     }

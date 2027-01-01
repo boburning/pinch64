@@ -613,6 +613,8 @@ impl Clone for GuardsFollowed {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dpc {
+    #[serde(skip)]
+    flat: Option<Box<flat::Layer>>,
     cursor: Cursor,
     xbus: bool,
     freeze: bool,
@@ -696,7 +698,7 @@ pub(crate) struct Deferral {
 }
 
 /// How a write's RDRAM-accessing commands become visible to the guest.
-enum Completion<'a, 'w> {
+pub(crate) enum Completion<'a, 'w> {
     /// At the store, or later under a deferral.
     Store(Option<&'a Deferral>),
     /// Joined to the pending draw's publication.
@@ -852,6 +854,7 @@ impl Dpc {
     /// command doubleword at an RDRAM address or, with `xbus`, a DMEM address.
     /// Returns `false` with no effect for an unsupported write or a transfer that
     /// would read outside the available memory.
+    #[cfg(test)]
     pub(crate) fn write(
         &mut self,
         register: u32,
@@ -866,18 +869,18 @@ impl Dpc {
             value,
             time,
             fetch,
-            source,
+            (source, None),
             Completion::Store(deferral),
         )
     }
 
-    fn write_with_window(
+    pub(crate) fn write_with_window(
         &mut self,
         register: u32,
         value: u32,
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        source: Source<'_>,
+        (source, camera): (Source<'_>, Option<&crate::rsp::camera::Camera>),
         completion: Completion<'_, '_>,
     ) -> bool {
         let Source { submitter, vi } = source;
@@ -1153,6 +1156,11 @@ impl Dpc {
         self.extend_plain(plan.plain, self.work_now(time.ticks()));
         self.tmem.extend(plan.uploads);
         for word in fetched.iter() {
+            if let Some(layer) = &mut self.flat
+                && matches!(self.partial.len(), 2 | 4 | 6)
+            {
+                layer.edge |= camera.is_none_or(|c| c.marked(word.address, xbus, word.words));
+            }
             self.receive(word.words);
         }
         // Retain small transfers, including a complete triangle. Large
@@ -1232,6 +1240,9 @@ impl Dpc {
             }
             &self.partial
         };
+        if let Some(layer) = &mut self.flat {
+            layer.camera.push(std::mem::take(&mut layer.edge));
+        }
         self.state.record(command);
         if opcode == SYNC_FULL {
             self.pipe_open = false;
@@ -1397,7 +1408,11 @@ impl Dpc {
 
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
-        std::mem::take(&mut self.capture)
+        let mut capture = std::mem::take(&mut self.capture);
+        if let Some(layer) = &mut self.flat {
+            layer.reshape(&mut capture, &self.state);
+        }
+        capture
     }
 
     // An RSP pause can leave a SyncFull due but unsettled. Its debt can
@@ -2001,13 +2016,13 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         };
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
-        let accepted = dp.write(
+        let accepted = dp.write_with_window(
             register,
             value,
             self.time,
             fetch,
-            self.source,
-            deferral.as_ref(),
+            (self.source, dmem.camera.as_deref()),
+            Completion::Store(deferral.as_ref()),
         );
         if accepted && let Some(due) = dp.next_due() {
             // A texture completion can follow the next VI read but
@@ -2083,7 +2098,7 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
             value,
             self.bus.time,
             fetch,
-            self.bus.source,
+            (self.bus.source, dmem.camera.as_deref()),
             Completion::Window(self.window),
         )
     }
@@ -2117,6 +2132,35 @@ pub(crate) fn fetch_doubleword(
     let mut bytes = [0; 8];
     layout.copy_read(ram, range, &mut bytes);
     Some(bytes)
+}
+
+mod flat;
+
+impl crate::Machine {
+    /// Keep flat artwork in proportion during Wider 3D view. Off by default.
+    pub fn set_flat_shape(&mut self, enabled: bool) {
+        let enabled = enabled && self.wider_view();
+        if let (Some(rsp), Some(dp)) = (&mut self.rsp, &mut self.dp) {
+            rsp.track_camera(enabled, self.cpu.time.ticks() != 0);
+            if dp.flat.is_some() != enabled {
+                dp.flat = enabled.then(|| Box::new(flat::Layer::from_state(&dp.state)));
+            }
+        }
+    }
+
+    /// Whether the current wider view tracks flat artwork.
+    pub fn flat_shape(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| dp.flat.is_some())
+    }
+
+    /// Remember the actual VI source after a successful scanout.
+    pub fn note_scanout(&mut self) {
+        if let Some(layer) = self.dp.as_mut().and_then(|dp| dp.flat.as_mut())
+            && let Some(vi) = &self.vi
+        {
+            layer.shown(vi.registers(), self.ram.len());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2324,7 +2368,7 @@ mod tests {
                 address,
                 GuestTime::from_ticks(9),
                 fetch,
-                Submitter::Rsp.into(),
+                (Submitter::Rsp.into(), None),
                 super::Completion::Window(window),
             )
         };

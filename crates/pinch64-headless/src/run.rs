@@ -130,6 +130,7 @@ pub struct RunOptions<'a> {
     pub cpu_compilation: pinch64_core::CpuCompilation,
     /// Whether 3D scenes show more from side to side. No state file names it.
     pub wider_view: bool,
+    pub flat_shape: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub roundtrip_after: Option<u32>,
@@ -922,6 +923,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     #[cfg(feature = "compiled-cpu")]
     session.set_cpu_compilation(options.cpu_compilation);
     session.set_wider_view(options.wider_view);
+    session.set_flat_shape(options.flat_shape);
     let mut timing = timing::Timing::new(requested_engine);
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -2382,6 +2384,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if options.wider_view {
                 json["wider_view"] = true.into();
+                if options.flat_shape {
+                    json["flat_shape"] = true.into();
+                }
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;

@@ -3820,16 +3820,19 @@ impl Machine {
                 crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
             let dp = self.dp.as_mut().expect("checked");
-            if dp.write(
+            if dp.write_with_window(
                 register,
                 value,
                 self.cpu.time,
                 fetch,
-                crate::dp::Source {
-                    submitter: crate::dp::Submitter::Cpu,
-                    vi: self.vi.as_ref(),
-                },
-                deferral.as_ref(),
+                (
+                    crate::dp::Source {
+                        submitter: crate::dp::Submitter::Cpu,
+                        vi: self.vi.as_ref(),
+                    },
+                    dmem.and_then(|m| m.camera.as_deref()),
+                ),
+                crate::dp::Completion::Store(deferral.as_ref()),
             ) {
                 return Ok(());
             }

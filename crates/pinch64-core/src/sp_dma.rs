@@ -397,6 +397,16 @@ impl SpDma {
             }
             (Direction::ToRdram, None) => {}
         }
+        if let Some(mut camera) = memory.camera.take() {
+            let start = usize::from(self.current.sp);
+            camera.dma(
+                active.direction == Direction::ToSp,
+                self.current.sp,
+                self.current.dram,
+                &memory.bytes()[start..start + bytes as usize],
+            );
+            memory.camera = Some(camera);
+        }
         self.current.sp = (self.current.sp & 0x1000) | ((self.current.sp + bytes as u16) & 0x0ff8);
         self.current.dram = (self.current.dram + bytes) & RDRAM_ADDRESS_MASK;
         if self.current.length & LENGTH_MASK != 0 {
@@ -432,7 +442,11 @@ impl SpDma {
             && (bytes..BANK_BYTES).contains(&end)
         {
             let block = memory.dma_bytes((end - bytes) as u16, MATRIX_BYTES);
-            crate::wider_view::widen(block.try_into().expect("one matrix"));
+            if crate::wider_view::widen(block.try_into().expect("one matrix"))
+                && let Some(camera) = &mut memory.camera
+            {
+                camera.projection(end - bytes);
+            }
         }
     }
 

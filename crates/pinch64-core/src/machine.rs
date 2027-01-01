@@ -655,6 +655,9 @@ impl Machine {
     pub fn set_wider_view(&mut self, wider: bool) {
         if let Some(rsp) = &mut self.rsp {
             rsp.set_wider_view(wider);
+            if !wider && self.flat_shape() {
+                self.set_flat_shape(false);
+            }
         }
     }
 

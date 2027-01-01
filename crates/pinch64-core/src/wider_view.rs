@@ -88,14 +88,15 @@ fn shows_panel(block: &[u8; BYTES]) -> bool {
 
 /// Narrow the block's horizontal column to 3/4 if it is the matrix of a 3D
 /// scene.
-pub(crate) fn widen(block: &mut [u8; BYTES]) {
+pub(crate) fn widen(block: &mut [u8; BYTES]) -> bool {
     if !has_perspective(block) || shows_panel(block) {
-        return;
+        return false;
     }
     for row in 0..4 {
         let value = i64::from(element(block, row, 0)) * 3 / 4;
         set_element(block, row, 0, value as i32);
     }
+    true
 }
 
 #[cfg(test)]
@@ -220,15 +221,20 @@ pub(crate) mod tests {
         machine.set_wider_view(true);
         assert!(!machine.wider_view(), "there is no RSP");
         machine.rsp = Some(crate::rsp::Rsp::default());
+        machine.dp = Some(crate::dp::Dpc::default());
         let (plain, digest) = (machine.snapshot(), machine.state_digest());
         machine.set_wider_view(true);
+        machine.set_flat_shape(true);
+        assert!(machine.flat_shape());
         assert_eq!(machine.state_digest(), digest);
         let wide = machine.snapshot();
         machine.restore(&plain);
         assert!(machine.wider_view());
+        assert!(machine.flat_shape());
         machine.set_wider_view(false);
         machine.restore(&wide);
         assert!(!machine.wider_view());
+        assert!(!machine.flat_shape());
     }
 
     /// Four vertices: a place, an unused half, a place in the texture, a color.

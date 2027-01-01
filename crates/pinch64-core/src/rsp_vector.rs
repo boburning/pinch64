@@ -167,7 +167,7 @@ mod guest_bytes {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct VectorUnit {
     #[serde(with = "guest_bytes")]
-    registers: [Lanes; 32],
+    pub(crate) registers: [Lanes; 32],
     // High, middle, then low accumulator slices, each in vector lane order.
     #[serde(with = "guest_bytes")]
     accumulator: [Lanes; 3],
