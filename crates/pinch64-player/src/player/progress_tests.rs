@@ -113,6 +113,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         slow: false,
         unpaced_deadline: false,
         repaying: false,
+        awake: awake::Awake::new(),
         repeats: Default::default(),
         save_blocked: false,
         conflicts: 0,
