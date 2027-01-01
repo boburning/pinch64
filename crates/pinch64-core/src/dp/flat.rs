@@ -73,6 +73,15 @@ impl State {
     fn width(self) -> u32 {
         (self.color[0] & 1023) + 1
     }
+    // A letterboxed or inset picture may have a clear slightly narrower
+    // than the framebuffer. Small HUD windows are not picture edges.
+    fn spans(self, l: u32, r: u32) -> bool {
+        let w = self.width();
+        let [left, right] = self.clip.map(x);
+        (l <= w / 5 && r >= 4 * w - w / 5)
+            || (right.saturating_sub(left) * 4 >= 13 * w && l <= left && r >= right)
+    }
+
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
@@ -290,6 +299,7 @@ impl Layer {
             *self = Self::from_state(rdp);
             return;
         }
+        let sky = backdrops(capture, &camera, self.state);
         let mut out = RdpCommands::default();
         let mut menu = Menu::default();
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
@@ -327,8 +337,13 @@ impl Layer {
                 out.push(c);
                 continue;
             };
+            if matches!(op(c), 0x24 | 0x25) && sky.get(index) == Some(&true) {
+                menu = Menu::default();
+                out.push(c);
+                continue;
+            }
             let overlay = visible.screen_overlay(c, self.scene);
-            if (overlay || op(c) == 0x36 && x(c[1]) <= w / 5 && x(c[0]) >= w * 4 - w / 5)
+            if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
                 && menu.clip_fade(*state, c, &mut out)
@@ -347,7 +362,7 @@ impl Layer {
                 let inclusive = state.cycle() >= 2;
                 let l = x(c[1]);
                 let r = x(c[0]) + if inclusive { 4 } else { 0 };
-                let spans = l <= w / 5 && r >= w * 4 - w / 5;
+                let spans = visible.spans(l, r);
                 // Keep clears, fades and scenery reaching both sides.
                 if r <= l
                     || (spans && (op(c) == 0x36 || self.scene))
@@ -369,6 +384,12 @@ impl Layer {
             out.push(&clip);
             if op(c) == 0x24 && state.cycle() == 2 {
                 copy_scaled(*state, &piece, &mut out);
+            } else if op(c) == 0x24
+                && let Some(samples) = cutout(*state, c, &piece)
+            {
+                for sample in samples {
+                    out.push(&sample);
+                }
             } else if op(c) == 0x24
                 && state.cycle() == 0
                 && state.mode[0] & 0x2c00 == 0x0c00
@@ -397,40 +418,169 @@ impl Layer {
     }
 }
 
+/// Mark contiguous rows of scenery drawn before a substantial camera
+/// pass. A small inset or a single model on a title must not make every
+/// menu a backdrop. Never look through another image or full sync.
+fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<bool> {
+    const SCENE: usize = 20;
+    if !camera.contains(&true) {
+        return Vec::new();
+    }
+    let mut sky = vec![false; camera.len()];
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    let mut row = None;
+    let mut first = 0;
+    let mut count = 0;
+    for (i, c) in capture.commands.iter().enumerate() {
+        let code = op(c);
+        if code == super::SYNC_FULL || code == 0x3f && state.color != c[..2] {
+            candidates.clear();
+            count = 0;
+            row = None;
+        }
+        if code == 0x2d && state.clip != c[..2] {
+            row = None;
+        }
+        state.observe(c);
+        if matches!(code, 8..=15) {
+            row = None;
+            if camera[i] && state.spans(x(state.clip[0]), x(state.clip[1])) {
+                count += 1;
+                if count == SCENE {
+                    for (start, end) in candidates.drain(..) {
+                        sky[start..=end].fill(true);
+                    }
+                }
+            }
+        } else if code == 0x36 {
+            row = None;
+        } else if count == 0 && matches!(code, 0x24 | 0x25) {
+            let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
+            let tile = Strip::new(state, c, x(c[1]), right);
+            // A short remainder can follow an already spanning row.
+            // Extend that candidate through either edge, but do not
+            // include unrelated artwork laid on top of the row.
+            if let Some(joined) = tile.join(row)
+                && let Some(prev) = row
+                && (joined.left < prev.left || joined.right > prev.right)
+            {
+                row = Some(joined);
+            } else {
+                first = i;
+                row = Some(tile);
+            }
+            if let Some(strip) = row
+                && strip.spans(state)
+            {
+                if let Some((start, end)) = candidates.last_mut()
+                    && *start == first
+                {
+                    *end = i;
+                } else {
+                    candidates.push((first, i));
+                }
+            }
+        }
+    }
+    sky
+}
+
+/// A point-sampled cutout can lose a whole column at 3/4 width.
+/// Take two samples inside each pixel with the original alpha test.
+/// Only duplicate an opaque replacement with full coverage and no
+/// depth, framebuffer, dithered alpha or coverage dependencies.
+fn cutout(s: State, original: &[u32], piece: &[u32]) -> Option<[[u32; 4]; 2]> {
+    let [mode, blend] = s.mode;
+    if s.cycle() != 0 || mode & 0x2c30 != 0x0c30
+        // Cycle zero's blender is (pixel * 0 + pixel * 1).
+        // Force blending, zap coverage and compare alpha to a threshold.
+        || blend & 0xcccc_7fff != 0x0c08_4201
+    {
+        return None;
+    }
+    let step = i32::from((piece[3] >> 16) as i16);
+    if !(1025..=2048).contains(&step) {
+        return None;
+    }
+    let start = i32::from((piece[2] >> 16) as i16);
+    // An integer S names the leading edge. A half-texel S already
+    // denotes the center. Decline unusual phases or reversed sampling.
+    let phase = (original[2] >> 16) & 31;
+    if !matches!(phase, 0 | 16) {
+        return None;
+    }
+    let center = start + 16 - phase as i32;
+    let sample = |offset| {
+        let mut c: [u32; 4] = piece.try_into().ok()?;
+        let pos = i16::try_from(center + offset).ok()?;
+        c[2] = (u32::from(pos as u16) << 16) | (c[2] & 65535);
+        Some(c)
+    };
+    // A fifth of a destination pixel to each side, in S10.5.
+    let delta = step / (5 * 32);
+    Some([sample(-delta)?, sample(delta)?])
+}
+
+#[derive(Clone, Copy)]
+struct Strip {
+    rows: [u32; 2],
+    left: u32,
+    right: u32,
+}
+
+impl Strip {
+    fn new(s: State, c: &[u32], l: u32, r: u32) -> Self {
+        let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
+        let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
+        let bottom = end.min(s.clip[1] & 4095) & !3;
+        Self {
+            rows: [top, bottom],
+            left: l.max(x(s.clip[0])),
+            right: r.min(x(s.clip[1])),
+        }
+    }
+
+    fn join(self, previous: Option<Self>) -> Option<Self> {
+        let other = previous?;
+        (self.rows == other.rows && self.left <= other.right && self.right >= other.left).then(
+            || Self {
+                left: self.left.min(other.left),
+                right: self.right.max(other.right),
+                ..self
+            },
+        )
+    }
+
+    fn spans(self, s: State) -> bool {
+        self.rows[1] > self.rows[0] && s.spans(self.left, self.right)
+    }
+}
+
 /// A horizontal run of adjoining texture tiles, and the contiguous
 /// rows already given black sides in this submission and color image.
 #[derive(Default)]
 struct Menu {
-    run: Option<([u32; 2], u32, u32)>,
+    run: Option<Strip>,
     barred: Option<[u32; 2]>,
 }
 
 impl Menu {
-    fn tile(&mut self, s: State, c: &[u32], mut l: u32, mut r: u32, out: &mut RdpCommands) {
-        let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
-        let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
-        let bottom = end.min(s.clip[1] & 4095) & !3;
+    fn tile(&mut self, s: State, c: &[u32], l: u32, r: u32, out: &mut RdpCommands) {
+        let tile = Strip::new(s, c, l, r);
+        let rows @ [top, bottom] = tile.rows;
         let w = s.width();
-        if s.fill[0] == 0 || bottom <= top || x(s.clip[0]) > w / 2 || x(s.clip[1]) < 7 * w / 2 {
+        if s.fill[0] == 0
+            || bottom <= top
+            || x(s.clip[0]) > w / 2
+            || x(s.clip[1]) < 7 * w / 2
+            || tile.left >= tile.right
+        {
             self.run = None;
             return;
         }
-        let rows = [top, bottom];
-        l = l.max(x(s.clip[0]));
-        r = r.min(x(s.clip[1]));
-        if l >= r {
-            return;
-        }
-        if let Some((prev, left, right)) = self.run
-            && prev == rows
-            && l <= right
-            && r >= left
-        {
-            l = l.min(left);
-            r = r.max(right);
-        }
-        if l > w / 5 || r < w * 4 - w / 5 {
-            self.run = Some((rows, l, r));
+        let strip = tile.join(self.run).unwrap_or(tile);
+        if !strip.spans(s) {
+            self.run = Some(strip);
             return;
         }
         self.run = None;
@@ -868,6 +1018,80 @@ mod tests {
             } else {
                 assert_eq!(list.last().unwrap(), &&fade[..]);
             }
+        }
+    }
+
+    #[test]
+    fn clear_spanning_a_wide_inset_stays_but_a_panel_moves() {
+        let mut state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d048000, 0x4b83c0],
+            ..Default::default()
+        };
+        assert!(state.spans(72, 1204 + 4));
+        assert!(!state.spans(72, 1204));
+        state.clip = [0x2d100000, 0x4003c0];
+        assert!(!state.spans(256, 1024));
+    }
+
+    #[test]
+    fn only_spanning_tiles_before_a_camera_scene_are_scenery() {
+        for (gap, sync, count, sky) in [
+            (0, false, 20, true),
+            (4, false, 20, false),
+            (0, true, 20, false),
+            (0, false, 1, false),
+        ] {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, 0x100000]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            // The first 304 pixels alone reach the width threshold.
+            // The final 16 pixels must still stay with their neighbours.
+            list.push(&[0x244c0200, 0x100, 0, 0x04000400]);
+            list.push(&[0x24500200, 0x4c0100, 0, 0x04000400]);
+            list.push(&[0x24280100, 0, 0, 0x04000400]);
+            list.push(&[0x24500100, (640 + gap) << 12, 0, 0x04000400]);
+            if sync {
+                list.push(&[0x29000000, 0]);
+            }
+            let mut camera = vec![false; list.len()];
+            for _ in 0..count {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            camera.resize(list.len(), true);
+            let marked = backdrops(&capture, &camera, State::default());
+            let scene = !sync && count >= 20;
+            assert_eq!(&marked[2..4], &[scene, scene]);
+            assert_eq!(&marked[4..6], &[sky, sky]);
+        }
+    }
+
+    #[test]
+    fn cutout_samples_reach_all_four_source_columns_without_overdraw_of_blended_art() {
+        let mut state = State {
+            mode: [0xef008cff, 0x0f0a4201],
+            ..Default::default()
+        };
+        let original = [0x24010040, 0, 0, 0x04000400];
+        let mut piece = original;
+        assert!(rectangle(&mut piece, 320, 0));
+        let samples = cutout(state, &original, &piece).unwrap();
+        let mut columns = [false; 4];
+        for sample in samples {
+            assert_eq!(sample[..2], piece[..2]);
+            for x in 0..3 {
+                let column = (((sample[2] >> 16) << 5) + x * (sample[3] >> 16)) >> 10;
+                columns[column as usize] = true;
+            }
+        }
+        assert_eq!(columns, [true; 4]);
+        state.mode[0] = 0xef008cef; // independently seeded alpha noise
+        assert!(cutout(state, &original, &piece).is_none());
+        state.mode[0] = 0xef008cff;
+        for bit in [1, 2, 8, 16, 32, 64, 128, 0x400000, 0x4000] {
+            state.mode[1] = 0x0f0a4201 ^ bit;
+            assert!(cutout(state, &original, &piece).is_none());
         }
     }
 }
