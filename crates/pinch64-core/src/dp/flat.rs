@@ -302,7 +302,9 @@ impl Layer {
             if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
             }
-            if matches!(op(c), super::SYNC_FULL | 0x3e) || (op(c) == 0x3f && state.color != c[..2])
+            if matches!(op(c), super::SYNC_FULL | 0x3e)
+                || (op(c) == 0x3f && state.color != c[..2])
+                || (op(c) == 0x2d && state.clip != c[..2])
             {
                 menu = Menu::default();
             }
@@ -807,7 +809,15 @@ mod tests {
 
     #[test]
     fn tiled_page_and_fade_stay_inside_the_draw_and_submission() {
-        for (gap, split, expected) in [(0, false, true), (4, false, false), (0, true, false)] {
+        let full = [0x2d000000, 0x5003c0];
+        for (gap, split, clip, expected) in [
+            (0, false, full, true),
+            (4, false, full, false),
+            (0, true, full, false),
+            // The following fade covers more columns or both fields.
+            (0, false, [0x2d020000, 0x4e03c0], true),
+            (0, false, [0x2d000000, 0x025003c0], true),
+        ] {
             let mut layer = Layer::default();
             layer.screens.push_front(Screen {
                 origin: 0x100000,
@@ -820,7 +830,7 @@ mod tests {
             let mut capture = RdpCapture::default();
             for c in [
                 [0x3f10013f, 0x100000],
-                [0x2d000000, 0x5003c0],
+                clip,
                 [0x37000000, 0],
                 [0x2f000000, 0],
             ] {
@@ -833,6 +843,7 @@ mod tests {
             capture
                 .commands
                 .push(&[0x24500380, ((640 + gap) << 12) | 32, 0, 0x04000400]);
+            capture.commands.push(&full);
             capture.commands.push(&[0x2f000000, 0x4000]);
             let fade = [0x36500380, 32];
             capture.commands.push(&fade);
@@ -849,6 +860,8 @@ mod tests {
                     assert_eq!((c[1] & 4095, (c[0] & 4095) + 4), (32, 896));
                     assert!(x(c[0]) + 4 <= 319 * 4);
                 }
+            }
+            if expected && clip == full {
                 let at = list.iter().position(|c| *c == fade).unwrap();
                 assert_eq!(list[at - 1], [0x2d0a0000, 0x4603c0]);
                 assert_eq!(list[at + 1], [0x2d000000, 0x5003c0]);
