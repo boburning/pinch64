@@ -12,6 +12,16 @@ struct Screen {
     columns: u32,
     size: u32,
     rows: u32,
+    age: u8,
+}
+
+/// Normalize whole-row offsets into the origin. Two fields separated by
+/// exactly one row cover consecutive pairs even for a fractional step.
+#[derive(Clone, Copy)]
+struct Field {
+    screen: Screen,
+    step: u32,
+    fraction: u32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -162,6 +172,8 @@ pub(super) struct Layer {
     pub(super) edge: bool,
     pub(super) camera: Vec<bool>,
     screens: VecDeque<Screen>,
+    previous: Option<Field>,
+    vertical_step: u32,
     state: State,
     scene: bool,
 }
@@ -180,8 +192,7 @@ impl Layer {
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
-        // paraLLEl-RDP. Decline cropped starts, skipped source lines and
-        // whole-pixel offsets. A fractional bias still starts in pixel 0.
+        // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
         let (h_offset, v_offset, v_end) = if vi[6] & 1023 > 550 {
             (128, 44, 621)
         } else {
@@ -205,7 +216,15 @@ impl Layer {
         // Keep stride for address matching and cap even side fills at
         // the last pixel actually sampled.
         let columns = samples(horizontal, vi[12]).min(width);
-        let rows = samples(vertical, vi[13]);
+        let step = vi[13] & 4095;
+        let bias = (vi[13] >> 16) & 4095;
+        let paired = step > 1024;
+        let previous = self.previous.take();
+        let rows = if paired && vi[0] & 0x40 != 0 && step <= 2048 && vertical > 0 {
+            1 + ((bias % 1024) + (vertical - 1) * step) / 1024
+        } else {
+            samples(vertical, vi[13])
+        };
         if size < 2
             || origin == 0
             || !origin.is_multiple_of(1 << (size - 1))
@@ -214,27 +233,56 @@ impl Layer {
             || h < h_offset
             || v < v_offset
             || columns + 1 < width
-            || origin + rows * width * (1 << (size - 1)) > ram as u32
+            || origin + (rows + bias / 1024) * width * (1 << (size - 1)) > ram as u32
         {
             self.screens.clear();
             return;
         }
-        // Age by fields, even when the same two buffers alternate.
-        if self
-            .screens
-            .front()
-            .is_some_and(|s| s.width != width || s.size != size)
-        {
+        if self.vertical_step != step {
             self.screens.clear();
+            self.vertical_step = step;
         }
-        self.screens.push_front(Screen {
+        // Three images can each stay up for two fields. Count distinct
+        // images for capacity, but expire even an unreplaced entry.
+        for screen in &mut self.screens {
+            screen.age += 1;
+        }
+        self.screens
+            .retain(|s| s.width == width && s.size == size && s.age < 8);
+        let stride = width * (1 << (size - 1));
+        let mut screen = Screen {
             size,
-            origin,
+            origin: origin + bias / 1024 * stride,
             width,
             columns,
             rows,
-        });
-        self.screens.truncate(4);
+            age: 0,
+        };
+        if paired {
+            self.previous = Some(Field {
+                screen,
+                step,
+                fraction: bias % 1024,
+            });
+            let Some(other) = previous else { return };
+            let first = other.screen;
+            if other.step != step
+                || other.fraction != bias % 1024
+                || first.width != width
+                || first.size != size
+                || first.origin.abs_diff(screen.origin) != stride
+            {
+                return;
+            }
+            // Each source row in the shorter field has its neighbour
+            // in the other field. Successive pairs advance at most two.
+            screen.origin = screen.origin.min(first.origin);
+            screen.rows = rows.min(first.rows) + 1;
+            screen.columns = columns.min(first.columns);
+        }
+        self.screens.retain(|s| s.origin != screen.origin);
+        self.screens.push_front(screen);
+        self.screens.truncate(6);
     }
     pub(super) fn reshape(&mut self, capture: &mut RdpCapture, rdp: &super::RdpState) {
         let mut camera = std::mem::take(&mut self.camera);
@@ -243,19 +291,28 @@ impl Layer {
             return;
         }
         let mut out = RdpCommands::default();
+        let mut menu = Menu::default();
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         for (index, c) in capture.commands.iter().enumerate() {
             while let Some(b) = boundaries.next_if(|b| **b == index) {
+                menu = Menu::default();
                 *b = out.len();
             }
             let state = &mut self.state;
             if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
             }
+            if matches!(op(c), super::SYNC_FULL | 0x3e)
+                || (op(c) == 0x3f && state.color != c[..2])
+                || (op(c) == 0x2d && state.clip != c[..2])
+            {
+                menu = Menu::default();
+            }
             state.observe(c);
             let w = state.width();
             let tri = matches!(op(c), 8..=15);
             if tri && camera[index] {
+                menu = Menu::default();
                 self.scene = true;
             }
             if op(c) == super::SYNC_FULL {
@@ -266,15 +323,25 @@ impl Layer {
                 continue;
             }
             let Some(visible) = state.visible(&self.screens) else {
+                menu = Menu::default();
                 out.push(c);
                 continue;
             };
-            if visible.screen_overlay(c, self.scene) {
+            let overlay = visible.screen_overlay(c, self.scene);
+            if (overlay || op(c) == 0x36 && x(c[1]) <= w / 5 && x(c[0]) >= w * 4 - w / 5)
+                && state.mode[1] & 0x4000 != 0
+                && state.cycle() < 2
+                && menu.clip_fade(*state, c, &mut out)
+            {
+                continue;
+            }
+            if overlay {
                 out.push(c);
                 continue;
             }
             let mut piece = c.to_vec();
             if tri {
+                menu.run = None;
                 triangle(&mut piece, w);
             } else {
                 let inclusive = state.cycle() >= 2;
@@ -286,11 +353,16 @@ impl Layer {
                     || (spans && (op(c) == 0x36 || self.scene))
                     || !rectangle(&mut piece, w, state.cycle())
                 {
+                    if op(c) == 0x36 && spans {
+                        menu = Menu::default();
+                    }
                     out.push(c);
                     continue;
                 }
-                if spans && op(c) != 0x36 && !self.scene {
-                    bars(visible, c, &mut out);
+                if op(c) != 0x36 && !self.scene {
+                    menu.tile(visible, c, l, r, &mut out);
+                } else {
+                    menu.run = None;
                 }
             }
             let clip = visible.clip.map(|word| with_x(word, squeezed(x(word), w)));
@@ -325,22 +397,82 @@ impl Layer {
     }
 }
 
-// Fill only inside the original scissor in the confirmed color image.
-// No depth testing or updates. Restore all changes before the guest sync.
-fn bars(s: State, original: &[u32], out: &mut RdpCommands) {
-    if s.fill[0] == 0 {
-        return;
+/// A horizontal run of adjoining texture tiles, and the contiguous
+/// rows already given black sides in this submission and color image.
+#[derive(Default)]
+struct Menu {
+    run: Option<([u32; 2], u32, u32)>,
+    barred: Option<[u32; 2]>,
+}
+
+impl Menu {
+    fn tile(&mut self, s: State, c: &[u32], mut l: u32, mut r: u32, out: &mut RdpCommands) {
+        let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
+        let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
+        let bottom = end.min(s.clip[1] & 4095) & !3;
+        let w = s.width();
+        if s.fill[0] == 0 || bottom <= top || x(s.clip[0]) > w / 2 || x(s.clip[1]) < 7 * w / 2 {
+            self.run = None;
+            return;
+        }
+        let rows = [top, bottom];
+        l = l.max(x(s.clip[0]));
+        r = r.min(x(s.clip[1]));
+        if l >= r {
+            return;
+        }
+        if let Some((prev, left, right)) = self.run
+            && prev == rows
+            && l <= right
+            && r >= left
+        {
+            l = l.min(left);
+            r = r.max(right);
+        }
+        if l > w / 5 || r < w * 4 - w / 5 {
+            self.run = Some((rows, l, r));
+            return;
+        }
+        self.run = None;
+        bars(s, top, bottom, out);
+        self.barred = Some(match self.barred {
+            Some([a, b]) if a <= bottom && b >= top => [a.min(top), b.max(bottom)],
+            _ => rows,
+        });
     }
-    // Keep every fill in the rows covered by this draw, even when a
-    // title spans multiple captures. The core bounds deferred writes by
-    // those rows, and another submission may reuse the target.
-    let top = ((original[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
-    let end = (original[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
-    let bottom = end.min(s.clip[1] & 4095) & !3;
+
+    // Restrict an overlay only where the entire draw lies on a barred
+    // page. Keep the original vertical scissor and restore it immediately.
+    fn clip_fade(&self, s: State, c: &[u32], out: &mut RdpCommands) -> bool {
+        let Some([top, bottom]) = self.barred else {
+            return false;
+        };
+        let y = |word: u32| {
+            if op(c) == 0x36 {
+                word & 4095
+            } else {
+                (((word as i32) << 18 >> 18).max(0)) as u32
+            }
+        };
+        if y(c[1]).max(s.clip[0] & 4095) < top || y(c[0]).min(s.clip[1] & 4095) > bottom {
+            return false;
+        }
+        let left = x(s.clip[0]).max(s.width() / 2);
+        let right = x(s.clip[1]).min(7 * s.width() / 2);
+        if left >= right {
+            return false;
+        }
+        out.push(&[with_x(s.clip[0], left), with_x(s.clip[1], right)]);
+        out.push(c);
+        out.push(&s.clip);
+        true
+    }
+}
+
+// Stay in the rows of this draw. Deferred write bounds do not cover
+// arbitrary rows at SyncFull, even in a previously scanned image.
+fn bars(s: State, top: u32, bottom: u32, out: &mut RdpCommands) {
     let w = s.width();
-    if bottom < top + 4 || x(s.clip[0]) > w / 2 || x(s.clip[1]) < 7 * w / 2 {
-        return;
-    }
     out.push(&[0x27000000, 0]);
     out.push(&[0x2f300000, 0]);
     out.push(&[
@@ -534,6 +666,10 @@ mod tests {
             vi[1] = origin;
             layer.shown(vi, 8 << 20);
         }
+        assert!(layer.screens.iter().any(|s| s.origin == 0x100000));
+        for _ in 0..4 {
+            layer.shown(vi, 8 << 20);
+        }
         assert!(!layer.screens.iter().any(|s| s.origin == 0x100000));
     }
 
@@ -610,6 +746,7 @@ mod tests {
                 columns: 320,
                 size: 2,
                 rows: 240,
+                age: 0,
             });
             let mut capture = RdpCapture::default();
             for c in [[0x3f10013f, 0x100000], [0x2d000000, 0x5003c0], mode] {
@@ -625,6 +762,111 @@ mod tests {
             if expected {
                 assert_eq!(modes[1], [0x2f002c00, 0]);
                 assert_eq!(modes[2], mode);
+            }
+        }
+    }
+
+    #[test]
+    fn two_complementary_fields_prove_only_their_shared_extent() {
+        for (width, step) in [(624, 2048), (576, 1984)] {
+            let mut layer = Layer::default();
+            let mut vi = [0; 14];
+            vi[0] = 0x42;
+            vi[1] = 0x100000;
+            vi[2] = width;
+            vi[9] = (108 << 16) | (108 + width);
+            vi[10] = (34 << 16) | 514;
+            vi[12] = 1024;
+            vi[13] = 0x2000000 | step;
+            layer.shown(vi, 8 << 20);
+            layer.shown(vi, 8 << 20);
+            assert!(layer.screens.is_empty());
+            vi[1] += 2 * width;
+            vi[10] -= 2;
+            layer.shown(vi, 8 << 20);
+            let screen = layer.screens.front().unwrap();
+            assert_eq!(screen.origin, 0x100000);
+            let mut sampled = [false; 480];
+            for line in 0..239 {
+                let row = (512 + line * step) as usize / 1024;
+                sampled[row..row + 2].fill(true);
+            }
+            assert_eq!(
+                screen.rows as usize,
+                sampled.iter().take_while(|&&row| row).count()
+            );
+            vi[13] += 1024 << 16;
+            vi[1] = 0x200000;
+            layer.shown(vi, 8 << 20);
+            vi[13] -= 1024 << 16;
+            layer.shown(vi, 8 << 20);
+            assert_eq!(layer.screens.front().unwrap().origin, 0x200000);
+            vi[0] = 2;
+            layer.shown(vi, 8 << 20);
+            assert!(layer.screens.is_empty());
+        }
+    }
+
+    #[test]
+    fn tiled_page_and_fade_stay_inside_the_draw_and_submission() {
+        let full = [0x2d000000, 0x5003c0];
+        for (gap, split, clip, expected) in [
+            (0, false, full, true),
+            (4, false, full, false),
+            (0, true, full, false),
+            // The following fade covers more columns or both fields.
+            (0, false, [0x2d020000, 0x4e03c0], true),
+            (0, false, [0x2d000000, 0x025003c0], true),
+        ] {
+            let mut layer = Layer::default();
+            layer.screens.push_front(Screen {
+                origin: 0x100000,
+                width: 320,
+                columns: 319,
+                size: 2,
+                rows: 240,
+                age: 0,
+            });
+            let mut capture = RdpCapture::default();
+            for c in [
+                [0x3f10013f, 0x100000],
+                clip,
+                [0x37000000, 0],
+                [0x2f000000, 0],
+            ] {
+                capture.commands.push(&c);
+            }
+            capture.commands.push(&[0x24280380, 32, 0, 0x04000400]);
+            if split {
+                capture.submission_boundaries.push(capture.commands.len());
+            }
+            capture
+                .commands
+                .push(&[0x24500380, ((640 + gap) << 12) | 32, 0, 0x04000400]);
+            capture.commands.push(&full);
+            capture.commands.push(&[0x2f000000, 0x4000]);
+            let fade = [0x36500380, 32];
+            capture.commands.push(&fade);
+            layer.camera = vec![false; capture.commands.len()];
+            layer.reshape(&mut capture, &Default::default());
+            let list: Vec<_> = capture.commands.iter().collect();
+            let fills: Vec<_> = list
+                .iter()
+                .filter(|c| op(c) == 0x36 && **c != fade)
+                .collect();
+            assert_eq!(fills.len(), if expected { 2 } else { 0 });
+            if expected {
+                for c in fills {
+                    assert_eq!((c[1] & 4095, (c[0] & 4095) + 4), (32, 896));
+                    assert!(x(c[0]) + 4 <= 319 * 4);
+                }
+            }
+            if expected && clip == full {
+                let at = list.iter().position(|c| *c == fade).unwrap();
+                assert_eq!(list[at - 1], [0x2d0a0000, 0x4603c0]);
+                assert_eq!(list[at + 1], [0x2d000000, 0x5003c0]);
+            } else {
+                assert_eq!(list.last().unwrap(), &&fade[..]);
             }
         }
     }
