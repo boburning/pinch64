@@ -578,7 +578,7 @@ impl Code {
     /// Run this first plan from now on.
     fn start_with(&mut self, plan: Plan) {
         let improves = |&call: &Call| match call {
-            Call::Compute(_, word) => arithmetic(word).is_some(),
+            Call::Compute(_, word) => computation(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
             Call::Control(_) | Call::Camera(_) => false,
@@ -975,7 +975,14 @@ fn arithmetic(word: u32) -> Option<Vector> {
     })
 }
 
-/// The words that use the divider. They have the fields of a VMOV.
+/// Every vector word with a generated form.
+fn computation(word: u32) -> Option<Vector> {
+    arithmetic(word).or_else(|| division(word))
+}
+
+/// The words that use the divider. They have the fields of a VMOV. The
+/// hybrid's regions copy only `arithmetic`, because their frames have no
+/// divider.
 fn division(word: u32) -> Option<Vector> {
     let square_root = word & 4 != 0;
     let op = match word & 63 {
@@ -1110,10 +1117,7 @@ impl Plan {
                         end = index + 2;
                     }
                 }
-                Word::Interpreted
-                    if promote
-                        && let Some(vector) = arithmetic(word).or_else(|| division(word)) =>
-                {
+                Word::Interpreted if promote && let Some(vector) = computation(word) => {
                     match vector.op {
                         VectorOp::Product { .. } => work.products += 1,
                         VectorOp::Add

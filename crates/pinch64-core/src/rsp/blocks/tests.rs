@@ -1691,9 +1691,11 @@ fn hot_reciprocals_match_single_issues() {
         let mut start = program(&mut random);
         for lane in 0..8u32 {
             // The operand comes from `lane`, the result goes to another one.
+            // Elements below 8 do not repeat the operand in every routed lane.
             let op = |function: u32, vd: u32, vt: u32| {
                 let to = (lane + 3) & 7;
-                0x4a00_0000 | (8 | lane) << 21 | vt << 16 | to << 11 | vd << 6 | function
+                let element = if function & 3 == 2 { lane } else { 8 | lane };
+                0x4a00_0000 | element << 21 | vt << 16 | to << 11 | vd << 6 | function
             };
             let high = op(function & 4 | 0x32, 3, 1);
             let low = op(function, 4, 2);
@@ -1709,7 +1711,9 @@ fn hot_reciprocals_match_single_issues() {
         assert!(start.write_local_word(PhysicalAddress(0x0400_1060), 0x0800_0000)); // J 0
         assert!(start.write_local_word(PhysicalAddress(0x0400_1064), 0));
         let clocks = start.clone().try_block(&mut blocks, 64).unwrap();
-        blocks.code.last_mut().unwrap().until_promotion = 1;
+        let code = blocks.code.last_mut().unwrap();
+        assert_ne!(code.until_promotion, 0);
+        code.until_promotion = 1;
         let before = blocks.stats();
         for inputs in inputs.as_chunks::<8>().0 {
             let mut hot = start.clone();
