@@ -1030,14 +1030,19 @@ and ordinary review can tighten them.
   private run stays with the unpublished reproduction artifacts the testing guide keeps private.
 - **Not decided here.** Input routes and recordings: December 23 left them unanswered, and the
   [testing guide](TESTING.md#compatibility-evidence-levels) keeps input recordings private.
+  Guarded patches too: December 23 left them unanswered, and a patch of authored guest code
+  that carries no game content and rewrites no image is neither clearly an adapter nor excluded.
 - **Knowledge derived from the private test library.** December 23 kept such maps in private
   sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs), and
   the agents' instructions keep catalog results private. This amendment is read as letting
   reviewed technical knowledge about an image be published even when the project learned it
   from that library, named only by the identity the testing guide already allows. The
   library's listings, paths, hashes of its own files, saves, raw runs and per-game figures stay
-  private. Many published maps can show which images the project holds, as the compatibility
-  inventory already does. **This reading is the owner's to confirm.**
+  private. The rules that keep maps and other working files of private inputs private or local
+  cover working files and outputs. Only a separately reviewed contribution may be published.
+  Many published maps can show which images the project holds, as the compatibility inventory
+  already does. **This reading is the owner's to confirm. Until then, such knowledge stays
+  private.**
 - **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
   per-game fact, as [D29](#d29-delivery-boundaries) asks.
 - **No metadata service** is added.
