@@ -115,6 +115,15 @@ struct Pair<'a> {
 /// product before matching.
 pub fn halfway_map(earlier: &List, later: &List, back: f64) -> Result<Vec<(Key, Decision)>, Cut> {
     let (old, new) = (&earlier.0[..], &later.0[..]);
+    // Both cases guarantee a cut. Avoid indexing all the earlier point
+    // words and allocating the alignment tables for an empty draw.
+    let has_model = |entry: &Entry| !entry.matrix.camera;
+    if !new.iter().any(|e| has_model(e) && !e.words.is_empty()) {
+        return Err(Cut::NoPoints);
+    }
+    if !old.iter().any(has_model) {
+        return Err(Cut::LowCoverage);
+    }
     let pair = Pair {
         old,
         new,
@@ -176,9 +185,7 @@ impl Pair<'_> {
                 distances.push(((x - u).powi(2) + (y - v).powi(2)).sqrt() / 2.0);
             }
         }
-        if total == 0 {
-            return Err(Cut::NoPoints);
-        }
+        debug_assert!(total > 0);
         if matched * 2 < total {
             return Err(Cut::LowCoverage);
         }

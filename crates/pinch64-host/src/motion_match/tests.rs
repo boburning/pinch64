@@ -216,3 +216,21 @@ fn no_partner_for_an_extra_projection() {
     assert_eq!(result[0].1, Decision::Unmatched);
     assert_eq!(result[1].1, Decision::Unchanged);
 }
+
+#[test]
+fn cuts_without_drawn_models_distinguish_which_task_is_missing_evidence() {
+    let mut camera = identity(0.0);
+    camera[11] = 1.0;
+    let only_camera = task(&[(camera, 1)]);
+    let no_points = task(&[(identity(1.0), 0)]);
+    let model = task(&[(identity(1.0), 1)]);
+    assert_eq!(halfway_map(&model, &only_camera, 0.5), Err(Cut::NoPoints));
+    assert_eq!(
+        halfway_map(&only_camera, &no_points, 0.5),
+        Err(Cut::NoPoints)
+    );
+    assert_eq!(
+        halfway_map(&only_camera, &model, 0.5),
+        Err(Cut::LowCoverage)
+    );
+}
