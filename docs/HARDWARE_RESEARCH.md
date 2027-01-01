@@ -119,6 +119,22 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   went on with a Rumble Pak, for 1,200 fields. The Mupen64Plus game database agrees for each of the
   titles that match by name, about 100. An ID outside the table gets
   no Rumble Pak.
+- **Rumble for every player.** When Auto gives port 1 a Rumble Pak because of
+  the header ID, ports 2–4 get one too, also in an exact image listed below
+  with a port 1 Rumble Pak. On `f8c96a24a`, headless, Fast,
+  8 MiB, draws discarded, 100 images, 97 of them with IDs from the table, ran
+  for 4,801 fields with four controllers and scripted input, with a Rumble
+  Pak in port 1 and then in all four. None halted either way, and controller
+  1 stayed in use, though `NVLE` read all controllers in a quarter fewer
+  fields with four Paks, which wasn't looked into. Pictures weren't viewed. Motors on ports 2–4 ran in eight:
+  on all three for `NDYE` and `NRCE`, on one for `NKAE`, `NKGE`, `NMFJ` and
+  `NW4E`, and for a single field on port 4 for `CZLJ` and `CZLE`. The input
+  chose no multiplayer mode, so more games may use them. 15 of
+  the images also went on for 3,301 fields from a state made with the one
+  Pak and loaded with four, and the other way round. None halted. With the
+  added Paks, motors on ports 2–4 then ran in `NDYE`, `NKGE`, `NMFJ` and
+  `NW4E`, but not in `NRCE` and `NKAE`, which ran them when started with
+  four. So a game may not use a Pak right after such a load.
 - **Progress on the Pak.** That ares file marks 60 header IDs with both a
   save chip and a Controller Pak. One image of each was started with an empty
   slot, and within 1,500 fields 11 said that they can't save without a
@@ -182,8 +198,9 @@ unknown digest, give port 1 a Controller Pak if [the game has no save on a
 cartridge](#games-with-no-cartridge-save) or disk, or [can't save its progress
 there](#games-with-a-cartridge-save). If it has one, give port 1 a
 Rumble Pak only when its header ID is [known to use
-one](#games-with-a-cartridge-save), or else a Controller Pak only when the ID
-is [listed for extras](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
+one](#games-with-a-cartridge-save), and ports 2–4 as well, or else
+a Controller Pak only when the ID is [listed for
+extras](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
 empty. Host vibration is a separate output route.
 Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 

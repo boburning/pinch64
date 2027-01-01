@@ -1353,7 +1353,7 @@ impl Cartridge {
         };
         let marked = input.strip_prefix(AUTO_WRITE);
         let input = marked.unwrap_or(input);
-        let (state, build) = if any_build {
+        let (mut state, build) = if any_build {
             host::CartridgeSnapshot::from_any_build(input, &self.session)
         } else {
             host::CartridgeSnapshot::from_bytes(input, &self.session)
@@ -1416,6 +1416,11 @@ impl Cartridge {
             && let Some(card) = state.controller_pak()
         {
             check_auto_state_card(self.session.cartridge_sha256(), card, marked.is_some())?;
+        }
+        // A Rumble Pak in ports 2–4 doesn't tie a player's state to them.
+        // Run-ahead and netplay go on with the same machine.
+        if any_build {
+            state.match_rumble_paks(&self.session);
         }
         self.session
             .restore_owned(state)
@@ -3967,7 +3972,7 @@ fn load(
         let available = std::array::from_fn(|p| {
             !ASSIGNED[p].load(Ordering::Relaxed)
                 && matches!(requests[p], PakRequest::Auto)
-                && choice[p] == PakChoice::Empty
+                && (choice[p] == PakChoice::Empty || p != 0 && choice[p] == PakChoice::Rumble)
                 && voice_port != Some(p)
                 && mouse_port != Some(p)
         });
@@ -4778,7 +4783,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_gives_an_unlisted_game_the_pak_it_can_use_in_port_one() {
+    fn auto_gives_an_unlisted_game_the_paks_it_can_use() {
         use PakChoice::{Empty, Memory, Rumble};
         use PakRequest::{Auto, Manual};
         let rumble = host::AutoPakGame {
@@ -4790,20 +4795,20 @@ mod tests {
             ..saving_game([0; 32])
         };
         let games = [
-            (host::AutoPakGame::default(), Memory),
-            (saving_game([0; 32]), Empty),
-            (extras, Memory),
-            (rumble, Rumble),
+            (host::AutoPakGame::default(), Memory, Empty),
+            (saving_game([0; 32]), Empty, Empty),
+            (extras, Memory, Empty),
+            (rumble, Rumble, Rumble),
         ];
-        for (game, automatic) in games {
+        for (game, automatic, others) in games {
             assert_eq!(
                 PakRequest::resolve([Auto; PORTS], game),
-                [automatic, Empty, Empty, Empty]
+                [automatic, others, others, others]
             );
             for choice in [Empty, Memory, Rumble] {
                 assert_eq!(
                     PakRequest::resolve([Manual(choice), Auto, Auto, Auto], game),
-                    [choice, Empty, Empty, Empty]
+                    [choice, others, others, others]
                 );
             }
         }
@@ -5006,6 +5011,43 @@ mod tests {
                 assert_eq!(notice, None);
             }
             assert_eq!(cart.change_paks(None), None);
+        }
+    }
+
+    #[test]
+    fn rumble_paks_of_controllers_2_to_4_never_refuse_a_state_the_player_loads() {
+        use PakChoice::{Empty, Memory, Rumble};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let cart = |paks: [PakChoice; PORTS]| {
+            let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+            let mut cart = Cartridge::new(session, [Empty; PORTS], Default::default(), true);
+            cart.started = true;
+            cart.reset(paks);
+            cart
+        };
+        let old = cart([Empty; PORTS]).session.snapshot().unwrap().to_bytes();
+        let mut with_paks = cart([Empty, Rumble, Rumble, Rumble]);
+        assert!(with_paks.load_state(&old, true).is_ok());
+        for port in 1..PORTS {
+            assert!(with_paks.session.extra_rumble(port).is_some());
+        }
+        // What is saved from here has the Paks, and loads without them too.
+        // Other Paks still have to match.
+        let new = with_paks.session.snapshot().unwrap().to_bytes();
+        assert!(with_paks.load_state(&new, true).is_ok());
+        let mut without = cart([Empty; PORTS]);
+        assert!(without.load_state(&new, false).is_err());
+        assert!(without.load_state(&new, true).is_ok());
+        assert!((1..PORTS).all(|port| without.session.extra_rumble(port).is_none()));
+        let mut mouse = cart([Empty; PORTS]);
+        assert!(mouse.attach_mouse(1));
+        assert!(mouse.load_state(&new, true).is_err());
+        // A reset keeps the mouse when Auto would give its port a Pak.
+        mouse.reset([Empty, Rumble, Rumble, Empty]);
+        assert_eq!(mouse.pak, [Empty, Empty, Rumble, Empty]);
+        assert_eq!(mouse.session.machine().mouse_port(), Some(1));
+        for paks in [[Rumble, Empty, Empty, Empty], [Empty, Memory, Empty, Empty]] {
+            assert!(cart(paks).load_state(&old, true).is_err());
         }
     }
 
