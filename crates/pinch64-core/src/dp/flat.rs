@@ -12,7 +12,8 @@ struct Screen {
     columns: u32,
     size: u32,
     rows: u32,
-    age: u8,
+    changes: u8,
+    idle: u16,
 }
 
 /// Normalize whole-row offsets into the origin. Two fields separated by
@@ -182,7 +183,7 @@ pub(super) struct Layer {
     pub(super) camera: Vec<bool>,
     screens: VecDeque<Screen>,
     previous: Option<Field>,
-    vertical_step: u32,
+
     state: State,
     scene: bool,
 }
@@ -247,17 +248,6 @@ impl Layer {
             self.screens.clear();
             return;
         }
-        if self.vertical_step != step {
-            self.screens.clear();
-            self.vertical_step = step;
-        }
-        // Three images can each stay up for two fields. Count distinct
-        // images for capacity, but expire even an unreplaced entry.
-        for screen in &mut self.screens {
-            screen.age += 1;
-        }
-        self.screens
-            .retain(|s| s.width == width && s.size == size && s.age < 8);
         let stride = width * (1 << (size - 1));
         let mut screen = Screen {
             size,
@@ -265,14 +255,41 @@ impl Layer {
             width,
             columns,
             rows,
-            age: 0,
+            changes: 0,
+            idle: 0,
         };
+        let fraction = bias % 1024;
+        self.previous = Some(Field {
+            screen,
+            step,
+            fraction,
+        });
+        // A loading screen may stay up while another image is being
+        // drawn in pieces. Count changes of source, not repeated scans.
+        // Still retire dormant images after a long stationary display.
+        let changed = previous.is_none_or(|p| p.screen.origin != screen.origin);
+        self.screens.retain_mut(|known| {
+            if previous.is_none_or(|p| p.step != step) || known.width != width || known.size != size
+            {
+                return false;
+            }
+            // Some games switch to showing A's even field and B's odd
+            // field every frame. Either parity can refresh a *proven*
+            // pair, never create one or increase its extent.
+            if paired
+                && (screen.origin == known.origin || screen.origin == known.origin + stride)
+                && rows + 1 >= known.rows
+                && columns >= known.columns
+            {
+                known.changes = 0;
+                known.idle = 0;
+            } else {
+                known.changes += u8::from(changed);
+                known.idle += 1;
+            }
+            known.changes < 8 && known.idle < 300
+        });
         if paired {
-            self.previous = Some(Field {
-                screen,
-                step,
-                fraction: bias % 1024,
-            });
             let Some(other) = previous else { return };
             let first = other.screen;
             if other.step != step
@@ -305,7 +322,10 @@ impl Layer {
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         for (index, c) in capture.commands.iter().enumerate() {
             while let Some(b) = boundaries.next_if(|b| **b == index) {
-                menu = Menu::default();
+                // The last tile still supplies the entire row interval
+                // to RdpFootprint::draw. Carry only the adjoining strip,
+                // never earlier side fills or any commands across passes.
+                menu.barred = None;
                 *b = out.len();
             }
             let state = &mut self.state;
@@ -817,10 +837,19 @@ mod tests {
             layer.shown(vi, 8 << 20);
         }
         assert!(layer.screens.iter().any(|s| s.origin == 0x100000));
-        for _ in 0..4 {
+        for _ in 0..60 {
+            layer.shown(vi, 8 << 20);
+        }
+        assert!(layer.screens.iter().any(|s| s.origin == 0x100000));
+        for origin in [0x200000, 0x300000, 0x200000, 0x300000] {
+            vi[1] = origin;
             layer.shown(vi, 8 << 20);
         }
         assert!(!layer.screens.iter().any(|s| s.origin == 0x100000));
+        for _ in 0..300 {
+            layer.shown(vi, 8 << 20);
+        }
+        assert_eq!(layer.screens.len(), 1);
     }
 
     #[test]
@@ -896,7 +925,8 @@ mod tests {
                 columns: 320,
                 size: 2,
                 rows: 240,
-                age: 0,
+                changes: 0,
+                idle: 0,
             });
             let mut capture = RdpCapture::default();
             for c in [[0x3f10013f, 0x100000], [0x2d000000, 0x5003c0], mode] {
@@ -963,7 +993,8 @@ mod tests {
         for (gap, split, clip, expected) in [
             (0, false, full, true),
             (4, false, full, false),
-            (0, true, full, false),
+            (0, true, full, true),
+            (4, true, full, false),
             // The following fade covers more columns or both fields.
             (0, false, [0x2d020000, 0x4e03c0], true),
             (0, false, [0x2d000000, 0x025003c0], true),
@@ -975,7 +1006,8 @@ mod tests {
                 columns: 319,
                 size: 2,
                 rows: 240,
-                age: 0,
+                changes: 0,
+                idle: 0,
             });
             let mut capture = RdpCapture::default();
             for c in [
@@ -1005,6 +1037,12 @@ mod tests {
                 .filter(|c| op(c) == 0x36 && **c != fade)
                 .collect();
             assert_eq!(fills.len(), if expected { 2 } else { 0 });
+            if split {
+                let boundary = capture.submission_boundaries[0];
+                assert_eq!(list[..boundary].iter().filter(|c| op(c) == 0x24).count(), 1);
+                assert!(!list[..boundary].iter().any(|c| op(c) == 0x36));
+                assert_eq!(list[boundary..].iter().filter(|c| op(c) == 0x24).count(), 1);
+            }
             if expected {
                 for c in fills {
                     assert_eq!((c[1] & 4095, (c[0] & 4095) + 4), (32, 896));
@@ -1093,5 +1131,47 @@ mod tests {
             state.mode[1] = 0x0f0a4201 ^ bit;
             assert!(cutout(state, &original, &piece).is_none());
         }
+    }
+
+    #[test]
+    fn alternating_parities_refresh_only_previously_paired_images() {
+        let mut vi = [0; 14];
+        vi[0] = 0x42;
+        vi[2] = 624;
+        vi[9] = (108 << 16) | 732;
+        vi[10] = (34 << 16) | 514;
+        vi[12] = 1024;
+        vi[13] = 0x02000800;
+        let stride = 624 * 2;
+        let [a, b, c] = [0x100000, 0x200000, 0x300000];
+        let mut layer = Layer::default();
+        for origin in [a, a + stride, b, b + stride, c, c + stride] {
+            vi[1] = origin;
+            layer.shown(vi, 8 << 20);
+        }
+        for _ in 0..60 {
+            for origin in [a, b + stride, 0x400000] {
+                vi[1] = origin;
+                layer.shown(vi, 8 << 20);
+            }
+        }
+        assert_eq!(layer.screens.len(), 2);
+        for origin in [a, b] {
+            assert!(
+                layer
+                    .screens
+                    .iter()
+                    .any(|s| s.origin == origin && s.rows == 480)
+            );
+        }
+        // A field from a much smaller window cannot prolong the pair.
+        vi[10] -= 200;
+        for _ in 0..10 {
+            for origin in [a, b + stride] {
+                vi[1] = origin;
+                layer.shown(vi, 8 << 20);
+            }
+        }
+        assert!(layer.screens.is_empty());
     }
 }

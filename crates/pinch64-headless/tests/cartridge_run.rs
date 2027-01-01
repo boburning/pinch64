@@ -8410,7 +8410,14 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         }
         code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
         code.extend(cpu_fill_green());
-        code.extend(submit(list.len() as u32));
+        if tiled {
+            // End the first submission between tiles. Leave the DPC
+            // current address there, then extend the list through sync.
+            code.extend(submit(12));
+            code.extend(store(4, RDP_LIST + 4 * list.len() as u32));
+        } else {
+            code.extend(submit(list.len() as u32));
+        }
         code.extend(IDLE);
         let rom = scratch.file(
             if short {
