@@ -457,7 +457,13 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
         } else if count == 0 && matches!(code, 0x24 | 0x25) {
             let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
             let tile = Strip::new(state, c, x(c[1]), right);
-            if let Some(joined) = tile.join(row) {
+            // A short remainder can follow an already spanning row.
+            // Extend that candidate through either edge, but do not
+            // include unrelated artwork laid on top of the row.
+            if let Some(joined) = tile.join(row)
+                && let Some(prev) = row
+                && (joined.left < prev.left || joined.right > prev.right)
+            {
                 row = Some(joined);
             } else {
                 first = i;
@@ -466,8 +472,13 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
             if let Some(strip) = row
                 && strip.spans(state)
             {
-                candidates.push((first, i));
-                row = None;
+                if let Some((start, end)) = candidates.last_mut()
+                    && *start == first
+                {
+                    *end = i;
+                } else {
+                    candidates.push((first, i));
+                }
             }
         }
     }
@@ -480,7 +491,7 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
 /// depth, framebuffer, dithered alpha or coverage dependencies.
 fn cutout(s: State, original: &[u32], piece: &[u32]) -> Option<[[u32; 4]; 2]> {
     let [mode, blend] = s.mode;
-    if s.cycle() != 0 || mode & 0x2c00 != 0x0c00
+    if s.cycle() != 0 || mode & 0x2c30 != 0x0c30
         // Cycle zero's blender is (pixel * 0 + pixel * 1).
         // Force blending, zap coverage and compare alpha to a threshold.
         || blend & 0xcccc_7fff != 0x0c08_4201
@@ -1035,6 +1046,10 @@ mod tests {
             let list = &mut capture.commands;
             list.push(&[0x3f10013f, 0x100000]);
             list.push(&[0x2d000000, 0x5003c0]);
+            // The first 304 pixels alone reach the width threshold.
+            // The final 16 pixels must still stay with their neighbours.
+            list.push(&[0x244c0200, 0x100, 0, 0x04000400]);
+            list.push(&[0x24500200, 0x4c0100, 0, 0x04000400]);
             list.push(&[0x24280100, 0, 0, 0x04000400]);
             list.push(&[0x24500100, (640 + gap) << 12, 0, 0x04000400]);
             if sync {
@@ -1046,7 +1061,9 @@ mod tests {
             }
             camera.resize(list.len(), true);
             let marked = backdrops(&capture, &camera, State::default());
-            assert_eq!(&marked[2..4], &[sky, sky]);
+            let scene = !sync && count >= 20;
+            assert_eq!(&marked[2..4], &[scene, scene]);
+            assert_eq!(&marked[4..6], &[sky, sky]);
         }
     }
 
@@ -1069,6 +1086,9 @@ mod tests {
             }
         }
         assert_eq!(columns, [true; 4]);
+        state.mode[0] = 0xef008cef; // independently seeded alpha noise
+        assert!(cutout(state, &original, &piece).is_none());
+        state.mode[0] = 0xef008cff;
         for bit in [1, 2, 8, 16, 32, 64, 128, 0x400000, 0x4000] {
             state.mode[1] = 0x0f0a4201 ^ bit;
             assert!(cutout(state, &original, &piece).is_none());
