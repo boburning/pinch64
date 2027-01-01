@@ -1136,6 +1136,7 @@ impl Machine {
         self.disk_drive.clone_from(&snapshot.disk_drive);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         let wider_view = self.wider_view();
+        let flat = self.flat_shape();
         self.rsp.clone_from(&snapshot.rsp);
         self.set_wider_view(wider_view);
         self.pi = snapshot.pi;
@@ -1147,6 +1148,7 @@ impl Machine {
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
+        self.set_flat_shape(flat);
         self.ri = snapshot.ri;
         self.cpu_stall = snapshot.cpu_stall;
         self.store_buffer =

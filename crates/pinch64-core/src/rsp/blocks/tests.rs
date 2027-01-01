@@ -370,6 +370,7 @@ fn promote_all(blocks: &mut Blocks) {
             if code.until_promotion != 0 {
                 code.until_promotion = 0;
                 blocks.compilation.ask(Job {
+                    camera: false,
                     position,
                     pc: 4 * index as u16,
                     words: code.words.clone(),
@@ -386,6 +387,10 @@ fn promote_all(blocks: &mut Blocks) {
 /// Overlays and earlier states return, some programs run over the end of IMEM,
 /// and some change where nothing runs.
 fn compare_untimed(seed: u64, blocks: &mut Blocks) {
+    compare_marks(seed, blocks, false);
+}
+
+fn compare_marks(seed: u64, blocks: &mut Blocks, marked: bool) {
     let mut random = Random(seed);
     let mut stepped = program(&mut random);
     let shift = random.pick(&[0, 0, 500, 1000]);
@@ -405,6 +410,12 @@ fn compare_untimed(seed: u64, blocks: &mut Blocks) {
         }
     }
     stepped.pc = pc(&mut random);
+    stepped.track_camera(marked);
+    if let Some(c) = &mut stepped.memory.camera {
+        for address in (0..4096).step_by(64) {
+            c.projection(address);
+        }
+    }
     let mut candidate = stepped.clone();
     let mut saved = stepped.clone();
     for window in 0..60 {
@@ -452,6 +463,9 @@ fn compare_untimed(seed: u64, blocks: &mut Blocks) {
             digest(&stepped),
             "seed {seed}, window {window}"
         );
+        if let Some(c) = &candidate.memory.camera {
+            c.assert_matches(stepped.memory.camera.as_deref().unwrap());
+        }
         if ran < words {
             // Go on elsewhere after a word that is not local.
             let pc = pc(&mut random);
@@ -914,6 +928,7 @@ fn a_block_keeps_its_plan_while_the_larger_one_compiles() {
 #[test]
 fn the_compiling_thread_ends_with_its_owner_and_can_fail() {
     let job = |words: &[u32]| Job {
+        camera: false,
         position: 0,
         pc: 0,
         words: words.into(),
@@ -2702,4 +2717,19 @@ fn local_windows_stop_before_device_words_at_entry_and_after_a_block() {
         }
         assert_eq!(blocks.stats().block_words, 2);
     }
+}
+
+#[test]
+fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
+    let mut blocks = enabled();
+    blocks.compile_in_place();
+    for seed in 0..12 {
+        compare_marks(seed, &mut blocks, true);
+        for code in &mut blocks.code {
+            code.until_promotion = code.until_promotion.min(1);
+        }
+        compare_marks(seed, &mut blocks, true);
+        compare_untimed(seed, &mut blocks);
+    }
+    assert!(blocks.stats().segment_calls > 0);
 }

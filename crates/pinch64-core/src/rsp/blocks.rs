@@ -358,6 +358,8 @@ enum Call {
     Move(u32),
     /// A local COP0 move with RT's value.
     Control(u32),
+    /// Propagate the decoded word's camera dependencies before it runs.
+    Camera(u32),
 }
 
 /// What a block's calls reach: the vector unit, SP memory and the SP registers
@@ -378,6 +380,14 @@ impl Host for BlockHost<'_> {
 
     fn call(&mut self, calls: &Vec<Call>, index: u32, operand: u32) -> u32 {
         match calls[index as usize] {
+            Call::Camera(word) => {
+                self.memory
+                    .camera
+                    .as_mut()
+                    .expect("camera plan")
+                    .step(word, operand);
+                0
+            }
             Call::Compute(function, word) => {
                 let executed = function(self.vector, word);
                 debug_assert!(executed, "a supported vector word");
@@ -569,7 +579,7 @@ impl Code {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
-            Call::Control(_) => false,
+            Call::Control(_) | Call::Camera(_) => false,
         };
         if self.first < self.words.len() || plan.calls.iter().any(improves) {
             self.until_promotion = PROMOTION_RUNS;
@@ -591,6 +601,7 @@ impl Code {
 }
 
 pub(crate) struct Blocks {
+    camera: bool,
     compilation: Compilation,
     /// Timed blocks by entry PC.
     entries: Vec<Vec<Entry>>,
@@ -620,6 +631,7 @@ impl Default for Blocks {
     /// that clocks a local window also runs blocks.
     fn default() -> Self {
         Self {
+            camera: false,
             compilation: Compilation::default(),
             entries: Vec::new(),
             programs: Vec::new(),
@@ -764,7 +776,12 @@ impl Blocks {
     }
 
     /// Drop the other engine's blocks.
-    fn set_untimed(&mut self, untimed: bool) {
+    fn select_mode(&mut self, untimed: bool, camera: bool) {
+        // The prepared cache contains only the ordinary variant.
+        if self.camera != camera {
+            self.clear();
+            self.camera = camera;
+        }
         if self.untimed != untimed {
             self.clear();
             self.untimed = untimed;
@@ -852,13 +869,16 @@ impl Blocks {
     fn compile(&mut self, pc: u16, position: usize) -> bool {
         let code = &mut self.code[position];
         let segment = &code.words[..code.first];
-        if let Some(plan) = self.prepared.remove(segment) {
+        if !self.camera
+            && let Some(plan) = self.prepared.remove(segment)
+        {
             self.prepared_counts.used += 1;
             code.start_with(plan);
             return true;
         }
         if self.untimed
             && self.compilation.ask(Job {
+                camera: self.camera,
                 position,
                 pc,
                 words: segment.into(),
@@ -870,7 +890,7 @@ impl Blocks {
         }
         let plan = self
             .compilation
-            .attempt(|| Plan::compile(pc, segment, false));
+            .attempt(|| Plan::lower(pc, segment, false, self.camera));
         self.first_plan(position, plan)
     }
 
@@ -1040,6 +1060,9 @@ impl Plan {
     }
 
     fn compile(pc: u16, words: &[u32], promote: bool) -> Result<Self, CompileError> {
+        Self::lower(pc, words, promote, false)
+    }
+    fn lower(pc: u16, words: &[u32], promote: bool, camera: bool) -> Result<Self, CompileError> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
         let mut work = Work::default();
@@ -1047,6 +1070,14 @@ impl Plan {
         // The end of the segment, once its branch or jump has been seen.
         let mut end = words.len();
         for (index, (word_pc, word)) in addresses(pc, words).enumerate() {
+            if camera {
+                operations.push(Operation::Call {
+                    index: calls.len() as u32,
+                    input: ((word >> 21) & 31) as u8,
+                    output: 0,
+                });
+                calls.push(Call::Camera(word));
+            }
             let before = operations.len();
             match decode(word, word_pc, &mut operations) {
                 Word::Plain | Word::Control(_) => {
@@ -1501,7 +1532,7 @@ impl Rsp {
         if !self.may_enter(blocks, available) {
             return None;
         }
-        blocks.set_untimed(false);
+        blocks.select_mode(false, self.memory.camera.is_some());
         let mut index = usize::from(self.pc >> 2);
         let generation = self.memory.imem_generation();
         let found = blocks.entries.get_mut(index).and_then(|entries| {
@@ -1572,7 +1603,7 @@ impl Rsp {
             if shared.earns_promotion() {
                 let plan = blocks
                     .compilation
-                    .attempt(|| Plan::compile(pc, &shared.words, true));
+                    .attempt(|| Plan::lower(pc, &shared.words, true, blocks.camera));
                 shared.promote(plan, &mut blocks.totals);
             }
             let plan = shared.plan().expect("an entry names only compiled code");
@@ -1609,7 +1640,7 @@ impl Rsp {
         if !self.may_enter(blocks, words) {
             return None;
         }
-        blocks.set_untimed(true);
+        blocks.select_mode(true, self.memory.camera.is_some());
         if blocks.compilation.owed() {
             blocks.take_made(false);
         }
@@ -1648,6 +1679,7 @@ impl Rsp {
             };
             if code.earns_promotion() {
                 let asked = blocks.compilation.ask(Job {
+                    camera: blocks.camera,
                     position,
                     pc,
                     words: code.words.clone(),
@@ -1656,7 +1688,7 @@ impl Rsp {
                 if !asked {
                     let plan = blocks
                         .compilation
-                        .attempt(|| Plan::compile(pc, &code.words, true));
+                        .attempt(|| Plan::lower(pc, &code.words, true, blocks.camera));
                     code.promote(plan, &mut blocks.totals);
                 }
             }

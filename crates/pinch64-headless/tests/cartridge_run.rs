@@ -8185,3 +8185,214 @@ fn the_snap_station_keeps_each_photo_the_game_shows() {
         serde_json::json!([1])
     );
 }
+
+#[cfg(feature = "rdp")]
+#[test]
+fn flat_shape_follows_the_camera_to_only_one_triangle() {
+    // Two 128-pixel spans, each a left-major triangle with parallel edges.
+    // The RSP computes the first left edge from the widened projection.
+    let mut data = vec![0; 16];
+    data[0] = 0x10000;
+    data[2] = 2;
+    data[5] = 0xffffffff;
+    data[7] = 0xffec0000;
+    data[8] = 0x80000000;
+    data.extend([
+        0x8c010000, // lw at,0(zero) = 1.0 (integer column)
+        0x000109c0, // sll at,at,7
+        0xac010138, // sw at, first XH
+        0, 0, 0, 0, 0, 0, 0, 0, 0x0000000d,
+    ]);
+    let list = RDP_LIST + data.len() as u32 * 4;
+    data.extend([
+        0x3f10027f,
+        FB,
+        0x2d000000,
+        0xa00380,
+        0x2f000000,
+        0x0200,
+        0x3a000000,
+        0xff0000ff,
+        0x3cffffff,
+        0xfffdf6fb,
+        0x08800200,
+        0x02000100,
+        256 << 16,
+        0,
+        0,
+        0,
+        256 << 16,
+        0,
+        0x08800200,
+        0x02000100,
+        512 << 16,
+        0,
+        384 << 16,
+        0,
+        512 << 16,
+        0,
+        0x29000000,
+        0,
+    ]);
+    let mut code = video();
+    // Wait long enough for VI scanout before using the color image.
+    code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
+    code.extend(cpu_fill_green());
+    code.push(0x3c08a404);
+    let dma = |code: &mut Vec<u32>, sp, ram, len: u32, to_ram| {
+        code.extend(store(0, sp));
+        code.extend(store(4, ram));
+        code.extend(store(if to_ram { 12 } else { 8 }, len - 1));
+        code.extend([0x8d090018, 0x1520fffe, 0]);
+    };
+    dma(&mut code, 0x1000, RDP_LIST + 64, 48, false);
+    dma(&mut code, 0x100, list, 112, false);
+    dma(&mut code, 0, RDP_LIST, 64, false);
+    code.extend(store(16, 1)); // clear halt
+    code.extend([0x8d090010, 0x31290001, 0x1120fffd, 0]);
+    dma(&mut code, 0x100, list, 112, true);
+    code.push(0x3c08a410);
+    code.extend(store(0, list));
+    code.extend(store(4, list + 112));
+    code.extend(IDLE);
+    let scratch = Scratch::new("flat-shape");
+    let rom = scratch.file("art.z64", &image(&code, &data));
+    for native in [false, true] {
+        if native && !cfg!(feature = "native-rsp") {
+            continue;
+        }
+        for enabled in [false, true] {
+            let mut args = vec![
+                "--fields",
+                "8",
+                "--render",
+                "--wider-view",
+                "--memory",
+                "0x100000:307200",
+            ];
+            if enabled {
+                args.push("--flat-shape");
+            }
+            if native {
+                args.push("--require-rsp-segment");
+            }
+            let (status, json) = run_json_with(
+                Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                    .env("PINCH64_NATIVE_RSP", if native { "1" } else { "0" }),
+                &rom,
+                &args,
+            );
+            assert!(status.status.success(), "{json}");
+            // A 4:3 score at x=384..512 appears at x=368..464 on 16:9.
+            let flat = if enabled { 368..464 } else { 384..512 };
+            let expected: Vec<_> = (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    if (64..128).contains(&y) && ((128..256).contains(&x) || flat.contains(&x)) {
+                        RED
+                    } else {
+                        GREEN
+                    }
+                    .to_be_bytes()
+                })
+                .collect();
+            assert_eq!(
+                json["memory"][0]["sha256"],
+                sha256_hex(&expected),
+                "native {native}, enabled {enabled}"
+            );
+        }
+    }
+}
+
+/// A texture copy large enough to request bars, then fill and flipped
+/// rectangles and a triangle. Only the VI origin changes. A same-sized
+/// scratch image must keep every byte and the original draw count.
+#[cfg(feature = "rdp")]
+#[test]
+fn flat_shape_never_draws_into_an_unseen_image() {
+    let list = [
+        0x3f10027f,
+        FB,
+        0x2d000000,
+        0xa00380,
+        0x37000000,
+        0xf801f801,
+        0x2f200000,
+        0,
+        0x249fc37c,
+        0,
+        0,
+        0x10000400,
+        0x27000000,
+        0,
+        0x29000000,
+        0,
+        0x2f300000,
+        0,
+        0x363fc1fc,
+        0x00100080,
+        0x27000000,
+        0,
+        0x2f000000,
+        0x200,
+        0x3a000000,
+        0xff0000ff,
+        0x3cffffff,
+        0xfffdf6fb,
+        0x25300180,
+        0x00100080,
+        0,
+        0x04000400,
+        0x08800200,
+        0x02000100,
+        512 << 16,
+        0,
+        384 << 16,
+        0,
+        512 << 16,
+        0,
+        0x29000000,
+        0,
+    ];
+    let scratch = Scratch::new("flat-destination");
+    for shown in [false, true] {
+        let mut code = video();
+        if !shown {
+            code.extend(store(4, FB + 0x80000));
+        }
+        code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
+        code.extend(cpu_fill_green());
+        code.extend(submit(list.len() as u32));
+        code.extend(IDLE);
+        let rom = scratch.file(
+            if shown { "shown.z64" } else { "scratch.z64" },
+            &image(&code, &list),
+        );
+        let args = [
+            "--fields",
+            "8",
+            "--wider-view",
+            "--render",
+            "--rdp-draws",
+            "--memory",
+            "0x100000:307200",
+        ];
+        let (status, base) = run_json(&rom, &args);
+        assert!(status.status.success(), "{base}");
+        let (status, changed) = run_json(&rom, &[&args[..], &["--flat-shape"]].concat());
+        assert!(status.status.success(), "{changed}");
+        let fills = |report: &Value| {
+            report["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|f| f["rdp_draws"]["targets"].as_array().unwrap())
+                .map(|t| t["fill_rectangles"].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(fills(&base), 1);
+        assert_eq!(fills(&changed), if shown { 3 } else { 1 });
+        assert_eq!(base["memory"] != changed["memory"], shown);
+    }
+}

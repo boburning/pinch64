@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 pub(super) struct Job {
+    pub camera: bool,
     /// The code's position in the cache.
     pub position: usize,
     pub pc: u16,
@@ -51,7 +52,7 @@ impl Compiler {
                 let _runs = runs;
                 for job in asked {
                     let begin = Instant::now();
-                    let result = Plan::compile(job.pc, &job.words, job.promote);
+                    let result = Plan::lower(job.pc, &job.words, job.promote, job.camera);
                     let made = Made {
                         position: job.position,
                         promote: job.promote,

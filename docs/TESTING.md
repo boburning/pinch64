@@ -2312,6 +2312,12 @@ offers it as [Wider 3D view](../crates/pinch64-slint/README.md#wider-3d-view)
 the matrix of each recognized 3D camera is narrowed to 3/4 across as the RSP
 loads it, for a picture shown 4/3 as wide. The guest draws other things at other
 times than without it. States don't record it, and movies exclude it.
+With `--wider-view`, add `--flat-shape` to keep scores, menus and title
+pictures in proportion. It adds `flat_shape` set to `true`. It is off by
+default. The RSP tracks the horizontal projection through to triangle
+edges. The renderer narrows unmarked artwork on previously scanned color
+images. Games that read their pictures back can behave differently. Leave
+the option off if play or artwork suffers. Movies exclude both options.
 The optional `engine` member is `fast` if the
 [fast engine](ARCHITECTURE.md#fast-engine) ran the guest at the end.
 Consumers ignore

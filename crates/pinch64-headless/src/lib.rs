@@ -629,6 +629,9 @@ enum CartridgeAction {
         /// have no record of it, and movies exclude it. A trial for #499.
         #[arg(long, conflicts_with_all = ["movie", "movie_out"])]
         wider_view: bool,
+        /// Keep scores and menus in shape in wider view. Some games look worse.
+        #[arg(long, requires = "wider_view")]
+        flat_shape: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -1083,6 +1086,7 @@ pub fn main() -> ExitCode {
                     #[cfg(feature = "compiled-cpu")]
                     compile_cpu,
                     wider_view,
+                    flat_shape,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
@@ -1143,6 +1147,7 @@ pub fn main() -> ExitCode {
                         Some(CompileCpu::Check) => pinch64_core::CpuCompilation::Check,
                     },
                     wider_view,
+                    flat_shape,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,

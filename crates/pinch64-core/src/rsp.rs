@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "native-rsp")]
 mod blocks;
+pub(crate) mod camera;
 #[cfg(test)]
 mod current_poll_tests;
 #[cfg(test)]
@@ -550,6 +551,12 @@ impl Rsp {
             && let Some(observer) = observer
         {
             observer.sp_write(offset, dram);
+        }
+    }
+
+    pub(crate) fn track_camera(&mut self, enabled: bool) {
+        if enabled != self.memory.camera.is_some() {
+            self.memory.camera = enabled.then(Box::default);
         }
     }
 
@@ -1270,6 +1277,9 @@ impl Rsp {
         let immediate = u32::from(word as u16);
         let offset = i32::from(word as i16);
         let address = left.wrapping_add_signed(offset);
+        if let Some(camera) = self.memory.camera.as_mut() {
+            camera.step(word, left);
+        }
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
         let link_pc = slot_pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
