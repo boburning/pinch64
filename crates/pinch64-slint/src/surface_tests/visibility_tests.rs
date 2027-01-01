@@ -4815,6 +4815,14 @@ fn the_wider_view_names_its_scope_before_the_explanation_is_visible() {
         );
         keystroke(&ui, Key::Return);
         assert_eq!(requests.take(), [Intent::PictureFlat]);
+        ui.set_screen(Screen {
+            flat_shape: true,
+            ..ui.get_screen()
+        });
+        draw(&ui);
+        let on = button(&ui, "Keep scores and menus in shape for this game · On");
+        on.invoke_accessible_default_action();
+        assert_eq!(requests.take(), [Intent::PictureFlat]);
         ui.hide().unwrap();
     }
 }
@@ -4832,6 +4840,7 @@ fn repeated_setting_changes_stay_on_their_row() {
         launch_editable: true,
         game_start_editable: true,
         wider_view_editable: true,
+        wider_view: crate::WiderView::On,
         picture_scope: crate::PictureScope::ThisGame,
         ..Default::default()
     };
@@ -4880,6 +4889,7 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureFlashing,
                 Intent::PictureResolution,
                 Intent::PictureWider,
+                Intent::PictureFlat,
             ],
         ),
         (
@@ -4926,6 +4936,7 @@ fn repeated_setting_changes_stay_on_their_row() {
     }
     let paused = Screen {
         picture_scope: crate::PictureScope::EveryGame,
+        wider_view: crate::WiderView::Off,
         ..paused
     };
     show(Page::Picture, Intent::PictureScope);
@@ -5275,20 +5286,15 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
-        let flat = ElementHandle::find_by_accessible_label(
-            &ui,
-            "Keep scores and menus in shape for this game · Off",
-        )
-        .next();
-        assert_eq!(flat.is_some(), wider_view == WiderView::On);
-        if let Some(row) = flat {
+        if wider_view != WiderView::On {
             assert!(
-                row.accessible_description()
-                    .unwrap()
-                    .contains("Some games look worse")
+                ElementHandle::find_by_accessible_label(
+                    &ui,
+                    "Keep scores and menus in shape for this game · Off"
+                )
+                .next()
+                .is_none()
             );
-            row.invoke_accessible_default_action();
-            assert_eq!(requests.take(), [Intent::PictureFlat]);
         }
         let label = format!("Wider 3D view for this game · {value}");
         let row = button(&ui, &label);
