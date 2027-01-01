@@ -141,6 +141,32 @@ impl State {
             && (x(c[0]) <= x(self.clip[0]) + w / 4 || x(c[1]) + w / 4 >= x(self.clip[1]))
     }
 
+    // The RSP can clip one oversized shade into a fan. Only look
+    // within this submission, through adjacent unmarked shade pieces.
+    fn shade_part(
+        self,
+        list: &RdpCommands,
+        camera: &[bool],
+        i: usize,
+        submission: std::ops::Range<usize>,
+    ) -> bool {
+        let piece = |j: &usize| !camera[*j] && matches!(op(&list[*j]), 8 | 9 | 12 | 13);
+        if self.mode[1] & 0x4000 == 0 || !piece(&i) {
+            return false;
+        }
+        let (left, right) = triangle_extent(&list[i], i32::MIN, i32::MAX);
+        if left > i64::from(x(self.clip[0]) / 4) && right < i64::from(x(self.clip[1]) / 4) {
+            return false;
+        }
+        let whole = |j: usize| self.screen_overlay(&list[j], true);
+        (submission.start..i)
+            .rev()
+            .take(7)
+            .take_while(piece)
+            .any(whole)
+            || (i + 1..submission.end).take(7).take_while(piece).any(whole)
+    }
+
     /// A game may draw 240 lines but scan just the middle 237.
     /// Intersect with the observed rows before emitting *any* drawing.
     /// Never move a depth write or use width alone to identify a target.
@@ -347,6 +373,7 @@ impl Layer {
             runs: std::mem::take(&mut self.pending),
             barred: None,
         };
+        let mut start = 0;
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         for (index, c) in capture.commands.iter().enumerate() {
             while let Some(b) = boundaries.next_if(|b| **b == index) {
@@ -354,6 +381,7 @@ impl Layer {
                 // to RdpFootprint::draw. Carry only the adjoining strip,
                 // never earlier side fills or any commands across passes.
                 menu.barred = None;
+                start = index;
                 *b = out.len();
             }
             let state = &mut self.state;
@@ -399,7 +427,11 @@ impl Layer {
                 out.push(c);
                 continue;
             }
-            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene);
+            let end = boundaries.peek().map_or(camera.len(), |b| **b);
+            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene)
+                || (self.scene
+                    && tri
+                    && visible.shade_part(&capture.commands, &camera, index, start..end));
             if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
@@ -414,6 +446,24 @@ impl Layer {
             let mut piece = c.to_vec();
             if tri {
                 menu.runs = Runs::default();
+                if !self.scene && !self.synced_scene && op(c) & 1 == 0 && visible.cycle() < 2 {
+                    let signed_y = |v: u32| ((v as i32) << 18 >> 18).max(0) as u32;
+                    let top = (signed_y(c[1]).max(visible.clip[0] & 4095) + 3) & !3;
+                    let bottom = signed_y(c[0]).min(visible.clip[1] & 4095) & !3;
+                    if bottom > top {
+                        let (l, r) = triangle_extent(c, top as i32, bottom as i32);
+                        let strip = Strip {
+                            rows: [top, bottom],
+                            left: l.clamp(0, 1023) as u32 * 4,
+                            right: r.clamp(0, 1023) as u32 * 4,
+                        };
+                        // Never join bounding boxes: only one spanning
+                        // triangle can supply its own draw footprint.
+                        if strip.spans(visible) {
+                            menu.tile(visible, strip, &mut self.pages, &mut out);
+                        }
+                    }
+                }
                 triangle(&mut piece, w);
             } else {
                 let inclusive = state.cycle() >= 2;
@@ -433,7 +483,12 @@ impl Layer {
                     continue;
                 }
                 if op(c) != 0x36 && !self.scene {
-                    menu.tile(visible, c, [l, r], &mut self.pages, &mut out);
+                    menu.tile(
+                        visible,
+                        Strip::new(visible, c, l, r),
+                        &mut self.pages,
+                        &mut out,
+                    );
                 } else {
                     menu.runs = Runs::default();
                 }
@@ -849,15 +904,7 @@ struct Menu {
 }
 
 impl Menu {
-    fn tile(
-        &mut self,
-        s: State,
-        c: &[u32],
-        [l, r]: [u32; 2],
-        pages: &mut Pages,
-        out: &mut RdpCommands,
-    ) {
-        let tile = Strip::new(s, c, l, r);
+    fn tile(&mut self, s: State, tile: Strip, pages: &mut Pages, out: &mut RdpCommands) {
         let rows @ [top, bottom] = tile.rows;
         let w = s.width();
         if s.fill[0] == 0
@@ -1567,6 +1614,25 @@ mod tests {
             }
             pages.finish(320);
         }
+    }
+
+    #[test]
+    fn shade_fan_stops_at_a_submission_or_camera_piece() {
+        let s = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0x4000],
+            ..Default::default()
+        };
+        let mut list = RdpCommands::default();
+        let edge = [0x08800080, 0, 30 << 16, 0, 0, 0, 0, 0];
+        for c in [edge, edge, [0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0], edge] {
+            list.push(&c);
+        }
+        assert!(s.shade_part(&list, &[false; 4], 0, 0..4));
+        assert!(s.shade_part(&list, &[false; 4], 3, 0..4));
+        assert!(!s.shade_part(&list, &[false; 4], 0, 0..2));
+        assert!(!s.shade_part(&list, &[false, true, false, false], 0, 0..4));
     }
 
     #[test]

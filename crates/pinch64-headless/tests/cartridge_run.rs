@@ -8344,13 +8344,14 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         0x00100080,
         0,
         0x04000400,
+        // A menu triangle reaching both edges, only on rows 64..128.
         0x08800200,
         0x02000100,
-        512 << 16,
+        640 << 16,
         0,
-        384 << 16,
         0,
-        512 << 16,
+        0,
+        640 << 16,
         0,
         // A one-to-one point-sampled texture becomes minified. The
         // temporary sample mode must also leave an unseen target alone.
@@ -8488,7 +8489,7 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         );
         assert_eq!(
             draws(&changed, "fill_rectangles"),
-            original + if shown { 2 } else { 0 },
+            original + if shown { 4 } else { 0 },
             "tiled={tiled}, fields={fields}"
         );
         assert_eq!(base["memory"] != changed["memory"], shown);
