@@ -8360,6 +8360,14 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         0x00100080,
         0,
         0x04000400,
+        // An opaque alpha-tested cutout. Both samples must stay within
+        // the same scanned image, even when the stride is one pixel longer.
+        0xef008cff,
+        0x0f0a4201,
+        0x24300180,
+        0x00100080,
+        0,
+        0x04000400,
         0x29000000,
         0,
     ];
@@ -8442,22 +8450,107 @@ fn flat_shape_never_draws_into_an_unseen_image() {
                 assert_eq!(&line[1278..], &GREEN.to_be_bytes());
             }
         }
-        let fills = |report: &Value| {
+        let draws = |report: &Value, key: &str| {
             report["fields"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .flat_map(|f| f["rdp_draws"]["targets"].as_array().unwrap())
-                .map(|t| t["fill_rectangles"].as_u64().unwrap())
+                .map(|t| t[key].as_u64().unwrap())
                 .sum::<u64>()
         };
         let original = 1 + u64::from(tiled);
-        assert_eq!(fills(&base), original);
+        assert_eq!(draws(&base, "fill_rectangles"), original);
         assert_eq!(
-            fills(&changed),
+            draws(&changed, "texture_rectangles"),
+            draws(&base, "texture_rectangles") + u64::from(shown)
+        );
+        assert_eq!(
+            draws(&changed, "fill_rectangles"),
             original + if shown { 2 } else { 0 },
             "tiled={tiled}, fields={fields}"
         );
         assert_eq!(base["memory"] != changed["memory"], shown);
+    }
+}
+
+/// A red diagonal, one visible texel per row. Two middle texels must
+/// share a column when four source columns shrink to three.
+#[cfg(feature = "rdp")]
+#[test]
+fn flat_shape_preserves_one_texel_strokes() {
+    let mut list = vec![
+        0x3f10027f,
+        FB,
+        0x2d000000,
+        0xa003c0,
+        0x3d100003,
+        RDP_LIST + 128,
+        0x35100200,
+        0,
+        0x34000000,
+        0xc00c,
+        0x27000000,
+        0,
+        0x32000000,
+        0xc00c,
+        0x2f000cff,
+        0x0f0a4201,
+        0x3cffffff,
+        0xfffcf279, // TEXEL0
+        0x39000000,
+        128,
+        0x24110090,
+        0x100080,
+        0,
+        0x04000400,
+        0x29000000,
+        0,
+    ];
+    let mut code = video();
+    code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
+    code.extend(cpu_fill_green());
+    code.extend(submit(list.len() as u32));
+    code.extend(IDLE);
+    list.resize(32, 0);
+    list.extend([0xf8010000, 0, 0xf801, 0, 0, 0xf8010000, 0, 0xf801]);
+    let scratch = Scratch::new("flat-strokes");
+    let rom = scratch.file("diagonal.z64", &image(&code, &list));
+    for enabled in [false, true] {
+        let out = scratch.0.join(if enabled { "on.bin" } else { "off.bin" });
+        let mut args = vec![
+            "--fields",
+            "8",
+            "--wider-view",
+            "--render",
+            "--memory",
+            "0x100000:307200",
+            "--memory-out",
+            out.to_str().unwrap(),
+        ];
+        if enabled {
+            args.push("--flat-shape");
+        }
+        let (status, json) = run_json(&rom, &args);
+        assert!(status.status.success(), "{json}");
+        let bytes = std::fs::read(out).unwrap();
+        for (row, line) in bytes.as_chunks::<1280>().0[32..36].iter().enumerate() {
+            let strokes: Vec<_> = line
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(x, pixel)| (u16::from_be_bytes(*pixel) != GREEN).then_some(x))
+                .collect();
+            assert_eq!(
+                strokes,
+                [if enabled {
+                    [128, 129, 129, 130][row]
+                } else {
+                    64 + row
+                }],
+                "row {row}, enabled {enabled}"
+            );
+        }
     }
 }
