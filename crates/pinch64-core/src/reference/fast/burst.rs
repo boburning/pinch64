@@ -27,6 +27,12 @@ pub(super) fn changes_rcp_gate(before: u32, after: u32) -> bool {
     open(before) != open(after)
 }
 
+/// Whether a new Status only enables or disables interrupts and lets in none.
+pub(super) fn only_sets_mask(before: u32, after: u32, cause: u32) -> bool {
+    (before ^ after) & !(Cop0::IE | Cop0::INTERRUPT_MASK) == 0
+        && !Cop0::interrupt_enabled(after, cause)
+}
+
 pub(super) const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
 pub(super) const NO_READ: u32 = 1;
@@ -1746,10 +1752,8 @@ impl Burst<'_> {
     /// interrupt in goes to the exact step, which ends the slice for it.
     fn write_status(&mut self, value: u64) -> Done {
         let status = value as u32;
-        let others = !(Cop0::IE | Cop0::INTERRUPT_MASK);
-        require((status ^ self.status) & others == 0)?;
+        require(only_sets_mask(self.status, status, self.cause))?;
         require(!self.rsp_can_signal || !changes_rcp_gate(self.status, status))?;
-        require(!Cop0::interrupt_enabled(status, self.cause))?;
         (self.status, self.write_latch) = (status, value);
         self.stall(1);
         Ok(())
