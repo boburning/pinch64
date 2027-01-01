@@ -387,7 +387,7 @@ and lockfiles for routine version and feature changes.
 | `slint-build`, `i-slint-backend-testing` | `pinch64-slint` | Build-time UI compiler and test-only backend. Default build features and test-only `renderer-software`. | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` with [local cleanup patch](../third_party/rfd-0.18.0/PINCH64.md) | `pinch64-slint` | Native file and folder choosers. Use the portal and Wayland parent on Linux. | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
 | `accesskit`, `accesskit_unix` with [local registration patch](../third_party/accesskit_unix-0.24.2/PINCH64.md) | Slint on Linux, `pinch64-slint` tests | Answer screen readers from the moment the player registers. The direct entries are test-only. | Apache-2.0 selected | [AccessKit](https://github.com/AccessKit/accesskit) |
-| `zbus` | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play. No defaults. `async-io`, and test-only `p2p`. | MIT | [zbus](https://docs.rs/zbus/5.19.2/zbus/) |
+| `zbus` | `pinch64-slint` | Linux desktop contrast preference and change notifications, failure notifications and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play. No defaults. `async-io`, and test-only `p2p`. | MIT | [zbus](https://docs.rs/zbus/5.19.3/zbus/) |
 | `futures-lite` | `pinch64-slint` | Read Linux settings signals asynchronously. | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
 | `async-io`, `x11rb`, `url` | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play and wakes the screen for a gamepad. Default, and `dl-libxcb`, `dpms` and `screensaver` for `x11rb`. | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.14.0/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
 | `windows` and `windows-core` | `pinch64-slint` | Windows contrast mode, system colors, change notifications, hidden files, Open With registration and writer lock, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play and for a gamepad in a menu. Win32 and WinRT APIs selected by the Windows target. | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.101.0/windows/), [windows-core](https://docs.rs/windows-core/0.101.0/windows_core/) |
@@ -771,7 +771,9 @@ RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-
 ```
 
 The Linux player, Slint, AccessKit Unix and both AT-SPI callers share
-zbus 5.19.2. Keep that floor for the D-Bus message handling fixes in
+zbus 5.19.3. Keep that floor for the D-Bus service deadlock fix in
+[RUSTSEC-2026-0752](https://rustsec.org/advisories/RUSTSEC-2026-0752.html)
+and the earlier message handling fixes in
 [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html)
 and [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html).
 It also requires zvariant 5.15.2, which fixes
