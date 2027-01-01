@@ -21,6 +21,9 @@ pub(crate) struct Camera {
     // A CPU or renderer write can replace a DMA result. Only reuse a mark
     // for intact bytes. Clones share untouched pages of the index.
     ram: Arc<HashMap<u32, Page>>,
+    // Live selects the compiled plan after the first projection.
+    // Resting keeps that plan cached while no local inputs carry marks.
+    pub(super) resting: bool,
     live: bool,
 }
 
@@ -48,6 +51,7 @@ impl Clone for Camera {
             unknown_lists,
             divider,
             ram,
+            resting,
             live,
         } = source;
         self.local.clone_from(local);
@@ -58,6 +62,7 @@ impl Clone for Camera {
         self.unknown_lists = *unknown_lists;
         self.divider = *divider;
         self.ram.clone_from(ram);
+        self.resting = *resting;
         self.live = *live;
     }
 }
@@ -72,6 +77,7 @@ impl Camera {
 
     pub(crate) fn resume(&mut self) {
         self.unknown_lists = true;
+        self.resting = false;
         self.live = true;
         self.scalar[1..].fill(u32::MAX);
         self.vector.registers.fill([u16::MAX; 8]);
@@ -81,10 +87,24 @@ impl Camera {
         self.local.write_dmem(0, &[255; 4096]);
     }
 
+    // Test once on a restart. RAM marks can re-enter only by DMA,
+    // and overlays do not imply that any register was cleared.
+    pub(super) fn restart(&mut self) {
+        if self.live && !self.resting {
+            self.resting = self.scalar == [0; 32]
+                && self.vector.registers == [[0; 8]; 32]
+                && self.accumulator == [[0; 8]; 3]
+                && self.pending_high == 0
+                && self.divider == 0
+                && (0..3).all(|i| self.vector.read_control(i) == 0)
+                && self.local.bytes()[..4096].iter().all(|&x| x == 0);
+        }
+    }
     pub(crate) fn projection(&mut self, at: usize) {
         for i in 0..8 {
             self.local.write_dmem((at + i * 8) as u32, &[255; 2]);
         }
+        self.resting = false;
         self.live = true;
     }
     pub(crate) fn overwritten(&mut self, offset: usize) {
@@ -125,6 +145,7 @@ impl Camera {
             let d = u32::from(sp) + 8 * i as u32;
             if to_sp {
                 let marks = self.lookup(a, value);
+                self.resting &= marks == [0; 8];
                 self.local.write_dmem(d, &marks);
             } else {
                 let marks = if imem {
@@ -151,7 +172,7 @@ impl Camera {
     }
 
     pub(super) fn step(&mut self, word: u32, base: u32) {
-        if !self.live {
+        if !self.live || self.resting {
             return;
         }
         let reg = |shift: u32| ((word >> shift) & 31) as usize;
@@ -374,6 +395,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn empty_shadow_wakes_on_dma_projection_or_restore() {
+        let mut c = Camera::default();
+        c.projection(0);
+        c.dma(false, 0, 128, &[1; 8]);
+        c.dma(true, 0, 256, &[0; 64]);
+        c.vector.write_control(1, 1);
+        c.restart();
+        assert!(!c.resting);
+        c.vector.write_control(1, 0);
+        c.restart();
+        assert!(c.resting);
+        {
+            let mut other = c.clone();
+            other.dma(true, 0, 128, &[1; 8]);
+            assert!(!other.resting);
+            other.step(0x8c010000, 0);
+            assert_ne!(other.scalar[1], 0);
+        }
+        let mut other = c.clone();
+        other.resume();
+        assert!(!other.resting);
+        c.projection(0);
+        assert!(!c.resting);
     }
 
     #[test]

@@ -406,7 +406,14 @@ impl Rsp {
     fn write_status(&mut self, commands: u32) {
         // Only bits 24:0 drive commands. RSPQ packs a command tag above them.
         match commands & 3 {
-            1 => self.halted = false,
+            1 => {
+                if self.halted
+                    && let Some(m) = self.memory.camera.as_mut()
+                {
+                    m.restart();
+                }
+                self.halted = false;
+            }
             2 => {
                 self.halted = true;
                 self.pipeline.halt();
