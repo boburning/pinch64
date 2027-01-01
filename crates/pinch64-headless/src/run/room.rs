@@ -139,9 +139,7 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     let mut session = CartridgeSession::boot_image(image, save, hardware, accessory)
         .inspect_err(|_| fail(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", args.image.display()))?;
-    if !cfg!(feature = "native-rsp") {
-        session.set_native_rsp(false);
-    }
+    super::only_own_compilers(&mut session);
     if args.fast {
         session.set_engine(Engine::Fast);
     }

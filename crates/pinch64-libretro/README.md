@@ -67,7 +67,9 @@ memory is supported independently of save states.
 ### CPU, RSP and states
 
 Games run on the fast engine on x86-64 unless you choose the
-[accurate one](#engine). Neither compiles CPU code. On x86-64 every build
+[accurate one](#engine). There the Linux and Windows builds also
+[compile busy CPU functions](../../docs/ARCHITECTURE.md#compiled-cpu-functions)
+while a game plays. The accurate engine never does. On x86-64 every build
 runs local RSP work as compiled blocks by default; set
 `PINCH64_NATIVE_RSP=0` before starting the frontend to keep the RSP on the
 interpreter when troubleshooting.

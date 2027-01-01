@@ -3053,10 +3053,16 @@ impl Cartridge {
         } else {
             "reference"
         };
-        let timing = timing_report(self.session.requested_engine(), self.session.engine());
+        let engine = self.session.requested_engine();
+        let cpu = if engine == Engine::Fast && host::COMPILES_CPU {
+            "native"
+        } else {
+            "reference"
+        };
+        let timing = timing_report(engine, self.session.engine());
         let describe = |action: &str, info: &host::RdpDeviceInfo| {
             format!(
-                "Pinch64: {action} on {place} ({info}), {}, timing {timing}, CPU reference, RSP {rsp}\n",
+                "Pinch64: {action} on {place} ({info}), {}, timing {timing}, CPU {cpu}, RSP {rsp}\n",
                 info.profile
             )
         };

@@ -300,6 +300,12 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         let session = &capture(&view)["session"];
         assert_eq!(session["timing_contract"], contract);
         assert_eq!(session["timing_reason"], reason);
+        let compiles = cfg!(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", windows)
+        )) && contract == "fast";
+        let cpu = if compiles { "native" } else { "reference" };
+        assert_eq!(session["cpu_engine"], cpu);
         assert_eq!(session["room"], false);
         let timing = &session["timing"];
         assert_eq!(timing["running"]["name"], contract);

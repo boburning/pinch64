@@ -40,7 +40,7 @@ pub use pinch64_core::{
     ConsoleChoices, Engine, SaveBoard, SaveChip, SaveDevice, SaveSource, TvChoice,
 };
 pub use pinch64_host::cheats::{Cheat, CheatFile};
-pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};
+pub use pinch64_host::{COMPILES_CPU, CapabilityFailure, DeviceProfile, WriteStateError, library};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
 pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,

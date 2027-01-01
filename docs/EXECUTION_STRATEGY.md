@@ -668,8 +668,7 @@ base runtime and shared components; bounded work only for the exact machine
 follows [D34's performance priorities](DECISIONS.md#d34-delivery-boundaries).
 The exact machine's compiled CPU path is [removed](#native-cpu-speed-measured-and-removed).
 The Fast engine [compiles busy CPU functions](ARCHITECTURE.md#compiled-cpu-functions)
-behind a developer switch that is off by default, and switching it on for
-players is the owner's decision. Optional caching and scheduling need a useful
+for players on Windows and Linux x86-64. Optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
 The [E20 checkpoints](IMPLEMENTATION_PLAN.md#superseded-e20-checkpoints)

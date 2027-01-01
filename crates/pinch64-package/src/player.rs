@@ -45,8 +45,11 @@ pub struct Player {
 const REQUIRED: &[(&str, &[&str])] = &[
     ("pinch64-slint", &["player"]),
     ("pinch64-player", &[]),
-    ("pinch64-host", &["native-rsp", "rdp", "archive-content"]),
-    ("pinch64-core", &["native-rsp"]),
+    (
+        "pinch64-host",
+        &["native-rsp", "compiled-cpu", "rdp", "archive-content"],
+    ),
+    ("pinch64-core", &["native-rsp", "compiled-cpu"]),
     (
         "slint",
         &[
@@ -109,7 +112,9 @@ pub(crate) fn validate(info: &Value, platform: Platform, files: &Value) -> Resul
         "unexpected player identity"
     );
     ensure!(
-        info["cpu"] == "reference" && info["native_rsp_default"] == true,
+        // Packages from before the compiled CPU functions say "reference".
+        (info["cpu"] == "native" || info["cpu"] == "reference")
+            && info["native_rsp_default"] == true,
         "incorrect player engines"
     );
     let slint = info["slint"].as_str().context("missing Slint version")?;
@@ -260,7 +265,7 @@ fn produce(build: &mut Build<'_>, pgo: bool, tests: bool) -> Result<Artifacts> {
     });
     let mut info = json!({"format":PLAYER,"commit":revision.commit,"parallel_rdp_export":revision.renderer,
         "source_date_epoch":revision.epoch,"recipe_sha256":recipe,"target":platform.target(),"player":filename,
-        "license":LICENSE,"cpu":"reference","native_rsp_default":true,"features":selected,"slint":slint,
+        "license":LICENSE,"cpu":"native","native_rsp_default":true,"features":selected,"slint":slint,
         "cargo_command":training::describe(&args),"rustc":build.version("rustc")?,"cargo":build.version("cargo")?,
         "cmake":build.version("cmake")?,"packager":concat!("pinch64-package ",env!("CARGO_PKG_VERSION")),
         "compression":"flate2/zlib-rs","runtime_floor":runtime::floor(platform,&binary)?});
@@ -347,8 +352,11 @@ mod tests {
         nodes.insert("i-slint-backend-qt".into(), BTreeSet::new());
         assert!(features(nodes.clone()).is_err());
         nodes.remove("i-slint-backend-qt");
-        nodes.get_mut("pinch64-host").unwrap().remove("native-rsp");
-        assert!(features(nodes).is_err());
+        for engine in ["native-rsp", "compiled-cpu"] {
+            let mut nodes = nodes.clone();
+            nodes.get_mut("pinch64-host").unwrap().remove(engine);
+            assert!(features(nodes).is_err(), "{engine}");
+        }
         Ok(())
     }
 
@@ -388,7 +396,7 @@ mod tests {
         stage.put("bin/pinch64", "fixture")?;
         stage.executable("bin/pinch64")?;
         let mut info = json!({"slint":package(&packages,"slint")?.0,"features":features,"target":build.platform.target(),
-            "format":PLAYER,"player":"bin/pinch64","license":LICENSE,"cpu":"reference","native_rsp_default":true,
+            "format":PLAYER,"player":"bin/pinch64","license":LICENSE,"cpu":"native","native_rsp_default":true,
             "commit":revision.commit,"missing_license_texts":[]});
         notices::player::write(&build, &stage, &info, &packages, &mut linked, Vec::new())?;
         info["files"] = stage.inventory()?;

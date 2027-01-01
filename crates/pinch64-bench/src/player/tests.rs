@@ -57,6 +57,7 @@ fn profiled(v: Value, version: u32) -> Value {
         "burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}});
     session["timing_contract"] = json!("fast");
     session["timing_reason"] = json!("default");
+    session["cpu_engine"] = json!("native");
     session["timing"] = json!({"requested":fast,"running":fast,"last_restore":null});
     v
 }

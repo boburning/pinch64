@@ -1133,6 +1133,9 @@ fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
     }
 }
 
+/// Whether the fast engine compiles busy CPU functions in this build.
+pub const COMPILES_CPU: bool = cfg!(feature = "compiled-cpu");
+
 /// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
 /// and its instance-owned machine.
 pub struct CartridgeSession {
@@ -1358,7 +1361,7 @@ impl CartridgeSession {
             retired_renderer: None,
             native_rsp: native_rsp_default(),
             #[cfg(feature = "compiled-cpu")]
-            cpu_compilation: pinch64_core::CpuCompilation::Off,
+            cpu_compilation: pinch64_core::CpuCompilation::On,
             engine: pinch64_core::Engine::Exact,
             wider_view: false,
             flat_shape: false,
@@ -1408,10 +1411,16 @@ impl CartridgeSession {
     }
 
     /// Choose whether the fast engine compiles busy CPU functions in later
-    /// fields. The guest does the same either way.
+    /// fields, as it does at first. The guest does the same either way.
     #[cfg(feature = "compiled-cpu")]
     pub fn set_cpu_compilation(&mut self, mode: pinch64_core::CpuCompilation) {
         self.cpu_compilation = mode;
+    }
+
+    /// Interpret every CPU instruction in later fields, in any build.
+    pub fn interpret_cpu(&mut self) {
+        #[cfg(feature = "compiled-cpu")]
+        self.set_cpu_compilation(pinch64_core::CpuCompilation::Off);
     }
 
     /// Choose what runs the guest in later fields: the exact engine, as at
@@ -2010,7 +2019,11 @@ impl CartridgeSession {
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
         #[cfg(feature = "compiled-cpu")]
-        self.machine.set_cpu_compilation(self.cpu_compilation);
+        self.machine.set_cpu_compilation(match self.engine {
+            pinch64_core::Engine::Fast => self.cpu_compilation,
+            // It needs no compiler and no memory for its code.
+            pinch64_core::Engine::Exact => pinch64_core::CpuCompilation::Off,
+        });
         self.machine.set_engine(self.engine);
         self.machine.set_wider_view(self.wider_view);
         self.machine.set_flat_shape(self.flat_shape);

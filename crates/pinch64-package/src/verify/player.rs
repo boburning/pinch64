@@ -332,7 +332,7 @@ pub(crate) mod fixtures {
             }
         }
         let mut info = json!({"format":PLAYER,"target":platform.target(),"player":binary,
-            "commit":"a".repeat(40),"cpu":"reference","native_rsp_default":true,
+            "commit":"a".repeat(40),"cpu":"native","native_rsp_default":true,
             "slint":"1.19.1","license":"GPL-3.0-only","missing_license_texts":[],"files":files,
             "source_date_epoch":1_700_000_000});
         change(&stage, &mut info)?;

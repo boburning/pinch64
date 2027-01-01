@@ -23,6 +23,11 @@ rdp = ["pinch64-host/rdp"]
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host" }
 
+# As in the player: the Fast engine compiles busy CPU functions on the systems
+# where that is qualified (#2584).
+[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))'.dependencies]
+pinch64-host = { path = "../pinch64-host", features = ["compiled-cpu"] }
+
 [dev-dependencies]
 crc32fast.workspace = true
 sha2.workspace = true

@@ -5850,6 +5850,34 @@ fn the_reported_engine_is_the_one_that_runs() {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[test]
+fn busy_game_code_is_compiled_while_it_plays() {
+    let scratch = Scratch::new("compiled-play");
+    let mut game = copied_game(&scratch.0);
+    game.session.set_engine(Engine::Fast);
+    // Another thread compiles, at its own pace.
+    let compiled = (0..2000).any(|_| {
+        step(&mut game);
+        let stats = game.session.machine().cpu_compilation_stats();
+        stats.is_some_and(|stats| stats.instructions > 0)
+    });
+    assert!(compiled);
+
+    // The accurate engine doesn't, nor a session told not to.
+    let mut compiles = |engine, interpret: bool| {
+        game.session.set_engine(engine);
+        if interpret {
+            game.session.interpret_cpu();
+        }
+        step(&mut game);
+        game.session.machine().cpu_compilation_stats().is_some()
+    };
+    assert!(!compiles(Engine::Exact, false));
+    assert!(compiles(Engine::Fast, false));
+    assert!(!compiles(Engine::Fast, true));
+}
+
 /// Both ways between the engines: the one that a game ran on, and the one that
 /// it opens on next.
 const MOVES: [[Engine; 2]; 2] = [[Engine::Fast, Engine::Exact], [Engine::Exact, Engine::Fast]];

@@ -26,7 +26,7 @@ result; they are not an obligation to ship every candidate.
 | D07 | paraLLEl-RDP as the initial production RDP implementation | Approved starting choice | Reuse the established implementation and existing comparison infrastructure. Validate scheduling, memory visibility, VI, and complete state integration; add focused independent checks where they resolve a gap. |
 | D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
 | D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
-| D10 | Cranelift as the first CPU native backend | Approved starting choice. The exact machine's path built on it is [removed](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed). Cranelift compiles RSP blocks and, behind a developer switch that is off by default, the Fast engine's [busy CPU functions](ARCHITECTURE.md#compiled-cpu-functions) | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
+| D10 | Cranelift as the first CPU native backend | Approved starting choice. The exact machine's path built on it is [removed](EXECUTION_STRATEGY.md#native-cpu-speed-measured-and-removed). Cranelift compiles RSP blocks and the Fast engine's [busy CPU functions](ARCHITECTURE.md#compiled-cpu-functions) | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
 | D11 | Complementary optimizing backend; LLVM and MLIR remain conditional | Conditional experiment | For a measured compiler limitation, compare representative CPU regions or selected RSP workloads under the same guest effects and continuation. LLVM AOT/ORC is a candidate; MLIR needs its own representation or transformation benefit. Neither is a prerequisite to AOT or a universal runtime dependency. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
 | D13 | Slint product frontend with a Slint-independent Rust player library and narrow presentation adapter | Owner approved December 18, 2026 | [Desktop cutover and acceptance](#d13-frontend-delivery-boundaries) completed under #370. Android has separate platform acceptance. [Frontend direction](FRONTEND.md) |
@@ -866,6 +866,10 @@ results stay as the record of that date.
   [December 29](#december-29-one-replaced-service-experiment) conditions that a native build
   show a real speed gain apply to the prepared-build programme. Automatic CPU compilation
   follows the adoption rule below.
+- **Adopted for previews.** On January 1, 2027 the owner chose to switch compiled CPU code on for
+  everyone on Windows and Linux, after a check of a current build on a Windows PC
+  ([record](https://github.com/boburning/pinch64/issues/2584#issuecomment-8280625089)). The rule
+  below led to that choice and stays the rule for other systems.
 - **Adoption of compiled CPU code** is a separate decision. It remains off for players until
   qualification demonstrates useful player benefit within the proposed shipping scope, with no
   unresolved material correctness or pacing regressions. Meaningful lower power, steadier

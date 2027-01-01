@@ -693,7 +693,9 @@ chooser. The report stays local. Review it before sharing.
   `not_switched` a game that has yet to reach the chosen engine, at its start
   or after loading a state from the other one. `room` says whether the game
   was opened with other players, whose computers can also hold it up.
-  Both engines interpret the CPU, so `cpu_engine` is always `reference`.
+  `cpu_engine` is `native` while the fast engine of a build that
+  [compiles busy CPU functions](../../docs/ARCHITECTURE.md#compiled-cpu-functions)
+  runs, and `reference` otherwise.
   Collect graphics identity outside ordinary timing runs. The Slint
   graphics observer adds a flush.
 - `session.timing.requested` and `running` give the name, version and

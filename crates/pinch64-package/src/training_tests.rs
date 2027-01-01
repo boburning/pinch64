@@ -68,7 +68,9 @@ test -z "${PINCH64_TEST-}"
 test "$PWD" = "$TEST_ROOT/pgo-images"
 printf '%s\n' "$*" >> "$TEST_ROOT/log"
 if test "$FAULT" != missing; then touch "$LLVM_PROFILE_FILE"; fi
-if test "$6" = --fast && test "$FAULT" != engine; then
+if test "$7" = --compile-cpu && test "$FAULT" != engine && test "$FAULT" != interpreted; then
+  echo '{"engine":"fast","cpu_compilation":{"instructions":1}}'
+elif test "$6" = --fast && test "$FAULT" != engine; then
   echo '{"engine":"fast"}'
 elif test "$FAULT" = null-engine; then
   echo '{"engine":null}'
@@ -118,7 +120,11 @@ fi"#,
     );
     let mut expected = String::new();
     for (name, count) in [("a", 45), ("b", 45), ("training", 300)] {
-        for option in [" --fast", ""] {
+        let fast = match name {
+            "training" => " --fast --compile-cpu check",
+            _ => " --fast",
+        };
+        for option in [fast, ""] {
             expected.push_str(&format!("cartridge run --format json --discard-draws{option} --fields {count} --memory 0:4194304 {name}.z64\n"));
         }
     }
@@ -145,6 +151,10 @@ fn training_requires_images_profiles_and_both_engines() {
         ("empty", "unexpected public training fixture set"),
         ("missing", "training wrote no fast profile"),
         ("engine", "did not run on the fast engine"),
+        (
+            "interpreted",
+            "unexpected CPU compilation in training on the fast engine",
+        ),
         ("null-engine", "did not run on the exact engine"),
         ("array", "did not run on the exact engine"),
     ] {
