@@ -838,13 +838,17 @@ impl Dpc {
         if self.current_unknown() {
             return None;
         }
-        let next = self
-            .cmd_edges()
-            .chain(self.tmem_edges())
-            .chain(self.intake_edges(now))
-            .chain(self.syncs.front().copied())
-            .filter(|&edge| edge > now)
-            .min();
+        // A long list has thousands of these edges, and its microcode asks
+        // about as often.
+        let next = [
+            self.cmd_edges().find(|&edge| edge > now),
+            self.tmem_edges().find(|&edge| edge > now),
+            self.intake_edges(now).filter(|&edge| edge > now).min(),
+            self.syncs.front().copied().filter(|&edge| edge > now),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         Some(next.map_or(u64::MAX, |edge| edge - 1))
     }
 

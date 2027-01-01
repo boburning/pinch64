@@ -100,10 +100,11 @@ impl Dpc {
         }
         self.tmem
             .iter()
-            .any(|busy| busy.rise <= now && now < busy.fall)
+            .take_while(|busy| busy.rise <= now)
+            .any(|busy| now < busy.fall)
     }
 
-    /// The ticks at which TMEM_BUSY can change.
+    /// The ticks at which TMEM_BUSY can change, in order.
     pub(super) fn tmem_edges(&self) -> impl Iterator<Item = u64> + '_ {
         self.tmem.iter().flat_map(|busy| [busy.rise, busy.fall])
     }
@@ -113,7 +114,7 @@ impl Dpc {
         let running =
             self.tmem
                 .iter()
-                .filter(|busy| busy.rise < now)
+                .take_while(|busy| busy.rise < now)
                 .fold(0, |total: u32, busy| {
                     total.wrapping_add(counter_elapsed(rcp(busy.fall.min(now)), rcp(busy.rise)))
                 });
@@ -202,7 +203,7 @@ impl Dpc {
 
     /// Whether TMEM_BUSY and DPC_TMEM no longer change after `now`.
     pub(super) fn tmem_idle(&self, now: u64) -> bool {
-        self.tmem.iter().all(|busy| busy.fall <= now)
+        self.tmem_last_fall() <= now
     }
 
     /// The counter at `now` and what can still change it; the same

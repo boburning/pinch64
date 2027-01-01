@@ -64,10 +64,11 @@ impl Dpc {
     pub(super) fn cmd_busy(&self, now: u64) -> bool {
         self.cmd
             .iter()
-            .any(|busy| busy.rise <= now && self.work_pending(busy.fall, now))
+            .take_while(|busy| busy.rise <= now)
+            .any(|busy| self.work_pending(busy.fall, now))
     }
 
-    /// The ticks at which CMD_BUSY can change.
+    /// The ticks at which CMD_BUSY can change, in order.
     pub(super) fn cmd_edges(&self) -> impl Iterator<Item = u64> + '_ {
         self.cmd.iter().flat_map(|busy| [busy.rise, busy.fall])
     }
