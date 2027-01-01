@@ -233,6 +233,9 @@ pub struct Banks<'a> {
     pub vcc: &'a mut u16,
     /// VCE has one extension bit per lane.
     pub vce: &'a mut u8,
+    /// The high half of a double-precision input with bit 16 set, or zero, and
+    /// the high half of the divider's last result.
+    pub divider: &'a mut [u32; 2],
 }
 
 /// The state a compiled block borrows beyond the scalar registers.
@@ -256,6 +259,7 @@ struct Frame<H, C = ()> {
     vco: *mut u16,
     vcc: *mut u16,
     vce: *mut u8,
+    divider: *mut u32,
     host: *mut H,
     calls: *const C,
 }
@@ -269,6 +273,7 @@ impl<H: Host> Frame<H, H::Calls> {
             vco: banks.vco,
             vcc: banks.vcc,
             vce: banks.vce,
+            divider: banks.divider.as_mut_ptr(),
             host,
             calls,
         }
@@ -1043,6 +1048,7 @@ mod tests {
         vco: u16,
         vcc: u16,
         vce: u8,
+        divider: [u32; 2],
         calls: Vec<(u32, u32)>,
         borrows: u32,
     }
@@ -1056,6 +1062,7 @@ mod tests {
                 vco: 0,
                 vcc: 0,
                 vce: 0,
+                divider: [0; 2],
                 calls: Vec::new(),
                 borrows: 0,
             }
@@ -1074,6 +1081,7 @@ mod tests {
                 vco: &mut self.vco,
                 vcc: &mut self.vcc,
                 vce: &mut self.vce,
+                divider: &mut self.divider,
             }
         }
 

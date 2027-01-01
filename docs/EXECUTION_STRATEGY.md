@@ -292,8 +292,8 @@ the same either way.
   budget. The interpreter handles misses. Clearing the cache or restoring
   guest state leaves [the refusal](TESTING.md#rsp-issue-attribution) in effect.
   Only one plan per key remains in the cache. No host code or counter is saved.
-  Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator plus VCO, VCC and VCE for one call. VMULF rounds the doubled
+  Generated code borrows the scalar registers, DMEM, vector registers,
+  accumulator, VCO, VCC and VCE and the divider's latches for one call. VMULF rounds the doubled
   signed product. VMACF adds the doubled product without rounding.
   Both keep the raw 48-bit result and saturate only the signed destination.
   VMULU and VMACU still call the core. VADDC and VSUBC write the
@@ -316,6 +316,9 @@ the same either way.
   low accumulator lanes. VSAR can read any pending slice, including the
   upper slices of an earlier product after a new low write. These operations
   preserve the flags and divider.
+  VRCP, VRCPL, VRSQ and VRSQL read the core's own mantissa tables, and
+  with VRCPH and VRSQH they use the divider's latches in place. So a core
+  handler finds them as the last generated word left them.
   Publish pending lane and flag results before returning or calling a
   core handler. A transfer observes
   earlier arithmetic and a partial load preserves untouched bytes.
@@ -330,7 +333,7 @@ the same either way.
   within the combined 16-byte window and replace the entire vector.
   If generated code can access any
   bank after a handler, every handler refreshes the bank
-  pointers before returning. The divider stays with the core.
+  pointers before returning.
   See the [fixed-point](../tools/bench/README.md#rsp-product-check),
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),

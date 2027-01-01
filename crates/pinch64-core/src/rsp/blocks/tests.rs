@@ -1636,7 +1636,7 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
             0x4b40_051d,                  // VSAR v20, ACC_LO
             op(0x31, 12, 1, 1),           // VRCPL consumes the pending input
             0x0800_0000,                  // J 0
-            op(0x1d, 21, 1, 2),           // VSAR after a core call
+            op(0x1d, 21, 1, 2),           // VSAR after the divider
         ]);
         for (i, word) in words.into_iter().enumerate() {
             assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
@@ -1653,8 +1653,79 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
         assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
         let after = blocks.stats();
         assert_eq!(after.logic_words - before.logic_words, 6);
-        assert_eq!(after.move_words - before.move_words, 10);
-        assert_eq!(after.interpreted - before.interpreted, 2);
+        assert_eq!(after.move_words - before.move_words, 11);
+        assert_eq!(after.product_words - before.product_words, 2);
+        assert_eq!(after.interpreted, before.interpreted);
+    }
+}
+
+/// Every 16-bit input, and 32-bit ones around each power of two and at random.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+#[test]
+fn hot_reciprocals_match_single_issues() {
+    let mut random = Random(0x7261_6469);
+    let mut doubles: Vec<u32> = (0..32)
+        .flat_map(|bit| [-2, -1, 0, 1, 2].map(|near| (1u32 << bit).wrapping_add_signed(near)))
+        .flat_map(|input| [input, input.wrapping_neg(), !input])
+        .collect();
+    while doubles.len() < 0x4000 {
+        let bits = random.next() as u32;
+        doubles.push(bits >> (random.next() % 32));
+    }
+    let singles: Vec<u32> = (0..=0xffff).collect();
+    for (function, inputs) in [
+        (0x30, &singles),
+        (0x34, &singles),
+        (0x31, &doubles),
+        (0x35, &doubles),
+    ] {
+        let mut blocks = enabled();
+        let mut start = program(&mut random);
+        for lane in 0..8u32 {
+            let op = |function: u32, element: u32, vd: u32, vt: u32| {
+                0x4a00_0000 | element << 21 | vt << 16 | lane << 11 | vd << 6 | function
+            };
+            // The high half, whose result is that of the lane before, or for
+            // single precision the one after this lane's low half.
+            let high = op(function & 4 | 0x32, lane, 3, 1);
+            let low = op(function, 8 | lane, 4, 2);
+            let pair = if function & 1 != 0 {
+                [high, low]
+            } else {
+                [low, high]
+            };
+            for (half, word) in (0..).zip(pair) {
+                let address = 0x0400_1000 + 4 * (2 * lane + half);
+                assert!(start.write_local_word(PhysicalAddress(address), word));
+            }
+        }
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1040), 0x0800_0000)); // J 0
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1044), 0));
+        let clocks = start.clone().try_block(&mut blocks, 64).unwrap();
+        blocks.code.last_mut().unwrap().until_promotion = 1;
+        let before = blocks.stats();
+        for inputs in inputs.as_chunks::<8>().0 {
+            let mut hot = start.clone();
+            let banks = hot.vector.banks(hot.memory.dmem_mut());
+            for (lane, &input) in inputs.iter().enumerate() {
+                banks.vectors[1][lane] = (input >> 16) as u16;
+                banks.vectors[2][lane] = input as u16;
+            }
+            let mut ordinary = hot.clone();
+            assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+            for _ in 0..clocks {
+                ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            let [hot, ordinary] = [&mut hot, &mut ordinary].map(|rsp| {
+                let banks = rsp.vector.banks(rsp.memory.dmem_mut());
+                (*banks.vectors, *banks.accumulator, *banks.divider)
+            });
+            assert_eq!(hot, ordinary, "{function:x} {inputs:x?}");
+        }
+        assert_eq!(blocks.stats().interpreted, before.interpreted);
     }
 }
 
