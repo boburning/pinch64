@@ -300,6 +300,8 @@ pub(super) struct Layer {
     state: State,
     scene: bool,
     synced_scene: bool,
+    // Reusing an aged screen requires new camera evidence this field.
+    camera_since_scan: bool,
     // Rows of a screen-wide opaque layer left in place on this image.
     background: Option<[u32; 2]>,
 }
@@ -316,6 +318,7 @@ impl Layer {
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
+        self.camera_since_scan = false;
         self.pending = Runs::default();
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
@@ -418,6 +421,9 @@ impl Layer {
             }
             true
         });
+        // A single parity can keep an older pair current. Prefer it
+        // over a dormant overlapping pair, both for lookup and eviction.
+        self.screens.make_contiguous().sort_by_key(Screen::stale);
         // A scan of the front buffer can fall between a scene's fence
         // and its panel in the back buffer. Keep these hints only while
         // that other image remains known. Allow the four rows accepted
@@ -501,6 +507,7 @@ impl Layer {
                 menu = Menu::default();
                 self.pages = Pages::default();
                 self.scene = true;
+                self.camera_since_scan = true;
             }
             if op(c) == super::SYNC_FULL {
                 // Edge masks can be submitted after the camera's fence.
@@ -514,7 +521,8 @@ impl Layer {
             }
             // The hint across a fence is for masks only. It must
             // never authorize drawing into a dormant destination.
-            let Some(visible) = state.visible(&self.screens, self.scene) else {
+            let Some(visible) = state.visible(&self.screens, self.scene && self.camera_since_scan)
+            else {
                 menu = Menu::default();
                 out.push(c);
                 continue;
@@ -1365,7 +1373,7 @@ mod tests {
         ] {
             assert!(wrong.visible(&layer.screens, true).is_none());
         }
-        for fence in [true, false] {
+        for (fence, scan) in [(true, false), (false, true), (false, false)] {
             let mut candidate = layer.clone();
             candidate.state = state;
             let mut scene = RdpCapture::default();
@@ -1377,12 +1385,15 @@ mod tests {
             }
             candidate.camera = vec![true; scene.commands.len()];
             candidate.reshape(&mut scene, &Default::default());
+            if scan {
+                candidate.shown(vi, 8 << 20);
+            }
             let mut hud = RdpCapture::default();
             let score = [0x24200100, 0x00100080, 0, 0x10000400];
             hud.commands.push(&score);
             candidate.camera = vec![false];
             candidate.reshape(&mut hud, &Default::default());
-            assert_eq!(hud.commands.iter().any(|c| c == score), fence);
+            assert_eq!(hud.commands.iter().any(|c| c == score), fence || scan);
         }
         layer.shown([0; 14], 8 << 20);
         assert!(state.visible(&layer.screens, true).is_none());
@@ -2105,6 +2116,58 @@ mod tests {
             }
         }
         assert!(layer.screens.iter().all(Screen::stale));
+    }
+
+    #[test]
+    fn a_current_pair_outranks_a_dormant_alias_and_survives_eviction() {
+        let mut vi = [0; 14];
+        vi[0] = 0x42;
+        vi[2] = 624;
+        vi[9] = (108 << 16) | 732;
+        vi[12] = 1024;
+        vi[13] = 0x02000800;
+        let stride = 1248;
+        let a = 0x100000;
+        let mut layer = Layer::default();
+        let mut show = |layer: &mut Layer, origin, end| {
+            vi[1] = origin;
+            vi[10] = (34 << 16) | end;
+            layer.shown(vi, 8 << 20);
+        };
+        show(&mut layer, a, 314);
+        show(&mut layer, a + stride, 314);
+        show(&mut layer, a + 2 * stride, 514);
+        show(&mut layer, a + 3 * stride, 514);
+        for _ in 0..6 {
+            show(&mut layer, a, 314);
+            show(&mut layer, 0x200000, 314);
+        }
+        let state = State {
+            color: [0x3f10026f, a],
+            clip: [0x2d000000, 0x9c0780],
+            mode: [0x2f000000, 0],
+            ..State::default()
+        };
+        for scene in [true, false] {
+            assert_eq!(
+                state
+                    .visible(&layer.screens, scene)
+                    .unwrap()
+                    .clip
+                    .map(|v| v & 4095),
+                [0, 1120]
+            );
+        }
+        let mut layer = Layer::default();
+        show(&mut layer, a, 514);
+        show(&mut layer, a + stride, 514);
+        for buffer in 2..=7 {
+            show(&mut layer, buffer * a, 514);
+            show(&mut layer, buffer * a + stride, 514);
+            show(&mut layer, a, 514);
+        }
+        assert_eq!(layer.screens.len(), 6);
+        assert!(state.visible(&layer.screens, false).is_some());
     }
 
     #[test]
