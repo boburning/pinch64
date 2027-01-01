@@ -22,12 +22,13 @@ fn accesses(rng: &mut Rng) -> u64 {
         0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x31, 0x35, 0x37,
     ];
     const STORES: [u32; 8] = [0x28, 0x29, 0x2a, 0x2b, 0x2e, 0x39, 0x3d, 0x3f];
-    const MAPPED: u32 = 0x0040_0000;
+    // Where its lines are in the cache may differ from KSEG0.
+    let mapped = rng.pick(&[0x0040_0000, 0x0040_1000]);
     let mut pair = Pair::new();
     for bench in [&mut pair.plain, &mut pair.native] {
         bench.rsp_runs = rng.0.is_multiple_of(2);
         bench.cached = !rng.0.is_multiple_of(5);
-        for page in [MAPPED, DATA | 0x2000_0000] {
+        for page in [mapped, DATA | 0x2000_0000] {
             bench.map[page as usize >> 12] = DATA & 0x1fff_ffff;
         }
     }
@@ -39,13 +40,12 @@ fn accesses(rng: &mut Rng) -> u64 {
             // Uncached, mapped, another line of the same place in the cache,
             // and the end of the line that holds the last of the code.
             DATA | 0x2000_0000,
-            MAPPED,
+            mapped,
             DATA + 0x2000,
             CODE + 0x58,
         ]
         .map(|base| base as i32 as u64),
     );
-    first.gpr[30] = 6;
     for register in &mut first.gpr[16..24] {
         *register = rng.next();
     }
@@ -82,8 +82,30 @@ fn accesses(rng: &mut Rng) -> u64 {
     words.extend([idle(CODE + 4 * words.len() as u32), 0]);
     write(&mut first.ram, CODE, &words);
     pair.native.compile(&[(CODE, &words)]);
-    let time = rng.pick(&[300, 3000, 3000, 3000]);
-    pair.run(&first, time).1
+    let mut ran = 0;
+    for _ in 0..4 {
+        (first.pc, first.slot, first.gpr[30]) = (CODE as i32 as u64, None, 6);
+        let time = rng.pick(&[100, 300, 3000, 3000]);
+        let (after, instructions) = pair.run(&first, time);
+        ran += instructions;
+        first = after;
+        // The RSP starts, stops or catches up with the CPU, or is so far behind
+        // that it has to wait for no more lines.
+        let (runs, lines) = (rng.below(2) == 0, rng.below(4));
+        for bench in [&mut pair.plain, &mut pair.native] {
+            bench.rsp_runs = runs;
+            match lines {
+                0 => bench.posts = 0,
+                1 => {
+                    bench.posted.fill(physical(DATA) >> 4);
+                    bench.posts = POSTED as u32;
+                }
+                _ => {}
+            }
+        }
+        pair.native.keeps_hits = true;
+    }
+    ran
 }
 
 #[test]
@@ -184,6 +206,47 @@ fn an_interpreted_store_past_the_cache_takes_back_a_hit() {
     pair.native.compile(&[(CODE, &compiled)]);
     let (_, ran) = pair.run(&first, 2000);
     assert!(ran > 100, "{ran}");
+}
+
+#[test]
+fn a_store_that_shows_two_lines_allows_no_other() {
+    const MAPPED: u32 = 0x0040_0000;
+    let mut pair = Pair::new();
+    for bench in [&mut pair.plain, &mut pair.native] {
+        bench.rsp_runs = true;
+        bench.map[MAPPED as usize >> 12] = physical(DATA);
+    }
+    // The second store shows its line and, as it takes its place, the first's.
+    let words = [i(SW, 2, 3, 0), i(SW, 1, 3, 0), i(SW, 1, 4, 4)];
+    let other = (DATA + 0x2000) as i32 as u64;
+    let registers = [(2, other), (3, 3), (4, 4)];
+    run(&mut pair, MAPPED.into(), &words, &registers);
+    let (shown, line) = (pair.native.caches().posted, physical(DATA) >> 4);
+    let lines: Vec<_> = shown.iter().map(|&(line, _)| line).collect();
+    assert_eq!(lines, [line, line + 0x200, line]);
+}
+
+#[test]
+fn lines_that_no_longer_wait_for_the_rsp_allow_no_store() {
+    const MAPPED: u32 = 0x0040_0000;
+    let mut pair = Pair::new();
+    for bench in [&mut pair.plain, &mut pair.native] {
+        bench.rsp_runs = true;
+        bench.posts = POSTED as u32 - 1;
+        bench.map[MAPPED as usize >> 12] = physical(DATA);
+    }
+    // The load takes the place of a changed line, for which there is no room.
+    let words = [
+        i(SW, 2, 3, 0x40),
+        i(SW, 1, 3, 0),
+        i(LW, 2, 5, 0x2040),
+        i(SW, 1, 4, 4),
+    ];
+    let registers = [(2, DATA as i32 as u64), (3, 3), (4, 4)];
+    run(&mut pair, MAPPED.into(), &words, &registers);
+    let shown = pair.native.caches().posted;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, physical(DATA) >> 4);
 }
 
 #[test]

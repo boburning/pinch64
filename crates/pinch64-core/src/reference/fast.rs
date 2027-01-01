@@ -450,6 +450,8 @@ pub(crate) struct PageMap {
     hits: pinch64_native::cpu::Hits,
     #[cfg(feature = "compiled-cpu")]
     hits_segment: u32,
+    #[cfg(feature = "compiled-cpu")]
+    hits_posted: burst::Posted,
 }
 
 impl PageMap {
@@ -477,6 +479,8 @@ impl PageMap {
             hits: pinch64_native::cpu::Hits::new(ram_bytes),
             #[cfg(feature = "compiled-cpu")]
             hits_segment: 0,
+            #[cfg(feature = "compiled-cpu")]
+            hits_posted: burst::Posted::Any,
         }
     }
 
@@ -1259,6 +1263,8 @@ impl Machine {
             hits,
             #[cfg(feature = "compiled-cpu")]
             hits_segment,
+            #[cfg(feature = "compiled-cpu")]
+            hits_posted,
             ..
         } = map.as_mut();
         let fast = self.fast.as_mut().expect("the fast engine runs");
@@ -1338,6 +1344,7 @@ impl Machine {
                     .as_deref_mut()
                     .map(|(compiled, code)| (compiled, &*code)),
                 hits,
+                hits_posted,
             ),
         };
         let end = burst.run();

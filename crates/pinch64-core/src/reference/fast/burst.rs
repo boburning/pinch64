@@ -12,7 +12,7 @@ use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
 use crate::cpu_stall;
 #[cfg(feature = "compiled-cpu")]
-pub(super) use compiled::{LAYOUT, Use};
+pub(super) use compiled::{LAYOUT, Posted, Use};
 
 #[cfg(feature = "compiled-cpu")]
 use super::compiled::Compiled;
@@ -882,6 +882,8 @@ impl Burst<'_> {
             *held |= UNWRITTEN;
             let start = (at & !15) as usize;
             self.unwritten[index] = self.ram[start..start + 16].try_into().expect("a line");
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_stores(at >> 4);
         }
     }
 
@@ -920,6 +922,8 @@ impl Burst<'_> {
         *self.posted.get_mut(next).ok_or(Refused)? = line;
         self.posted_old[next] = old;
         *self.posts += 1;
+        #[cfg(feature = "compiled-cpu")]
+        self.follow_posts();
         Ok(())
     }
 
@@ -929,6 +933,8 @@ impl Burst<'_> {
     fn evict(&mut self, index: usize, line: u32) {
         if self.post(line - 1, self.unwritten[index]).is_err() {
             *self.posts = 0;
+            #[cfg(feature = "compiled-cpu")]
+            self.follow_posts();
         }
     }
 

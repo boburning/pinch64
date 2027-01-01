@@ -61,6 +61,11 @@ impl Hits {
     #[inline(always)]
     pub fn forget(&mut self, index: usize) {
         self.loads[index][0] = NONE;
+        self.forget_stores(index);
+    }
+
+    #[inline(always)]
+    pub fn forget_stores(&mut self, index: usize) {
         self.stores[index] = NONE;
     }
 

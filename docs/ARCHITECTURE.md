@@ -7288,9 +7288,10 @@ turns it on with `--compile-cpu`. D33 names this the
 for developing native execution. Switching it on for players is a separate decision.
 
 The guest does the same with or without it, and however late a function is
-ready. Compiled code works on the interpreter's own registers and memory. It calls the
-interpreter's own CACHE operations, floating point and divisions, and its loads
-and stores where the table below does not cover them. It takes a block's time before the block runs, and leaves any word that needs more to the
+ready. Compiled code works on the interpreter's own registers and memory. It
+calls the interpreter's CACHE operations, floating point and divisions, and its
+loads and stores where the table below does not cover them. It takes a block's
+time before the block runs, and leaves any word that needs more to the
 interpreter before that word has an effect.
 
 - [Choosing](../crates/pinch64-core/src/reference/fast/compiled.rs): transfers
@@ -7303,10 +7304,12 @@ interpreter before that word has an effect.
   routine for each opcode completes an access itself if its line is in a small
   table, and calls the host's function otherwise. The host lists a cached line
   of RDRAM after such a call, when the next access would only move the data. It
-  takes the line out when its cache record changes, and empties the table when
-  a mapping changes. New code in use ends all direct stores until the host
-  allows them again. Debug builds check
-  the whole table before compiled code runs.
+  takes the line out when its cache record changes. It empties the table when a
+  mapping or the cacheability of KSEG0 changes, or when anything but a burst
+  changed a record. New code in use ends all direct stores until the host
+  allows them again. While the RSP runs, a store outside cached KSEG0 is direct
+  only in the line that was posted last, since any other has to be posted.
+  Debug builds check the whole table before compiled code runs.
 - Lifetime: the functions belong to one `Machine` and are host state, outside
   snapshots and digests. They survive a change of engine and a restore to the
   same RDRAM size. All are freed when there is too much machine code.

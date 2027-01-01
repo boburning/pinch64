@@ -11,6 +11,15 @@ use super::{
 use pinch64_native::cpu::{ANY_FLOAT, Code, Hits, Host, Layout, State, most_float_clocks};
 use std::mem::offset_of;
 
+/// Which lines a store outside cached KSEG0 reaches with nothing to post.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Posted {
+    /// All, as the RSP does not run.
+    Any,
+    /// Only the one that was posted last.
+    Last(Option<u32>),
+}
+
 /// What a burst needs to run compiled functions.
 pub(in super::super) struct Use<'a> {
     compiled: Option<(&'a mut Compiled, &'a Code)>,
@@ -18,6 +27,8 @@ pub(in super::super) struct Use<'a> {
     /// more to do. Each follows from the page map, the record of the line and
     /// the code in use, and goes before one of them changes.
     hits: &'a mut Hits,
+    /// Which lines its stores outside cached KSEG0 may be in.
+    posted: &'a mut Posted,
     /// The physical page of the function that runs, if it is a mapped one.
     page: u32,
     /// Time that is there beyond `left`, which then only stops blocks from
@@ -26,10 +37,15 @@ pub(in super::super) struct Use<'a> {
 }
 
 impl<'a> Use<'a> {
-    pub fn new(compiled: Option<(&'a mut Compiled, &'a Code)>, hits: &'a mut Hits) -> Self {
+    pub fn new(
+        compiled: Option<(&'a mut Compiled, &'a Code)>,
+        hits: &'a mut Hits,
+        posted: &'a mut Posted,
+    ) -> Self {
         Self {
             compiled,
             hits,
+            posted,
             page: 0,
             kept: 0,
         }
@@ -177,6 +193,7 @@ impl Burst<'_> {
             if index.takes_lines() {
                 self.compiled.hits.clear_stores();
             }
+            self.follow_posts();
             #[cfg(debug_assertions)]
             self.check_hits();
             let goes_on = code.run(function as usize, self);
@@ -319,29 +336,81 @@ impl Burst<'_> {
     }
 
     /// An access at this address completed. Let the next ones to its line do so
-    /// without a call, if the line is in RDRAM and no device waits for it.
+    /// without a call, if the line is in RDRAM and no device waits for it. Only
+    /// a store lets more stores do so.
     #[inline(always)]
-    fn allow(&mut self, address: u64) {
+    fn allow(&mut self, address: u64, store: bool) {
         let low = address as u32;
         let entry = self.map[page_of(address)];
         let at = entry & !0xfff | low & 0xfff;
         let record = self.data[low as usize >> 4 & (DATA_LINES - 1)];
         if entry & NO_READ == 0 && record & LINE == (at >> 4) + 1 {
-            self.compiled.hits.allow(low, at, self.allows_stores(low));
+            self.compiled
+                .hits
+                .allow(low, at, store && self.allows_stores(low));
         }
     }
 
     /// Whether a store to a line that is a hit has nothing to do but write.
-    /// Through cached KSEG0 that takes a line that is changed already, and
-    /// whose old bytes are kept for SP DMA.
+    /// That takes a line that is changed already. Through cached KSEG0 its old
+    /// bytes must be kept for SP DMA. Elsewhere none may be, and with the RSP
+    /// running the line must be the one that was posted last.
     #[inline(always)]
     fn allows_stores(&self, address: u32) -> bool {
         let entry = self.map[page_of(address.into())];
+        let at = entry & !0xfff | address & 0xfff;
+        let record = self.data[address as usize >> 4 & (DATA_LINES - 1)];
         let code = self.compiled.compiled.as_ref();
-        address >> 29 == self.cached_segment
-            && entry & NO_WRITE == 0
-            && self.data[address as usize >> 4 & (DATA_LINES - 1)] & !LINE == CHANGED | UNWRITTEN
-            && !code.is_some_and(|(code, _)| code.holds(entry & !0xfff | address & 0xfff))
+        let line = at >> 4;
+        let shown = || {
+            let kept = self.data[line as usize % DATA_LINES];
+            kept & !CHANGED != (line + 1) | UNWRITTEN
+                && match self.posted() {
+                    Posted::Any => true,
+                    Posted::Last(last) => last == Some(line),
+                }
+        };
+        entry & NO_WRITE == 0
+            && record & CHANGED != 0
+            && if address >> 29 == self.cached_segment {
+                record & UNWRITTEN != 0
+            } else {
+                shown()
+            }
+            && !code.is_some_and(|(code, _)| code.holds(at))
+    }
+
+    #[inline(always)]
+    fn posted(&self) -> Posted {
+        if self.rsp_runs {
+            let last = (*self.posts as usize).checked_sub(1);
+            Posted::Last(last.map(|last| self.posted[last]))
+        } else {
+            Posted::Any
+        }
+    }
+
+    /// Take back the stores that [`Self::posted`] no longer allows.
+    #[inline(always)]
+    pub(super) fn follow_posts(&mut self) {
+        let posted = self.posted();
+        let before = std::mem::replace(self.compiled.posted, posted);
+        if posted != before && posted != Posted::Any {
+            match before {
+                Posted::Any => self.compiled.hits.clear_stores(),
+                Posted::Last(Some(line)) => self.forget_stores(line),
+                Posted::Last(None) => {}
+            }
+        }
+    }
+
+    /// Take back stores to a physical line, whatever its address. The index
+    /// has one bit more than addresses within a page share.
+    #[inline(always)]
+    pub(super) fn forget_stores(&mut self, line: u32) {
+        for line in [line, line ^ (DATA_LINES as u32 / 2)] {
+            self.compiled.hits.forget_stores(line as usize % DATA_LINES);
+        }
     }
 
     /// The record at this index changes.
@@ -456,7 +525,7 @@ impl<'a> Host<'a> for Burst<'a> {
     fn access<const OPCODE: u32>(&mut self, address: u64, value: u64) -> bool {
         let done = self.access_compiled(OPCODE, address, value).is_ok();
         if done {
-            self.allow(address);
+            self.allow(address, OPCODE & 8 != 0);
         }
         done
     }
