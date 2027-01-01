@@ -294,17 +294,29 @@ mod tests {
                 if matches!(f, 0x1d | 0x37 | 0x3f) {
                     continue;
                 }
-                for (vs, vt, vd) in [(1, 2, 3), (1, 2, 2), (1, 2, 1), (1, 1, 1)] {
+                for (vs, vt, vd) in [(1, 2, 3), (1, 2, 2), (1, 2, 1), (1, 1, 1), (31, 2, 2)] {
                     let regs = &mut c.vector.registers;
                     regs[1] = [1, 2, 4, 8, 16, 32, 64, 128];
                     regs[2] = [0xff00, 0x00ff, 0, 1, 2, 4, 8, 16];
                     regs[3] = [7; 8];
+                    regs[31] = regs[1];
                     let (a, b, old) = (regs[vs], regs[vt], regs[vd]);
-                    c.accumulator = [[0x100; 8], [0x200; 8], [0x400; 8]];
+                    let prior = [0x100, 0x200, 0x400]
+                        .map(|part| std::array::from_fn(|i| part | (i as u16) << 13));
+                    c.accumulator = prior;
                     c.pending_high = 0x800;
                     c.divider = 0x1000;
                     c.compute(e, vs, vt, vd, f);
+                    let input = b[e % 8];
+                    let expected = match f {
+                        0x32 | 0x36 => (input, 0x1000),
+                        0x31 | 0x35 => (0, input | 0x800),
+                        0x30 | 0x34 => (0, input),
+                        _ => (0x800, 0x1000),
+                    };
+                    assert_eq!((c.pending_high, c.divider), expected);
                     for i in 0..8 {
+                        let [high, middle, low] = prior.map(|part| part[i]);
                         let selected = b[match e {
                             0 | 1 => i,
                             2 | 3 => 2 * (i / 2) + e % 2,
@@ -320,12 +332,17 @@ mod tests {
                                     0x31 | 0x35 => 0x800 | b[e % 8],
                                     _ => b[e % 8],
                                 };
-                                (if i == vs { value } else { old[i] }, 0x100, 0x200, selected)
+                                (
+                                    if i == vs & 7 { value } else { old[i] },
+                                    high,
+                                    middle,
+                                    selected,
+                                )
                             }
                             0..=15 => {
                                 let v = match f {
-                                    0x0b => 0x700,
-                                    2 | 8..=15 => 0x700 | mask,
+                                    0x0b => high | middle | low,
+                                    2 | 8..=15 => high | middle | low | mask,
                                     _ => mask,
                                 };
                                 let hi = if f == 4 { 0 } else { v };
@@ -335,7 +352,7 @@ mod tests {
                                     hi,
                                     match f {
                                         3 | 7 => 0,
-                                        11 | 15 => 0x400,
+                                        11 | 15 => low,
                                         _ => v,
                                     },
                                 )
@@ -348,7 +365,7 @@ mod tests {
                                 };
                                 let zero =
                                     matches!(f,0x12|0x16..=0x1c|0x1e|0x1f|0x2e|0x2f|0x38..=0x3e);
-                                (if zero { 0 } else { lo }, 0x100, 0x200, lo)
+                                (if zero { 0 } else { lo }, high, middle, lo)
                             }
                         };
                         assert_eq!(c.vector.registers[vd][i], result, "f={f} e={e} lane={i}");
