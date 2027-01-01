@@ -67,9 +67,9 @@ fn cartridge_hooks(mut source: String) -> String {
         ),
         ("let PageMap {", "let PageMap {\n            research,"),
         (
-            "let ran = rsp.run_untimed(words, arrived, &mut self.rsp_blocks);",
+            "let ran = rsp.run_untimed(words, &mut self.rsp_blocks);",
             "let ran = cartridge::rsp_words(self.fast_map.as_deref_mut(), rsp, words)
-                .unwrap_or_else(|| rsp.run_untimed(words, arrived, &mut self.rsp_blocks));",
+                .unwrap_or_else(|| rsp.run_untimed(words, &mut self.rsp_blocks));",
         ),
         (
             "let end = burst.run();",

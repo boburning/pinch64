@@ -868,8 +868,6 @@ impl Machine {
     /// each lap that reads the same value would leave everything as it is.
     fn run_fast_rsp(&mut self) -> Result<(), ExecutionExit> {
         let target = 2 * self.cpu.time.ticks();
-        // Whether the RSP's next word follows one that no block holds.
-        let mut arrived = false;
         // The addresses of the last DPC_CURRENT and the last DPC_STATUS read,
         // and the half ticks up to which they and their passed repeats ran.
         // Track the two registers independently.
@@ -894,8 +892,7 @@ impl Machine {
                 continue;
             }
             let rsp = self.rsp.as_mut().expect("checked");
-            let ran = rsp.run_untimed(words, arrived, &mut self.rsp_blocks);
-            arrived = true;
+            let ran = rsp.run_untimed(words, &mut self.rsp_blocks);
             if ran != 0 {
                 self.fast_state().rsp_time += ran * RSP_WORD;
                 continue;

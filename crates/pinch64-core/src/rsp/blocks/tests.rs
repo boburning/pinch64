@@ -452,10 +452,9 @@ fn compare_marks(seed: u64, blocks: &mut Blocks, marked: bool) {
         {
             expected += 1;
         }
-        let arrived = random.below(2) == 0;
         let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
         let before = blocks.issue_stats().unwrap();
-        let ran = candidate.run_untimed(words, arrived, blocks);
+        let ran = candidate.run_untimed(words, blocks);
         assert_eq!(ran, expected, "seed {seed}, window {window}");
         assert_eq!(total(blocks.issue_stats().unwrap()) - total(before), ran);
         assert_eq!(
@@ -506,7 +505,7 @@ fn untimed_blocks_match_single_steps_on_generated_microcode() {
 /// A slice can resume in the middle of a loop, including on its delay
 /// slot. Reuse the same cache across cuts, IMEM edits and restores.
 #[test]
-fn short_slices_resume_inside_a_hot_loop() {
+fn slices_resume_inside_a_hot_loop() {
     let start = loaded(
         &[
             i_type(9, 1, 1, 1), // addiu r1, r1, 1
@@ -532,19 +531,21 @@ fn short_slices_resume_inside_a_hot_loop() {
                     expected.step_untimed(&mut NoLocalDpc).unwrap();
                 }
                 let mut actual = saved.clone();
-                assert_eq!(actual.run_untimed(words, false, &mut blocks), words);
+                assert_eq!(actual.run_untimed(words, &mut blocks), words);
                 assert_eq!(digest(&actual), digest(&expected), "{cut}, {words}");
                 compile_all(&mut blocks);
             }
         }
     }
-    // A resumed four-word suffix can run without ever reaching the
-    // original loop entry during the slice.
-    let mut resumed = start;
-    resumed.step_untimed(&mut NoLocalDpc).unwrap();
-    let before = blocks.stats().block_words;
-    assert_eq!(resumed.run_untimed(4, false, &mut blocks), 4);
-    assert_eq!(blocks.stats().block_words - before, 4);
+    // A slice can run in blocks without reaching the loop entry, and a
+    // long one from its first word.
+    for words in [4, 54] {
+        let mut resumed = start.clone();
+        resumed.step_untimed(&mut NoLocalDpc).unwrap();
+        let before = blocks.stats().block_words;
+        assert_eq!(resumed.run_untimed(words, &mut blocks), words);
+        assert_eq!(blocks.stats().block_words - before, words);
+    }
 }
 
 /// A halted RSP and one in single-step run nothing here.
@@ -553,11 +554,11 @@ fn a_stopped_rsp_runs_no_untimed_word() {
     let mut rsp = program(&mut Random(1));
     let mut blocks = enabled();
     rsp.single_step = true;
-    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_eq!(rsp.run_untimed(9, &mut blocks), 0);
     (rsp.single_step, rsp.halted) = (false, true);
-    assert_eq!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_eq!(rsp.run_untimed(9, &mut blocks), 0);
     rsp.halted = false;
-    assert_ne!(rsp.run_untimed(9, true, &mut blocks), 0);
+    assert_ne!(rsp.run_untimed(9, &mut blocks), 0);
 }
 
 /// A longer run, e.g. `PINCH64_RSP_BLOCK_SEEDS=100000`.
@@ -704,7 +705,7 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
         for (first, second) in [(0, 0), (1, 0), (0, 1)] {
             let mut rsp = start.clone();
             (rsp.registers[1], rsp.registers[2]) = (first, second);
-            assert_eq!(rsp.run_untimed(20, true, &mut blocks), 20);
+            assert_eq!(rsp.run_untimed(20, &mut blocks), 20);
         }
         assert_eq!(blocks.stats().runs, 0);
         compile_all(&mut blocks);
@@ -720,7 +721,7 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
                 for _ in 0..words {
                     stepped.step_untimed(&mut NoLocalDpc).unwrap();
                 }
-                assert_eq!(candidate.run_untimed(words, true, &mut blocks), words);
+                assert_eq!(candidate.run_untimed(words, &mut blocks), words);
                 assert_eq!(
                     digest(&candidate),
                     digest(&stepped),
@@ -731,7 +732,7 @@ fn an_untimed_block_goes_on_until_a_branch_is_taken_or_its_room_ends() {
         // Once hot, the ten words around the loop are one run. Before that
         // each of the four segments is.
         let before = blocks.stats();
-        assert_eq!(start.clone().run_untimed(20, true, &mut blocks), 20);
+        assert_eq!(start.clone().run_untimed(20, &mut blocks), 20);
         let after = blocks.stats();
         assert_eq!(after.runs - before.runs, if hot { 2 } else { 8 });
         assert_eq!(after.block_words - before.block_words, 20);
@@ -765,7 +766,7 @@ fn returning_programs_keep_their_untimed_blocks() {
             ] {
                 assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
             }
-            assert_eq!(rsp.run_untimed(12, true, &mut blocks), 12);
+            assert_eq!(rsp.run_untimed(12, &mut blocks), 12);
             assert_eq!(rsp.registers[1..5], [program, 2, program + 1, 2]);
         }
         if round == 0 {
@@ -795,7 +796,7 @@ fn a_flush_leaves_no_untimed_start_behind() {
         let mut rsp = start.clone();
         let word = i_type(9, 0, 1, number); // addiu r1, r0, number
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), word));
-        assert_eq!(rsp.run_untimed(6, true, blocks), 6);
+        assert_eq!(rsp.run_untimed(6, blocks), 6);
         assert_eq!(rsp.registers[1..3], [number, number + 1]);
     };
     let mut blocks = enabled();
@@ -848,17 +849,17 @@ fn the_fast_engine_goes_on_while_a_block_with_enough_starts_compiles() {
     let mut blocks = enabled();
     let mut rsp = start.clone();
     let laps = u64::from(super::COLD_STARTS);
-    assert_eq!(rsp.run_untimed(4 * laps, true, &mut blocks), 4 * laps);
+    assert_eq!(rsp.run_untimed(4 * laps, &mut blocks), 4 * laps);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
     assert!(blocks.compilation.compiler.is_none());
     // The next start asks, and this thread takes the plan only at a start.
-    assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+    assert_eq!(rsp.run_untimed(4, &mut blocks), 4);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 0, 0));
     assert!(matches!(blocks.code[0].stage, Stage::Asked));
     blocks.take_made(true);
-    assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+    assert_eq!(rsp.run_untimed(4, &mut blocks), 4);
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (1, 1, 1));
     assert_eq!(rsp.registers[2], u32::from(super::COLD_STARTS) + 2);
@@ -867,7 +868,7 @@ fn the_fast_engine_goes_on_while_a_block_with_enough_starts_compiles() {
     let mut blocks = enabled();
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while blocks.stats().runs == 0 {
-        assert_eq!(rsp.run_untimed(4, true, &mut blocks), 4);
+        assert_eq!(rsp.run_untimed(4, &mut blocks), 4);
         assert!(std::time::Instant::now() < limit);
     }
 
@@ -893,7 +894,7 @@ fn a_block_keeps_its_plan_while_the_larger_one_compiles() {
     start.enable_cpu_clock();
     assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
-    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(4, true, blocks), 4);
+    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(4, blocks), 4);
     run(&mut blocks);
     compile_all(&mut blocks);
     if !VECTOR_ARITHMETIC {
@@ -944,14 +945,14 @@ fn the_compiling_thread_ends_with_its_owner_and_can_fail() {
 
     let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
     let mut blocks = enabled();
-    assert_eq!(start.clone().run_untimed(3, true, &mut blocks), 3);
+    assert_eq!(start.clone().run_untimed(3, &mut blocks), 3);
     // Words that no block covers.
     assert!(blocks.compilation.ask(job(&[BREAK])));
     blocks.take_made(true);
     assert!(!blocks.compilation.owed());
     end_cold_starts(&mut blocks);
     let mut rsp = start.clone();
-    assert_eq!(rsp.run_untimed(3, true, &mut blocks), 3);
+    assert_eq!(rsp.run_untimed(3, &mut blocks), 3);
     assert_eq!((rsp.registers[4], blocks.stats().runs), (3, 1));
 }
 
@@ -961,7 +962,7 @@ fn blocks_can_compile_without_the_thread() {
     let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
     let mut blocks = enabled();
     blocks.compile_in_place();
-    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(3, true, blocks), 3);
+    let run = |blocks: &mut Blocks| assert_eq!(start.clone().run_untimed(3, blocks), 3);
     run(&mut blocks);
     end_cold_starts(&mut blocks);
     run(&mut blocks);
@@ -984,13 +985,13 @@ fn a_changed_word_late_in_a_trace_is_run_as_it_stands() {
     assert!(start.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
     let words = super::MAX_UNTIMED_WORDS as u64;
-    assert_eq!(start.clone().run_untimed(words, true, &mut blocks), words);
+    assert_eq!(start.clone().run_untimed(words, &mut blocks), words);
     compile_all(&mut blocks);
     promote_all(&mut blocks);
     let run = |start: &Rsp, blocks: &mut Blocks| {
         let runs = blocks.stats().runs;
         let mut rsp = start.clone();
-        assert_eq!(rsp.run_untimed(words, true, blocks), words);
+        assert_eq!(rsp.run_untimed(words, blocks), words);
         (rsp.registers[2], blocks.stats().runs - runs)
     };
     run(&start, &mut blocks);
@@ -2783,14 +2784,14 @@ fn local_windows_stop_before_device_words_at_entry_and_after_a_block() {
         let mut blocks = enabled();
         for _ in 0..2 {
             let mut rsp = start.clone();
-            assert_eq!(rsp.run_untimed(0, true, &mut blocks), 0);
+            assert_eq!(rsp.run_untimed(0, &mut blocks), 0);
             assert_eq!(digest(&rsp), digest(&start));
-            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 2);
+            assert_eq!(rsp.run_untimed(8, &mut blocks), 2);
             assert_eq!(rsp.pc, 8);
             assert_eq!(rsp.registers[1..=2], [5, 7]);
             assert!(!rsp.dma_active() && !rsp.halted);
             let before = digest(&rsp);
-            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 0);
+            assert_eq!(rsp.run_untimed(8, &mut blocks), 0);
             assert_eq!(digest(&rsp), before);
             compile_all(&mut blocks);
         }
@@ -2867,12 +2868,12 @@ fn first_projection_replaces_an_unmarked_plan_at_the_same_pc() {
             rsp.memory.camera.as_mut().unwrap().projection(0);
         }
         rsp.pc = 0;
-        assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
+        assert_eq!(rsp.run_untimed(8, &mut blocks), 8);
         end_cold_starts(&mut blocks);
         assert!(rsp.write_local_word(PhysicalAddress(0x04000080), 0));
         let before = blocks.stats().block_words;
         rsp.pc = 0;
-        assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
+        assert_eq!(rsp.run_untimed(8, &mut blocks), 8);
         assert_eq!(blocks.stats().block_words - before, 8);
         assert_eq!(blocks.camera, active);
         assert_eq!(
