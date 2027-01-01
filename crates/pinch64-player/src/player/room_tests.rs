@@ -561,8 +561,11 @@ fn each_player_draws_the_game_with_its_own_settings() {
     };
     DisplaySettings::save_game(record, &folder, digest, None).unwrap();
     // A wider view changes the game, so nobody has it here.
-    let wide = WiderView(true);
-    wide.save(&folder, digest, WiderView(false)).unwrap();
+    let wide = WiderView {
+        enabled: true,
+        flat_shape: true,
+    };
+    wide.save(&folder, digest, WiderView::default()).unwrap();
 
     let (mut host, invite) = host(&game, ONE_EACH, 2);
     let mut guest = open(&copy, RoomPlan::Join(invite));
@@ -581,6 +584,7 @@ fn each_player_draws_the_game_with_its_own_settings() {
     until(&mut host, paused);
     until(&mut guest, paused);
     assert!(!guest.change_wider_view(&folder));
+    assert!(!guest.change_flat_shape(&folder));
     let view = guest.observe(false);
     assert_eq!((view.wider_view, view.wider_view_problem), (None, None));
     // The other player may go on at once.

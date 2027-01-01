@@ -4797,6 +4797,24 @@ fn the_wider_view_names_its_scope_before_the_explanation_is_visible() {
         }
         keystroke(&ui, Key::Return);
         assert_eq!(requests.take(), [Intent::PictureWider]);
+        ui.set_screen(Screen {
+            wider_view: crate::WiderView::On,
+            ..ui.get_screen()
+        });
+        draw(&ui);
+        keystroke(&ui, Key::Tab);
+        draw(&ui);
+        draw(&ui);
+        let label = "Keep scores and menus in shape for this game · Off";
+        within_scroll(&ui, "SessionPanel", label);
+        assert!(
+            button(&ui, label)
+                .accessible_description()
+                .unwrap()
+                .contains("Some games look worse")
+        );
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::PictureFlat]);
         ui.hide().unwrap();
     }
 }
@@ -5257,6 +5275,21 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
+        let flat = ElementHandle::find_by_accessible_label(
+            &ui,
+            "Keep scores and menus in shape for this game · Off",
+        )
+        .next();
+        assert_eq!(flat.is_some(), wider_view == WiderView::On);
+        if let Some(row) = flat {
+            assert!(
+                row.accessible_description()
+                    .unwrap()
+                    .contains("Some games look worse")
+            );
+            row.invoke_accessible_default_action();
+            assert_eq!(requests.take(), [Intent::PictureFlat]);
+        }
         let label = format!("Wider 3D view for this game · {value}");
         let row = button(&ui, &label);
         assert_eq!(row.accessible_enabled(), Some(editable));

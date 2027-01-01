@@ -579,6 +579,29 @@ impl Player {
         self.queue_settings(profile, change)
     }
 
+    /// Keep scores and menus in proportion for this paused game.
+    /// Only available with Wider 3D view. Uses the same save and field boundary.
+    pub fn change_flat_shape(&mut self, profile: &Path) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let (view, digest) = self.wider_view();
+        let Some(old) = view.saved.filter(|v| v.enabled) else {
+            return false;
+        };
+        self.queue_settings(
+            profile,
+            Change::WiderView {
+                old,
+                next: WiderView {
+                    flat_shape: !old.flat_shape,
+                    ..old
+                },
+                digest,
+            },
+        )
+    }
+
     /// The display settings in use, as in Observation::display.
     pub fn display(&self) -> display::Settings {
         self.game_display().0.in_use(self.display)

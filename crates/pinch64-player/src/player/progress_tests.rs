@@ -5502,7 +5502,19 @@ fn a_wider_view_reaches_the_machine_with_the_next_field() {
     let scratch = Scratch::new("wider-play");
     let mut active = copied_game(&scratch.0);
     let exchange = Exchange::default();
-    for saved in [None, Some(WiderView(true)), Some(WiderView(false))] {
+    let both = WiderView {
+        enabled: true,
+        flat_shape: true,
+    };
+    for saved in [
+        None,
+        Some(WiderView::default().toggle()),
+        Some(both),
+        Some(both.toggle()),
+        Some(both),
+        Some(WiderView::default()),
+        None,
+    ] {
         let view = GameView {
             saved,
             problem: None,
@@ -5510,8 +5522,42 @@ fn a_wider_view_reaches_the_machine_with_the_next_field() {
         exchange.output.lock().unwrap().wider_view = view;
         active.step(&exchange, &|| {}, false);
         let wider = active.session.machine().wider_view();
-        assert_eq!(wider, saved == Some(WiderView(true)));
+        assert_eq!(wider, saved.is_some_and(|v| v.enabled));
+        assert_eq!(active.session.machine().flat_shape(), saved == Some(both));
     }
+}
+
+#[test]
+fn states_and_continue_use_the_current_wider_view_choices() {
+    let scratch = Scratch::new("wider-return");
+    let mut active = waiting_game(&scratch.0);
+    play_a_minute(&mut active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert!(active.prepare_return(false));
+    active.keep_left_off();
+    drop(active);
+
+    let mut active = waiting_game(&scratch.0);
+    let exchange = Exchange::default();
+    let both = WiderView {
+        enabled: true,
+        flat_shape: true,
+    };
+    exchange.output.lock().unwrap().wider_view.saved = Some(both);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    active.step(&exchange, &|| {}, false);
+    assert!(active.session.machine().flat_shape());
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    active.step(&exchange, &|| {}, false);
+    assert!(active.session.machine().flat_shape());
+
+    assert_eq!(active.capture_state(1), StateResult::Captured);
+    exchange.output.lock().unwrap().wider_view.saved = Some(both.toggle());
+    active.step(&exchange, &|| {}, false);
+    assert_eq!(active.load_state(1), StateResult::Loaded);
+    active.step(&exchange, &|| {}, false);
+    assert!(!active.session.machine().wider_view());
+    assert!(!active.session.machine().flat_shape());
 }
 
 #[test]
@@ -5540,15 +5586,33 @@ fn a_game_keeps_its_own_wider_view() {
         assert_eq!(view.edit_result, Some(EditResult::Saved));
         assert_eq!(view.wider_view_problem, None);
         let live = player.exchange.output.lock().unwrap().wider_view.wider();
-        assert_eq!(view.wider_view, Some(WiderView(live)));
+        assert_eq!(view.wider_view.map(|v| v.enabled), Some(live));
         live
     };
     assert!(!player.change_wider_view(profile), "no game");
     assert_eq!(player.observe(false).wider_view, None);
 
+    assert!(!player.change_flat_shape(profile));
     assert!(!play(&mut player));
+    assert!(!player.change_flat_shape(profile));
     assert!(change(&mut player));
     assert!(play(&mut player));
+    assert!(!player.observe(false).wider_view.unwrap().flat_shape);
+    let flat = |player: &mut Player| {
+        assert!(player.change_flat_shape(profile));
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    };
+    flat(&mut player);
+    assert!(!change(&mut player));
+    assert!(!play(&mut player));
+    assert!(!player.change_flat_shape(profile));
+    assert!(change(&mut player));
+    assert!(play(&mut player));
+    assert!(player.observe(false).wider_view.unwrap().flat_shape);
+    flat(&mut player);
+    assert!(play(&mut player));
+    assert!(!player.observe(false).wider_view.unwrap().flat_shape);
     assert!(!change(&mut player));
     assert!(!play(&mut player));
 

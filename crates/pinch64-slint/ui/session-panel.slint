@@ -389,7 +389,7 @@ export component SessionPanel inherits FocusScope {
             // The last row of a page can get the focus as the page opens,
             // before the texts above it have wrapped.
             follow: (root.progress.showing && !root.asking)
-                || (root.picture-page && root.progress.focus == Intent.picture-wider) ? items.preferred-height : 0px;
+                || (root.picture-page && (root.progress.focus == Intent.picture-wider || root.progress.focus == Intent.picture-flat)) ? items.preferred-height : 0px;
             // A failed save can return from a page that was scrolled.
             // Show its reason too, as far as the new focus allows.
             function show-first(top: length, size: length) {
