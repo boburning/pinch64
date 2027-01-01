@@ -116,21 +116,62 @@ pub(super) struct Layer {
 }
 
 impl Layer {
+    pub(super) fn from_state(rdp: &super::RdpState) -> Self {
+        let mut layer = Self::default();
+        for &opcode in &super::STATE_OPCODES {
+            if let Some(pair) = rdp.register(opcode) {
+                layer.state.observe(&pair);
+            }
+        }
+        layer
+    }
+
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
-        let span = |v: u32| (v & 1023).saturating_sub((v >> 16) & 1023);
-        let rows = span(vi[10]) * (vi[13] & 4095) / 2048;
+        // Match VideoInterface::decode_vi_registers in the pinned
+        // paraLLEl-RDP. Decline cropped starts, skipped source lines and
+        // whole-pixel offsets. A fractional bias still starts in pixel 0.
+        let (h_offset, v_offset, v_end) = if vi[6] & 1023 > 550 {
+            (128, 44, 621)
+        } else {
+            (108, 34, 515)
+        };
+        let start = |v: u32| (v >> 16) & 1023;
+        let h = start(vi[9]);
+        let v = start(vi[10]);
+        let horizontal = (vi[9] & 1023).min(h_offset + 640).saturating_sub(h);
+        let vertical = (vi[10] & 1023).min(v_end).saturating_sub(v) / 2;
+        let samples = |count: u32, scale: u32| {
+            let step = scale & 4095;
+            let bias = (scale >> 16) & 4095;
+            if count == 0 || step == 0 || step > 1024 || bias >= 1024 {
+                0
+            } else {
+                1 + (bias + (count - 1) * step) / 1024
+            }
+        };
+        let rows = samples(vertical, vi[13]);
         if size < 2
             || origin == 0
             || !origin.is_multiple_of(1 << (size - 1))
             || !(200..=1023).contains(&width)
             || rows == 0
-            || span(vi[9]) * (vi[12] & 4095) / 1024 < width
+            || h < h_offset
+            || v < v_offset
+            || samples(horizontal, vi[12]) < width
             || origin + rows * width * (1 << (size - 1)) > ram as u32
         {
+            self.screens.clear();
             return;
         }
-        self.screens.retain(|s| s.origin != origin);
+        // Age by fields, even when the same two buffers alternate.
+        if self
+            .screens
+            .front()
+            .is_some_and(|s| s.width != width || s.size != size)
+        {
+            self.screens.clear();
+        }
         self.screens.push_front(Screen {
             size,
             origin,
@@ -139,10 +180,10 @@ impl Layer {
         });
         self.screens.truncate(4);
     }
-    pub(super) fn reshape(&mut self, capture: &mut RdpCapture) {
+    pub(super) fn reshape(&mut self, capture: &mut RdpCapture, rdp: &super::RdpState) {
         let mut camera = std::mem::take(&mut self.camera);
         if capture.incomplete || camera.len() != capture.commands.len() {
-            *self = Self::default();
+            *self = Self::from_state(rdp);
             return;
         }
         let mut out = RdpCommands::default();
@@ -350,7 +391,7 @@ mod tests {
         vi[0] = 2;
         vi[1] = 0x100000;
         vi[2] = 320;
-        vi[9] = 640;
+        vi[9] = (108 << 16) | 748;
         vi[10] = 480;
         vi[12] = 512;
         vi[13] = 1024;
@@ -361,11 +402,11 @@ mod tests {
             (0x100000, 478, true),
             (0x100000, 480, true),
         ] {
-            vi[10] = rows;
+            vi[10] = (34 << 16) | (34 + rows);
             layer.shown(vi, 8 << 20);
             let mut capture = picture(target);
             layer.camera = vec![false; capture.commands.len()];
-            layer.reshape(&mut capture);
+            layer.reshape(&mut capture, &Default::default());
             if !expect {
                 assert_eq!(capture, picture(target));
                 continue;
@@ -383,5 +424,42 @@ mod tests {
             assert_eq!(ops[capture.submission_boundaries[1]], 0x29);
             assert_eq!(ops.last(), Some(&0x29));
         }
+    }
+
+    #[test]
+    fn use_the_renderer_limits_and_inherited_registers() {
+        let mut rdp = super::super::RdpState::default();
+        let blend = [0x39000000, 0x11223344];
+        let combine = [0x3c111111, 0x22223333];
+        rdp.record(&blend);
+        rdp.record(&combine);
+        let mut layer = Layer::from_state(&rdp);
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[6] = 525;
+        vi[9] = (108 << 16) | 748;
+        vi[10] = (34 << 16) | 524;
+        vi[12] = 512;
+        vi[13] = 1024;
+        for register in [12, 13] {
+            vi[register] |= 1024 << 16;
+            layer.shown(vi, 8 << 20);
+            assert!(layer.screens.is_empty());
+            vi[register] &= 4095;
+        }
+        layer.shown(vi, 8 << 20);
+        assert_eq!(layer.screens[0].rows, 240);
+        let mut capture = picture(vi[1]);
+        layer.camera = vec![false; capture.commands.len()];
+        layer.reshape(&mut capture, &rdp);
+        assert!(capture.commands.iter().any(|c| c == blend));
+        assert!(capture.commands.iter().any(|c| c == combine));
+        for origin in [0x200000, 0x300000, 0x200000, 0x300000] {
+            vi[1] = origin;
+            layer.shown(vi, 8 << 20);
+        }
+        assert!(!layer.screens.iter().any(|s| s.origin == 0x100000));
     }
 }

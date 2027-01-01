@@ -554,9 +554,12 @@ impl Rsp {
         }
     }
 
-    pub(crate) fn track_camera(&mut self, enabled: bool) {
+    pub(crate) fn track_camera(&mut self, enabled: bool, resume: bool) {
         if enabled != self.memory.camera.is_some() {
             self.memory.camera = enabled.then(Box::default);
+            if resume && let Some(camera) = &mut self.memory.camera {
+                camera.resume();
+            }
         }
     }
 

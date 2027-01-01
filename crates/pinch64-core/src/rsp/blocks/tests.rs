@@ -410,7 +410,7 @@ fn compare_marks(seed: u64, blocks: &mut Blocks, marked: bool) {
         }
     }
     stepped.pc = pc(&mut random);
-    stepped.track_camera(marked);
+    stepped.track_camera(marked, false);
     if let Some(c) = &mut stepped.memory.camera {
         for address in (0..4096).step_by(64) {
             c.projection(address);

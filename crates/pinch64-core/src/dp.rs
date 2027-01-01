@@ -1410,7 +1410,7 @@ impl Dpc {
         self.captured_doublewords = 0;
         let mut capture = std::mem::take(&mut self.capture);
         if let Some(layer) = &mut self.flat {
-            layer.reshape(&mut capture);
+            layer.reshape(&mut capture, &self.state);
         }
         capture
     }
@@ -2141,9 +2141,9 @@ impl crate::Machine {
     pub fn set_flat_shape(&mut self, enabled: bool) {
         let enabled = enabled && self.wider_view();
         if let (Some(rsp), Some(dp)) = (&mut self.rsp, &mut self.dp) {
-            rsp.track_camera(enabled);
+            rsp.track_camera(enabled, self.cpu.time.ticks() != 0);
             if dp.flat.is_some() != enabled {
-                dp.flat = enabled.then(Box::default);
+                dp.flat = enabled.then(|| Box::new(flat::Layer::from_state(&dp.state)));
             }
         }
     }

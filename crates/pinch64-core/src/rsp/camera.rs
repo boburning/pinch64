@@ -13,15 +13,29 @@ pub(crate) struct Camera {
     local: SpLocalMemory,
     vector: VectorUnit,
     scalar: [u32; 32],
-    accumulator: [u16; 8],
+    accumulator: [[u16; 8]; 3],
+    pending_high: u16,
+    // A byte snapshot or late enable has no history for existing lists.
+    unknown_lists: bool,
     divider: u16,
     // A CPU or renderer write can replace a DMA result. Only reuse a mark
-    // for an intact doubleword. Clones share untouched pages of the index.
+    // for intact bytes. Clones share untouched pages of the index.
     ram: HashMap<u32, Page>,
     live: bool,
 }
 
 impl Camera {
+    pub(crate) fn resume(&mut self) {
+        self.unknown_lists = true;
+        self.live = true;
+        self.scalar[1..].fill(u32::MAX);
+        self.vector.registers.fill([u16::MAX; 8]);
+        self.accumulator.fill([u16::MAX; 8]);
+        self.pending_high = u16::MAX;
+        self.divider = u16::MAX;
+        self.local.write_dmem(0, &[255; 4096]);
+    }
+
     pub(crate) fn projection(&mut self, at: usize) {
         for i in 0..8 {
             self.local.write_dmem((at + i * 8) as u32, &[255; 2]);
@@ -29,14 +43,9 @@ impl Camera {
         self.live = true;
     }
     pub(crate) fn overwritten(&mut self, offset: usize) {
-        if offset >= 4096 {
-            // A new microcode can still consume vertices and matrices in
-            // DMEM. Drop register history, retain memory dependencies.
-            self.scalar.fill(0);
-            self.vector = VectorUnit::default();
-            self.accumulator.fill(0);
-            self.divider = 0;
-        } else {
+        // An IMEM overlay changes instructions, not the contents of
+        // scalar/vector registers or DMEM. Their dependencies remain live.
+        if offset < 4096 {
             self.local.write_dmem(offset as u32, &[0; 4]);
         }
     }
@@ -44,12 +53,21 @@ impl Camera {
         self.ram
             .get(&(address >> 12))
             .and_then(|page| page.get(&address))
-            .filter(|(old, _)| *old == data)
-            .map_or([0; 8], |(_, mask)| *mask)
+            .map_or([0; 8], |(old, mask)| {
+                std::array::from_fn(|i| if data[i] == old[i] { mask[i] } else { 0 })
+            })
     }
     pub(crate) fn marked(&self, address: u32, xbus: bool, data: [u32; 2]) -> bool {
         if xbus {
             return self.local.read_dmem::<8>(address) != [0; 8];
+        }
+        if self.unknown_lists
+            && !self
+                .ram
+                .get(&(address >> 12))
+                .is_some_and(|p| p.contains_key(&address))
+        {
+            return true;
         }
         self.lookup(
             address,
@@ -59,13 +77,11 @@ impl Camera {
     pub(crate) fn dma(&mut self, to_sp: bool, sp: u16, dram: u32, data: &[u8]) {
         let imem = sp & 4096 != 0;
         if imem && to_sp {
-            self.overwritten(4096);
             return;
         }
-        for (i, beat) in data.chunks_exact(8).enumerate() {
+        for (i, &value) in data.as_chunks::<8>().0.iter().enumerate() {
             let a = dram + 8 * i as u32;
             let d = u32::from(sp) + 8 * i as u32;
-            let value = beat.try_into().expect("one DMA beat");
             if to_sp {
                 let marks = self.lookup(a, value);
                 self.live |= marks != [0; 8];
@@ -76,7 +92,7 @@ impl Camera {
                 } else {
                     self.local.read_dmem(d)
                 };
-                if marks == [0; 8] {
+                if marks == [0; 8] && !self.unknown_lists {
                     if let Some(page) = self.ram.get_mut(&(a >> 12)) {
                         std::sync::Arc::make_mut(page).remove(&a);
                     }
@@ -100,6 +116,7 @@ impl Camera {
         match op {
             0 if word & 63 == 9 => g[rd] = 0,
             0 if word & 63 < 8 || word & 63 >= 32 => g[rd] = g[rt] | g[rs],
+            1 if matches!(rt, 16 | 17) => g[31] = 0,
             3 => g[31] = 0,
             8..=14 => g[rt] = g[rs],
             15 => g[rt] = 0,
@@ -143,33 +160,73 @@ impl Camera {
                 _ => e & 7,
             }]
         };
-        if f >= 0x30 {
-            let lane = vs & 7;
-            let input = source[e & 7];
-            lanes[vd][lane] = match f {
-                0x33 => selected(lane),
-                0x32 | 0x36 => std::mem::replace(&mut self.divider, input),
-                0x30 | 0x34 => {
-                    self.divider = input;
-                    input
+        let [high, middle, low] = &mut self.accumulator;
+        match f {
+            0x37 | 0x3f => {}
+            0x1d => {
+                lanes[vd] = match e {
+                    8 => *high,
+                    9 => *middle,
+                    10 => *low,
+                    _ => [0; 8],
                 }
-                0x31 | 0x35 => {
-                    self.divider |= input;
-                    self.divider
-                }
-                _ => return,
-            };
-        } else {
-            for (i, acc) in self.accumulator.iter_mut().enumerate() {
-                let mask = lanes[vs][i] | selected(i);
-                *acc = match f {
-                    0x1d => *acc,
-                    0x08..=0x0f => *acc | mask,
-                    0x11 | 0x2c if vs == vt && e <= 1 => 0,
-                    _ => mask,
+            }
+            0x30..=0x36 => {
+                *low = std::array::from_fn(selected);
+                let lane = vs & 7;
+                let input = source[e & 7];
+                lanes[vd][lane] = match f {
+                    0x33 => low[lane],
+                    0x32 | 0x36 => {
+                        self.pending_high = input;
+                        self.divider
+                    }
+                    _ => {
+                        let high = std::mem::take(&mut self.pending_high);
+                        self.divider = input | if f & 1 == 1 { high } else { 0 };
+                        self.divider
+                    }
                 };
             }
-            lanes[vd] = self.accumulator;
+            _ => {
+                let result = std::array::from_fn(|i| {
+                    let mask = lanes[vs][i] | selected(i);
+                    match f {
+                        0..=15 => {
+                            // Products replace the accumulator, multiply-adds
+                            // depend on its earlier slices and carry between them.
+                            let old = high[i] | middle[i] | low[i];
+                            let combined = if f == 0x0b {
+                                old
+                            } else if f == 2 || f >= 8 {
+                                mask | old
+                            } else {
+                                mask
+                            };
+                            high[i] = if f == 4 { 0 } else { combined };
+                            middle[i] = high[i];
+                            low[i] = match f {
+                                3 | 7 => 0,
+                                0x0b | 0x0f => low[i],
+                                _ => combined,
+                            };
+                            combined
+                        }
+                        _ => {
+                            low[i] = if f == 0x2c && vs == vt && e <= 1 {
+                                0
+                            } else {
+                                mask
+                            };
+                            match f {
+                                0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => 0,
+                                _ => low[i],
+                            }
+                        }
+                    }
+                });
+                lanes[vd] = result;
+            }
         }
     }
 }
@@ -182,6 +239,7 @@ impl Camera {
         assert_eq!(self.vector.registers, other.vector.registers);
         assert_eq!(self.accumulator, other.accumulator);
         assert_eq!(self.divider, other.divider);
+        assert_eq!(self.pending_high, other.pending_high);
     }
 }
 
@@ -197,12 +255,44 @@ mod tests {
         c.dma(false, 16, 128, &[1; 16]);
         assert!(c.marked(128, false, [0x01010101; 2]));
         assert!(!c.marked(128, false, [0; 2]));
+        assert!(c.marked(128, false, [0x01010101, 0]));
         let saved = c.clone();
         c.dma(true, 16, 128, &[0; 8]);
         assert!(!c.marked(16, true, [0; 2]));
         assert!(saved.marked(16, true, [0; 2]));
+        c.step(0x8c010000, 0); // lw at, 0(zero)
         c.dma(true, 0x1000, 0, &[0; 8]);
         c.step(0xe8012001, 0);
-        assert!(!c.marked(16, true, [0; 2]));
+        c.step(0xac010020, 0); // sw at, 32(zero)
+        assert!(c.marked(16, true, [0; 2]));
+        assert!(c.marked(32, true, [0; 2]));
+        c.step(0xac000020, 0); // replacing the value clears its mark
+        assert!(!c.marked(32, true, [0; 2]));
+    }
+
+    #[test]
+    fn low_writes_leave_the_high_product_live() {
+        let mut c = Camera::default();
+        c.projection(0);
+        c.step(0xc8012000, 0);
+        c.compute(0, 1, 1, 2, 7);
+        c.compute(0, 0, 0, 0, 0x2c);
+        c.compute(8, 0, 0, 3, 0x1d);
+        assert_ne!(c.vector.registers[3][0], 0);
+        c.compute(10, 0, 0, 3, 0x1d);
+        assert_eq!(c.vector.registers[3][0], 0);
+        c.compute(0, 0, 1, 2, 0x33);
+        c.compute(10, 0, 0, 3, 0x1d);
+        assert_ne!(c.vector.registers[3][0], 0);
+    }
+    #[test]
+    fn restored_list_is_unknown_until_replaced() {
+        let mut c = Camera::default();
+        c.resume();
+        assert!(c.marked(128, false, [0; 2]));
+        assert!(c.marked(0, true, [0; 2]));
+        c.dma(true, 0, 256, &[0; 8]);
+        c.dma(false, 0, 128, &[0; 8]);
+        assert!(!c.marked(128, false, [0; 2]));
     }
 }
