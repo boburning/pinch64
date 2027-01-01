@@ -495,6 +495,10 @@ impl Layer {
             }
             if op(c) == 0x3f && state.color != c[..2] {
                 self.late_scans = 0;
+            }
+            // A game may filter its finished scene in place, through
+            // another format of the same image.
+            if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
                 self.synced_scene = false;
             }
@@ -2192,6 +2196,36 @@ mod tests {
             }
         }
         assert!(layer.screens.iter().all(Screen::stale));
+    }
+
+    #[test]
+    fn a_scene_filtered_through_another_format_stays_wide() {
+        let base = 0x100000;
+        for (between, wide) in [([0x3f88027f, base], true), ([0x3f88027f, 0x300000], false)] {
+            let mut layer = Layer::default();
+            layer.screens.push_front(Screen {
+                origin: base,
+                width: 320,
+                columns: 320,
+                size: 2,
+                rows: 240,
+                changes: 0,
+                idle: 0,
+            });
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, base]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            list.push(&[0x2f000000, 0]);
+            list.push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+            list.push(&between);
+            list.push(&[0x3f10013f, base]);
+            let whole = [0x245003c0, 0, 0, 0x04000400];
+            list.push(&whole);
+            layer.camera = (0..list.len()).map(|i| i == 3).collect();
+            layer.reshape(&mut capture, &Default::default());
+            assert_eq!(capture.commands.iter().any(|c| c == whole), wide);
+        }
     }
 
     #[test]
