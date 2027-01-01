@@ -104,6 +104,15 @@ struct Pair<'a> {
 /// Return one decision per distinct later key in first-load order.
 /// A cut applies to every key. Pass a fraction from zero (later) to one
 /// (earlier). A held pose can follow a group even without a direct match.
+///
+/// The fraction specifies time. Basis normalization and pose holds can
+/// change bytes even at an endpoint. Use the original task when exact
+/// endpoint bytes are needed. Equally close joint parents are resolved
+/// by first load order.
+///
+/// Alignment uses space proportional to the product of the two distinct
+/// matrix counts. Callers processing untrusted tasks should bound that
+/// product before matching.
 pub fn halfway_map(earlier: &List, later: &List, back: f64) -> Result<Vec<(Key, Decision)>, Cut> {
     let (old, new) = (&earlier.0[..], &later.0[..]);
     let pair = Pair {
