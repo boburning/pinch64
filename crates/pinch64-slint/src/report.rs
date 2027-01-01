@@ -216,6 +216,7 @@ fn active_session(session: &mut Value, view: &Observation) {
     session["expansion_conflict"] = json!(view.expansion_conflict);
     session["active_memory_mib"] = json!(memory_mib(view.expansion_active));
     session["changed_boot_code"] = json!(view.changed_boot_code);
+    session["short_fields"] = json!(view.short_fields);
     session["cartridge_save"] = json!(view.save_board.is_some());
     session["temporary_state"] = json!(match view.state_result {
         StateResult::Idle => "Idle",

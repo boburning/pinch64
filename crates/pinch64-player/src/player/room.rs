@@ -1436,6 +1436,7 @@ impl Run {
             let mut output = exchange.output.lock().unwrap();
             output.observe_engine(&machine.session);
             output.guest_ticks = ticks;
+            output.observe_field_length(&machine.session);
             output.audio_health = self.mixer.health;
             output.pacing_health.step(decision, end - start);
             exchange

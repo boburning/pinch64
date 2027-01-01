@@ -381,6 +381,11 @@ fn field_rate_requires_a_leap_line_and_an_active_start_in_each_field() {
     assert_eq!(rate(2, 0), None); // short parity skips line one
     assert_eq!(rate(524, 262), None); // short parity misses active start
     assert_eq!(rate(1022, 1), None); // line counter wraps before comparison
+    // Only ten bits of V_SYNC exist (#2656). Of 0x834 they keep 0x34, so a
+    // pair of fields has 27 and 26 lines, and ten fields have 255 ordinary ones.
+    let short = Some((10 * 48_681_818, 255 * 3094 + 10 * 3093));
+    assert_eq!(rate(0x834, 18), short);
+    assert_eq!(rate(0x34, 18), short);
 }
 
 #[test]

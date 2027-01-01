@@ -189,6 +189,12 @@ unexpectedly. The file and its saves are handled like those of any other game.
 It doesn't show in the games folder, which also can't find it again after it
 moves: use **Open game**.
 
+Some hacks set a picture height that doesn't fit the console's video register.
+The console keeps only the low bits, so its fields are far too short, and
+the picture can stay black. After two seconds of that, Pinch64 says once per game
+**This game sets a picture height that the N64 can't show**. It doesn't change
+what the game does.
+
 To check a game before it runs, choose **Game setup…** on Home, then
 use **Open paused…** to select the file. A cancelled load or archive
 choice here takes you back to Game setup. To leave without playing, wait
