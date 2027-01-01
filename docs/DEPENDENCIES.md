@@ -1046,6 +1046,25 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   changes. Remove this [#12](https://github.com/boburning/pinch64/issues/12)
   option if no verified result supports it at [D35](DECISIONS.md#d35-delivery-boundaries)
   review.
+- **ARM64 Android rasterizer trial.** The
+  [patch](../crates/pinch64-rdp/native/literal-rasterizer.patch) tags
+  the rasterizer program with its static source in the pinned trial
+  bank. It uses the [Android policy](../crates/pinch64-rdp/src/policy.rs)
+  for the matching Adreno 640 driver on an owned 1× device. Set the
+  tag before submitting work. A rebuild joins the old processor's
+  workers first. Recheck this order and the bank offset and length
+  on pin or policy changes.
+  The [helper](../crates/pinch64-rdp/native/literal_rasterizer.hpp)
+  gives Vulkan the eight values as constants to reduce compilation
+  cost. Each creation has its own temporary module. Keep Granite's
+  original keys, generic fallback and dispatch. Skip cache probes.
+  If preparation or creation fails, use the original request unless
+  the device was lost. Repeat the [module check](../crates/pinch64-rdp/generated/README.md#check-the-android-rasterizer-trial)
+  and [phone checks](GRAPHICS_STRATEGY.md#android-storage32-checks)
+  when updating the pin. Remove this
+  [#12](https://github.com/boburning/pinch64/issues/12) option if no
+  verified result supports it at [D35](DECISIONS.md#d35-delivery-boundaries)
+  review or another solution supersedes it.
 - **Render-pass budget.** The build applies
   [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
   to the staged export after the readback patches. Each render pass

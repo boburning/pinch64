@@ -455,6 +455,19 @@ Unset the build variable and rebuild for the usual worker. Check that
 the digest returns to its original value for that bank and that the
 trial message disappears. The x86-64 library ignores this switch.
 
+For the [ARM64 rasterizer comparison](../crates/pinch64-rdp/generated/README.md#check-the-android-rasterizer-trial),
+keep the developer shader bank selected on both sides. Hold the command
+setting fixed. Add `PINCH64_ANDROID_LITERAL_TRIAL=1` to one build. Only
+the ARM64 Android storage32 build reads it. That build rejects the switch
+without the trial bank. Expect a different native digest with the same
+bank digest. On the Adreno build below at 1×, look for
+`Pinch64 Android literal trial created rasterizer pipeline.` in the
+private Granite log. Its `monotonic_ns` value uses Android’s monotonic
+clock. A draw can use a different pipeline. Record warnings. Unset just
+this switch and rebuild. Check that the original native digest returns
+and the trial messages disappear for the same workload. Include the
+first draw, subsequent play and End when comparing stalls.
+
 In a private, process-filtered log, record the exact revision, APK digest,
 ABI, page size, OS, driver and renderer profile at open. The Android window
 uses Slint and Skia. The guest uses the host renderer on the system Vulkan

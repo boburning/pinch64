@@ -167,6 +167,29 @@ fn main() {
                 "-p1",
                 &["native/arm64-readback.patch"],
             );
+            if android_trial("PINCH64_ANDROID_LITERAL_TRIAL") {
+                assert_eq!(
+                    bank, "generated/storage32-trial.hpp",
+                    "the literal trial requires PINCH64_ANDROID_SHADER_TRIAL=1"
+                );
+                // The patch identifies the rasterizer by its exact bytes in this bank.
+                let shader = fs::read_to_string(manifest.join(bank)).expect("read shader bank");
+                assert!(shader.contains(
+                    "this->rasterizer = device.request_program(spirv_bank + 189342, 267492, &layout);"
+                ));
+                println!("cargo:rerun-if-changed=native/literal_rasterizer.hpp");
+                fs::copy(
+                    manifest.join("native/literal_rasterizer.hpp"),
+                    renderer.join("literal_rasterizer.hpp"),
+                )
+                .expect("stage the Android literal trial");
+                apply_patches(
+                    &manifest,
+                    &staging,
+                    "-p1",
+                    &["native/literal-rasterizer.patch"],
+                );
+            }
             if android_trial("PINCH64_ANDROID_DIRECT_TRIAL") {
                 apply_patches(
                     &manifest,
