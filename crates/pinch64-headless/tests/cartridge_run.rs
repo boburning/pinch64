@@ -8427,7 +8427,9 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         assert!(status.status.success(), "{base}");
         let mut options = args.to_vec();
         options.push("--flat-shape");
-        let out = scratch.0.join(if tiled { "tiles.bin" } else { "short.bin" });
+        let out = scratch
+            .0
+            .join(if tiled { "tiles.bin" } else { "short.bin" });
         if short {
             options.extend(["--memory-out", out.to_str().unwrap()]);
         }
