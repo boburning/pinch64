@@ -82,12 +82,28 @@ impl State {
         let margin = (bottom - top) / 10;
         if matches!(op(c), 8 | 9 | 12 | 13) && self.mode[1] & 0x4000 != 0 {
             let y = |v: u32| (v as i32) << 18 >> 18;
-            let left = (c[2] as i32).min(c[4] as i32) >> 16;
-            let right = (c[2] as i32).max(c[4] as i32) >> 16;
-            return left <= (w / 20) as i32
-                && right >= (w - w / 20) as i32
-                && y(c[1]) <= (top + margin) as i32
-                && y(c[0]) >= (bottom - margin) as i32;
+            let (yh, ym, yl) = (y(c[1]), y(c[1] >> 16), y(c[0]));
+            if yh > (top + margin) as i32 || yl < (bottom - margin) as i32 {
+                return false;
+            }
+            // Match the RDP's signed 28-bit edges and slopes per quarter
+            // line. XL is unused for a flat bottom, XM for a flat top.
+            // Either half of a diagonal fade must keep its full width.
+            let signed = |v: u32| i64::from(((v as i32) << 4 >> 4) >> 1);
+            let (mut left, mut right) = (i64::MAX, i64::MIN);
+            let mut edge = |i: usize, base: i32, start: i32, end: i32| {
+                if start < end {
+                    for line in [start, end - 1] {
+                        let x = signed(c[i]) + i64::from(line - base) * signed(c[i + 1] >> 2);
+                        left = left.min(x >> 15);
+                        right = right.max(x >> 15);
+                    }
+                }
+            };
+            edge(4, yh & !3, yh, yl);
+            edge(6, yh & !3, yh, ym.min(yl));
+            edge(2, ym, ym.max(yh), yl);
+            return left <= i64::from(w / 20) && right >= i64::from(w - w / 20);
         }
         scene
             && matches!(op(c), 0x24 | 0x25 | 0x36)
@@ -557,6 +573,15 @@ mod tests {
             mode: [0x2f000000, 0x4000],
             ..Default::default()
         };
+        let a = [0x088003c0, 0, 320 << 16, 0, 0, 0x15558, 0, 0];
+        let b = [0x080003c0, 0x03c00000, 0, 0, 0, 0x15558, 0, 0];
+        assert!(state.screen_overlay(&a, false));
+        assert!(state.screen_overlay(&b, false));
+        let mut narrow = b;
+        narrow[2] = 320 << 16; // Unused XL must not widen the bounds.
+        narrow[5] = 0;
+        narrow[6] = 8 << 16;
+        assert!(!state.screen_overlay(&narrow, false));
         let mut fade = [0x0d8003c0, 0, 320 << 16, 0, 0, 0, 0, 0];
         assert!(state.screen_overlay(&fade, false));
         // The same fade inside a border, stopping 16 lines short.

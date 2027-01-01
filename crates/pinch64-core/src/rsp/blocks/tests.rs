@@ -2723,14 +2723,19 @@ fn local_windows_stop_before_device_words_at_entry_and_after_a_block() {
 fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
     let mut blocks = enabled();
     blocks.compile_in_place();
+    let mut marked_words = 0;
     for seed in 0..12 {
         compare_marks(seed, &mut blocks, true);
+        compile_all(&mut blocks);
+        let before = blocks.stats().block_words;
         for code in &mut blocks.code {
             code.until_promotion = code.until_promotion.min(1);
         }
         compare_marks(seed, &mut blocks, true);
+        marked_words += blocks.stats().block_words - before;
         compare_untimed(seed, &mut blocks);
     }
+    assert!(marked_words > 0);
     assert!(blocks.stats().segment_calls > 0);
 }
 
@@ -2782,10 +2787,14 @@ fn first_projection_replaces_an_unmarked_plan_at_the_same_pc() {
         if active {
             rsp.memory.camera.as_mut().unwrap().projection(0);
         }
-        for _ in 0..2 {
-            rsp.pc = 0;
-            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
-        }
+        rsp.pc = 0;
+        assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
+        end_cold_starts(&mut blocks);
+        assert!(rsp.write_local_word(PhysicalAddress(0x04000080), 0));
+        let before = blocks.stats().block_words;
+        rsp.pc = 0;
+        assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
+        assert_eq!(blocks.stats().block_words - before, 8);
         assert_eq!(blocks.camera, active);
         assert_eq!(
             rsp.memory
