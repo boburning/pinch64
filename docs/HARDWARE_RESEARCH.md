@@ -129,11 +129,12 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   fields with four Paks, which wasn't looked into. Pictures weren't viewed. Motors on ports 2–4 ran in eight:
   on all three for `NDYE` and `NRCE`, on one for `NKAE`, `NKGE`, `NMFJ` and
   `NW4E`, and for a single field on port 4 for `CZLJ` and `CZLE`. The input
-  chose no multiplayer mode, so more games may use them. `NDYE`, `NRCE`,
-  `NKAE`, `NKGE` and `NMFJ` also went on for 3,301 fields from a state made
-  with the one Pak and loaded with four, and the other way round. None halted.
-  With the added Paks, motors on ports 2–4 then ran in `NDYE`, `NKGE` and
-  `NMFJ`. `NRCE` didn't run them in that time.
+  chose no multiplayer mode, so more games may use them. 15 of
+  the images also went on for 3,301 fields from a state made with the one
+  Pak and loaded with four, and the other way round. None halted. With the
+  added Paks, motors on ports 2–4 then ran in `NDYE`, `NKGE`, `NMFJ` and
+  `NW4E`, but not in `NRCE` and `NKAE`, which ran them when started with
+  four. So a game may not use a Pak right after such a load.
 - **Progress on the Pak.** That ares file marks 60 header IDs with both a
   save chip and a Controller Pak. One image of each was started with an empty
   slot, and within 1,500 fields 11 said that they can't save without a
