@@ -73,12 +73,8 @@ impl State {
             0x39 => self.blend = pair,
             0x3c => self.combine = pair,
             0x30 | 0x32..=0x34 => {
-                // LoadTile also sets the bounds. Other uploads and
-                // potentially empty transfers can leave ambiguous state.
-                let tile = (c[1] >> 24 & 7) as usize;
-                let known = op(c) == 0x32
-                    || (op(c) == 0x34 && x(c[1]) >= x(c[0]) && (c[1] & 4095) >= (c[0] & 4095));
-                self.sizes[tile] = known.then_some([0x32000000 | c[0] & 0xffffff, c[1]]);
+                // The pinned renderer also sets these on empty loads.
+                self.sizes[(c[1] >> 24 & 7) as usize] = Some([0x32000000 | c[0] & 0xffffff, c[1]]);
             }
             _ => {}
         }
@@ -133,7 +129,7 @@ impl State {
             && matches!(op(c), 0x24 | 0x25 | 0x36)
             && (c[1] & 4095) <= top + margin
             && (c[0] & 4095) >= bottom - margin
-            && (x(c[0]) <= w / 4 || x(c[1]) >= 4 * w - w / 4)
+            && (x(c[0]) <= x(self.clip[0]) + w / 4 || x(c[1]) + w / 4 >= x(self.clip[1]))
     }
 
     /// A game may draw 240 lines but scan just the middle 237.
@@ -198,9 +194,9 @@ pub(super) struct Layer {
 impl Layer {
     pub(super) fn from_state(rdp: &super::RdpState) -> Self {
         let mut layer = Self::default();
-        for &opcode in &super::STATE_OPCODES {
-            if let Some(pair) = rdp.register(opcode) {
-                layer.state.observe(&pair);
+        for (slot, &word) in rdp.words.iter().enumerate() {
+            if rdp.framed & (1 << slot) != 0 {
+                layer.state.observe(&[(word >> 32) as u32, word as u32]);
             }
         }
         layer
@@ -261,6 +257,8 @@ impl Layer {
             || origin + (rows + bias / 1024) * width * (1 << (size - 1)) > ram as u32
         {
             self.screens.clear();
+            self.backdrop = Backdrop::default();
+            self.pages = Pages::default();
             return;
         }
         let stride = width * (1 << (size - 1));
@@ -366,6 +364,7 @@ impl Layer {
             state.observe(c);
             let w = state.width();
             let tri = matches!(op(c), 8..=15);
+            self.pages.drew |= tri || matches!(op(c), 0x24 | 0x25);
             if tri && camera[index] {
                 menu = Menu::default();
                 self.pages = Pages::default();
@@ -503,6 +502,7 @@ struct Backdrop {
     split: bool,
     split_rows: std::collections::BTreeSet<[u32; 2]>,
     previous_rows: std::collections::BTreeSet<[u32; 2]>,
+    drew: bool,
     waiting: bool,
     strip: bool,
     depth: Coverage,
@@ -526,11 +526,7 @@ impl Coverage {
 impl Backdrop {
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
-        if self.strip
-            || self.camera.triangles != 0
-            || self.depth.triangles != 0
-            || self.uncorrected.is_some()
-        {
+        if self.drew {
             let previous_width = (self.strip && self.camera.scene()).then_some(width);
             *self = Self {
                 previous_width,
@@ -610,6 +606,7 @@ fn backdrops(
         if past.waiting && matches!(code, 0x24 | 0x25) && past.camera.triangles == 0 {
             past.finish(state.width());
         }
+        past.drew |= matches!(code, 8..=15 | 0x24 | 0x25);
         // Use the decision at this point in command order, even when
         // the capture contains several pictures.
         if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
@@ -654,7 +651,13 @@ fn backdrops(
                 past.split = false;
             }
             resumed = false;
-            if past.previous_width == Some(state.width()) && past.previous_rows.contains(&tile.rows)
+            // A centered score may have exactly the sky's height.
+            // Only predict a split run growing from an active edge.
+            if past.previous_width == Some(state.width())
+                && past.previous_rows.contains(&tile.rows)
+                && past.row.is_some_and(|row| {
+                    row.left == x(state.clip[0]) || row.right == x(state.clip[1])
+                })
             {
                 unchanged[i] = true;
             }
@@ -784,13 +787,18 @@ struct Runs {
 #[derive(Clone, Default)]
 struct Pages {
     covered: Option<[u32; 2]>,
+    drew: bool,
     previous_width: Option<u32>,
 }
 
 impl Pages {
     fn finish(&mut self, width: u32) {
-        if let Some([a, b]) = self.covered.take() {
-            self.previous_width = (b - a >= 2 * width).then_some(width);
+        if std::mem::take(&mut self.drew) {
+            self.previous_width = self
+                .covered
+                .take()
+                .filter(|[a, b]| b - a >= 2 * width)
+                .map(|_| width);
         }
     }
 
@@ -804,6 +812,7 @@ impl Pages {
 
 impl Runs {
     fn spans(&mut self, state: State, tile: Strip, pages: &mut Pages) -> bool {
+        pages.drew = true;
         let adjacent = tile.join(self.adjacent).unwrap_or(tile);
         self.adjacent = Some(adjacent);
         let run = tile.join(self.rows.remove(&tile.rows)).unwrap_or(tile);
@@ -1491,18 +1500,20 @@ mod tests {
         let mut state = State::default();
         let copy = [0x24100040, 3 << 24, 0, 0x10000400];
         state.observe(&[0x32001000, 0x02040040]);
-        for (op, known) in [(0x32, true), (0x30, false), (0x34, true), (0x33, false)] {
-            state.observe(&[(op << 24) | 0x4020, 0x03080040]);
-            let mut commands = RdpCommands::default();
-            copy_scaled(state, &copy, &mut commands);
-            let list: Vec<_> = commands.iter().collect();
-            if known {
-                assert_eq!(list[4], [0x32004020, 0x03ffffff]);
-                assert_eq!(list[5], copy);
-                assert_eq!(list[7], [0x32004020, 0x03080040]);
-            } else {
-                assert_eq!(list[4], copy);
-                assert_eq!(list.len(), 9);
+        let mut unknown = RdpCommands::default();
+        copy_scaled(state, &copy, &mut unknown);
+        assert_eq!(unknown[4], copy);
+        let mut rdp = super::super::RdpState::default();
+        for op in [0x32, 0x30, 0x34, 0x33] {
+            let load = [(op << 24) | 0x4020, 0x03080040];
+            state.observe(&load);
+            rdp.record(&load);
+            for source in [state, Layer::from_state(&rdp).state] {
+                let mut commands = RdpCommands::default();
+                copy_scaled(source, &copy, &mut commands);
+                assert_eq!(commands[4], [0x32004020, 0x03ffffff]);
+                assert_eq!(commands[5], copy);
+                assert_eq!(commands[7], [0x32004020, 0x03080040]);
             }
         }
     }
@@ -1557,6 +1568,8 @@ mod tests {
             mode: [0x2f000000, 0x4000],
             ..Default::default()
         };
+        assert!(s.screen_overlay(&[0x360683c0, 72 << 12], true));
+        assert!(!s.screen_overlay(&[0x361403c0, 240 << 12], true));
         let first = [0x24280100, 72 << 12, 0, 0x4000400];
         let last = [0x244b8100, 640 << 12, 0, 0x4000400];
         for (left, expected) in [(18, true), (28, false)] {
@@ -1575,6 +1588,15 @@ mod tests {
             }
             camera.commands.push(&[0x29000000, 0]);
             backdrops(&camera, &[true; 21], s, &mut past);
+            let mut transition = past.clone();
+            let mut hud = RdpCapture::default();
+            hud.commands.push(&[0x24280100, 608 << 12, 0, 0x4000400]);
+            hud.commands.push(&[0x29000000, 0]);
+            assert_eq!(backdrops(&hud, &[false; 2], s, &mut transition), [false; 2]);
+            assert_eq!(
+                backdrops(&page, &[false; 3], s, &mut transition),
+                [false; 3]
+            );
             assert_eq!(
                 backdrops(&page, &[false; 3], s, &mut past),
                 [expected, expected, false]
@@ -1614,14 +1636,15 @@ mod tests {
                 ]);
             }
             capture.commands.push(&[0x29000000, 0]);
+            capture.commands.push(&[0x3f10013f, 0x200000]);
             capture.commands.push(&[0x24280100, 0, 0, 0x4000400]);
             capture.commands.push(&[0x29000000, 0]);
             capture.commands.push(&[0x24280100, 0, 0, 0x4000400]);
-            let mut marks = [false; 24];
+            let mut marks = [false; 25];
             marks[..20].fill(marked);
             let keep = backdrops(&capture, &marks, s, &mut Backdrop::default());
-            assert_eq!(keep[21], expected);
-            assert!(!keep[23]);
+            assert_eq!(keep[22], expected);
+            assert!(!keep[24]);
         }
     }
 
