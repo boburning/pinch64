@@ -8448,8 +8448,22 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         if short {
             options.extend(["--memory-out", out.to_str().unwrap()]);
         }
-        let (status, changed) = run_json(&rom, &options);
-        assert!(status.status.success(), "{changed}");
+        let run = |defer: &str, args: &[&str]| {
+            let (status, report) = run_json_with(
+                Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_RDP_DEFER", defer),
+                &rom,
+                args,
+            );
+            assert!(status.status.success(), "{report}");
+            report
+        };
+        let changed = run("1", &options);
+        if tiled {
+            let mut immediate = args.to_vec();
+            immediate.push("--flat-shape");
+            let separate = run("0", &immediate);
+            assert_eq!(changed["memory"], separate["memory"]);
+        }
         if short {
             let bytes = std::fs::read(out).unwrap();
             assert_eq!(bytes.len(), 307_200);
@@ -8470,7 +8484,7 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         assert_eq!(draws(&base, "fill_rectangles"), original);
         assert_eq!(
             draws(&changed, "texture_rectangles"),
-            draws(&base, "texture_rectangles") + u64::from(shown)
+            draws(&base, "texture_rectangles") + 2 * u64::from(shown)
         );
         assert_eq!(
             draws(&changed, "fill_rectangles"),
@@ -8496,18 +8510,18 @@ fn flat_shape_preserves_one_texel_strokes() {
         0x35100200,
         0,
         0x34000000,
-        0xc00c,
+        0xc010,
         0x27000000,
         0,
         0x32000000,
-        0xc00c,
+        0xc010,
         0x2f000cff,
         0x0f0a4201,
         0x3cffffff,
         0xfffcf279, // TEXEL0
         0x39000000,
         128,
-        0x24110090,
+        0x24110094,
         0x100080,
         0,
         0x04000400,
@@ -8521,6 +8535,8 @@ fn flat_shape_preserves_one_texel_strokes() {
     code.extend(IDLE);
     list.resize(32, 0);
     list.extend([0xf8010000, 0, 0xf801, 0, 0, 0xf8010000, 0, 0xf801]);
+    // The last row puts blue immediately after red, both opaque.
+    list.extend([0xf801, 0x003f0000]);
     let scratch = Scratch::new("flat-strokes");
     let rom = scratch.file("diagonal.z64", &image(&code, &list));
     for enabled in [false, true] {
@@ -8541,6 +8557,19 @@ fn flat_shape_preserves_one_texel_strokes() {
         let (status, json) = run_json(&rom, &args);
         assert!(status.status.success(), "{json}");
         let bytes = std::fs::read(out).unwrap();
+        let outline = &bytes.as_chunks::<1280>().0[36].as_chunks::<2>().0;
+        if enabled {
+            let mixed = u16::from_be_bytes(outline[129]);
+            assert!((14..=17).contains(&(mixed >> 11)), "red in {mixed:04x}");
+            assert!(
+                (14..=17).contains(&((mixed >> 1) & 31)),
+                "blue in {mixed:04x}"
+            );
+            assert_eq!(mixed & 0x7c0, 0);
+        } else {
+            assert_eq!(u16::from_be_bytes(outline[65]), RED);
+            assert_eq!(u16::from_be_bytes(outline[66]), 0x003f);
+        }
         for (row, line) in bytes.as_chunks::<1280>().0[32..36].iter().enumerate() {
             let strokes: Vec<_> = line
                 .as_chunks::<2>()

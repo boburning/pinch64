@@ -34,6 +34,7 @@ struct State {
     fill: [u32; 2],
     combine: [u32; 2],
     blend: [u32; 2],
+    fog: u32,
 }
 
 fn op(c: &[u32]) -> u32 {
@@ -66,6 +67,7 @@ impl State {
             0x2d => self.clip = pair,
             0x2f => self.mode = pair,
             0x37 => self.fill = pair,
+            0x38 => self.fog = pair[1],
             0x39 => self.blend = pair,
             0x3c => self.combine = pair,
             _ => {}
@@ -183,7 +185,7 @@ pub(super) struct Layer {
     pub(super) camera: Vec<bool>,
     screens: VecDeque<Screen>,
     previous: Option<Field>,
-
+    pending_strip: Option<Strip>,
     state: State,
     scene: bool,
 }
@@ -200,6 +202,7 @@ impl Layer {
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
+        self.pending_strip = None;
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
         // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
@@ -318,7 +321,12 @@ impl Layer {
         }
         let sky = backdrops(capture, &camera, self.state);
         let mut out = RdpCommands::default();
-        let mut menu = Menu::default();
+        // The host may drain each submission immediately or group them
+        // in one capture. Keep the same tile evidence in either case.
+        let mut menu = Menu {
+            run: self.pending_strip.take(),
+            barred: None,
+        };
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         for (index, c) in capture.commands.iter().enumerate() {
             while let Some(b) = boundaries.next_if(|b| **b == index) {
@@ -407,9 +415,7 @@ impl Layer {
             } else if op(c) == 0x24
                 && let Some(samples) = cutout(*state, c, &piece)
             {
-                for sample in samples {
-                    out.push(&sample);
-                }
+                draw_cutout(*state, samples, &mut out);
             } else if op(c) == 0x24
                 && state.cycle() == 0
                 && state.mode[0] & 0x2c00 == 0x0c00
@@ -432,6 +438,7 @@ impl Layer {
         for b in boundaries {
             *b = out.len();
         }
+        self.pending_strip = menu.run;
         capture.commands = out;
         camera.clear();
         self.camera = camera;
@@ -451,7 +458,14 @@ fn backdrops(capture: &RdpCapture, camera: &[bool], mut state: State) -> Vec<boo
     let mut row = None;
     let mut first = 0;
     let mut count = 0;
+    let mut boundaries = capture.submission_boundaries.iter().peekable();
     for (i, c) in capture.commands.iter().enumerate() {
+        // Immediate publication cannot see the next submission either.
+        while boundaries.next_if(|b| **b == i).is_some() {
+            candidates.clear();
+            row = None;
+            count = 0;
+        }
         let code = op(c);
         if code == super::SYNC_FULL || code == 0x3f && state.color != c[..2] {
             candidates.clear();
@@ -539,6 +553,23 @@ fn cutout(s: State, original: &[u32], piece: &[u32]) -> Option<[[u32; 4]; 2]> {
     // A fifth of a destination pixel to each side, in S10.5.
     let delta = step / (5 * 32);
     Some([sample(-delta)?, sample(delta)?])
+}
+
+/// Seed with the right sample, replace it wherever the left passes,
+/// then mix the right at half strength. A lone passing sample stays
+/// intact. Adjacent opaque colours contribute equally. Neither passing
+/// leaves the destination untouched. All draws use the same alpha test.
+fn draw_cutout(s: State, [left, right]: [[u32; 4]; 2], out: &mut RdpCommands) {
+    out.push(&right);
+    out.push(&left);
+    out.push(&[0x27000000, 0]);
+    out.push(&[0x38000000, 128]);
+    // Cycle zero uses pixel * fog alpha + memory * (1 - fog alpha).
+    out.push(&[s.mode[0], (s.mode[1] & !0xcccc0000) | 0x04400040]);
+    out.push(&right);
+    out.push(&[0x27000000, 0]);
+    out.push(&[0x38000000, s.fog]);
+    out.push(&s.mode);
 }
 
 #[derive(Clone, Copy)]
@@ -1124,6 +1155,11 @@ mod tests {
             }
         }
         assert_eq!(columns, [true; 4]);
+        state.observe(&[0xf8000000, 0x11223344]);
+        let mut out = RdpCommands::default();
+        draw_cutout(state, samples, &mut out);
+        assert_eq!(out[7], [0x38000000, 0x11223344]);
+        assert_eq!(out[8], state.mode);
         state.mode[0] = 0xef008cef; // independently seeded alpha noise
         assert!(cutout(state, &original, &piece).is_none());
         state.mode[0] = 0xef008cff;
