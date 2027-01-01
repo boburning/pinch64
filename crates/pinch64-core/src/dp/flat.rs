@@ -769,7 +769,7 @@ impl Gauges {
         } else {
             self.movable.push(area);
         }
-        !fixed && self.width == w && self.previous.iter().any(|old| old.near(area, w / 20))
+        !fixed && self.width == w && self.previous.iter().any(|old| old.near(area, w / 16))
     }
 
     fn finish(&mut self, width: u32) -> Self {
@@ -777,11 +777,11 @@ impl Gauges {
             return Self::default();
         }
         // Walk from fixed parts through adjacent tiles, each at most
-        // once. Leave room for thin gaps in lettering (4 pixels at 320).
+        // once. Leave room for thin gaps in lettering and partial rows (5 pixels at 320).
         let mut previous = Vec::new();
         while let Some(area) = self.fixed.pop() {
             self.movable.retain(|&piece| {
-                if area.near(piece, width / 20) {
+                if area.near(piece, width / 16) {
                     self.fixed.push(piece);
                     previous.push(piece);
                     false
