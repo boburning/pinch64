@@ -1134,7 +1134,7 @@ fn go_on_reader(
                 // Auto leaves no recent override for an empty Transfer Pak.
                 // The actual launch still verifies every mounted slot.
                 && !(ports[port].is_none() && pinch64_host::AutoPak::recorded_device(
-                    pinch64_host::AutoPakGame { sha256: game, has_save: true, uses_rumble: false },
+                    pinch64_host::AutoPakGame { sha256: game, has_save: true, uses_rumble: false, pak_extras: false },
                     [true; PORTS],
                 ) == Some((port, pinch64_host::SpecialDevice::EmptyTransfer)))
             {

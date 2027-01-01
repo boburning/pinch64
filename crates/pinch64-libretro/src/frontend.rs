@@ -734,7 +734,7 @@ impl PakRequest {
                 }
                 PakChoice::Empty => "no recommendation, leaving slot empty",
                 // At load the frontend has not supplied the save file yet.
-                PakChoice::Memory => "Controller Pak recommended for saving",
+                PakChoice::Memory => "Controller Pak recommended for this game",
                 PakChoice::EmptyTransfer => {
                     "the game can use a Transfer Pak, no Game Boy cartridge selected"
                 }
@@ -4755,6 +4755,7 @@ mod tests {
             sha256,
             has_save: true,
             uses_rumble: false,
+            pak_extras: false,
         }
     }
 
@@ -4784,9 +4785,14 @@ mod tests {
             uses_rumble: true,
             ..saving_game([0; 32])
         };
+        let extras = host::AutoPakGame {
+            pak_extras: true,
+            ..saving_game([0; 32])
+        };
         let games = [
             (host::AutoPakGame::default(), Memory),
             (saving_game([0; 32]), Empty),
+            (extras, Memory),
             (rumble, Rumble),
         ];
         for (game, automatic) in games {

@@ -305,6 +305,14 @@ const PROGRESS_ON_PAK: [[u8; 3]; 11] = [
     *b"NWQ",
 ];
 
+/// Header IDs (0x3b) of games that keep their progress on the cartridge, can
+/// use a Controller Pak as well (ares), and still offered the progress on
+/// their cartridge with one in the slot. Observations:
+/// HARDWARE_RESEARCH.md, "Games with a cartridge save".
+const EXTRAS_ON_PAK: [[u8; 3]; 7] = [
+    *b"NB6", *b"NBM", *b"NCU", *b"NDA", *b"NKT", *b"NSI", *b"NWR",
+];
+
 /// What Auto needs to know about a game to choose its Paks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AutoPakGame {
@@ -313,6 +321,8 @@ pub struct AutoPakGame {
     pub has_save: bool,
     /// The game is known to use a Rumble Pak.
     pub uses_rumble: bool,
+    /// The game is known to keep extras, such as ghosts, on a Controller Pak.
+    pub pak_extras: bool,
 }
 
 impl From<&CartridgeImage> for AutoPakGame {
@@ -331,6 +341,7 @@ impl AutoPakGame {
             sha256: image.sha256(),
             has_save: image.save_board_for(chip).is_some() && !PROGRESS_ON_PAK.contains(&id),
             uses_rumble: crate::rumble_games::uses_rumble(id, region, header.version),
+            pak_extras: EXTRAS_ON_PAK.contains(&id),
         }
     }
 }
@@ -343,7 +354,8 @@ pub enum AutoPak {
     /// Saving progress needs a Controller Pak. Requires a safely bound card.
     ControllerSave,
     /// The game keeps no progress on the cartridge, so it uses a Controller
-    /// Pak if it keeps any. Nothing is known about this exact image.
+    /// Pak if it keeps any, or is known to keep extras on one. Nothing is
+    /// known about this exact image.
     PossibleSave,
     /// The game can use a Rumble Pak in this slot as an optional feature.
     OptionalRumble,
@@ -447,8 +459,9 @@ impl AutoPak {
     /// What Auto puts in guest ports 1–4 of present controllers: the listed
     /// recommendation, or a Pak in port 1. A game with no save of its own
     /// gets a Controller Pak, and goes on without it if it can't use one. A
-    /// game that has a save gets a Rumble Pak only if it is known to use
-    /// one, because some others stop at a Pak they don't know.
+    /// game that has a save gets a Rumble Pak, or else a Controller Pak for
+    /// extras, only if it is known to use one. Some others stop at a Pak
+    /// they don't know, or no longer offer the save on the cartridge.
     pub fn at_launch(game: AutoPakGame) -> [Self; 4] {
         let listed = Self::for_cartridge(game.sha256);
         if listed != [Self::Empty; 4] {
@@ -461,6 +474,9 @@ impl AutoPak {
             AutoPakGame {
                 uses_rumble: true, ..
             } => Self::OptionalRumble,
+            AutoPakGame {
+                pak_extras: true, ..
+            } => Self::PossibleSave,
             _ => Self::Empty,
         };
         [first, Self::Empty, Self::Empty, Self::Empty]
@@ -3277,6 +3293,7 @@ mod tests {
                 sha256,
                 has_save,
                 uses_rumble,
+                pak_extras: false,
             });
             assert_eq!(rest, [Empty; 3]);
             first
@@ -3287,6 +3304,20 @@ mod tests {
         // Without a save, a place to keep progress comes before vibration.
         assert_eq!(first(unlisted, false, false), PossibleSave);
         assert_eq!(first(unlisted, false, true), PossibleSave);
+        // Vibration comes before extras, which change nothing else.
+        for (has_save, uses_rumble, pak) in [
+            (true, false, PossibleSave),
+            (true, true, OptionalRumble),
+            (false, true, PossibleSave),
+        ] {
+            let choices = AutoPak::at_launch(AutoPakGame {
+                sha256: unlisted,
+                has_save,
+                uses_rumble,
+                pak_extras: true,
+            });
+            assert_eq!(choices, [pak, Empty, Empty, Empty]);
+        }
         // These stay apart from what has been verified for an exact image.
         assert_eq!(AutoPak::for_cartridge(unlisted), [Empty; 4]);
         for (has_save, uses_rumble) in [(false, false), (true, false), (true, true)] {
@@ -3328,6 +3359,27 @@ mod tests {
             assert!(image.save_capacity().is_some());
             assert_eq!(first(&image), PossibleSave);
         }
+        // Progress on the cartridge, with extras on a Pak.
+        for id in EXTRAS_ON_PAK {
+            let image = image(id);
+            assert!(AutoPakGame::from(&image).has_save);
+            assert_eq!(first(&image), PossibleSave);
+        }
+    }
+
+    #[test]
+    fn a_reissue_with_rumble_gets_no_pak_for_extras() {
+        let first = |region, version| {
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            rom[0x3b..0x40].copy_from_slice(&[b'N', b'W', b'R', region, version]);
+            AutoPak::at_launch(AutoPakGame::from(&CartridgeImage::from_bytes(rom).unwrap()))[0]
+        };
+        assert_eq!(first(b'E', 0), AutoPak::PossibleSave);
+        assert_eq!(first(b'J', 1), AutoPak::PossibleSave);
+        // The Shindou Edition.
+        assert_eq!(first(b'J', 2), AutoPak::OptionalRumble);
     }
 
     #[test]
