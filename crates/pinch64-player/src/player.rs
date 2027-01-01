@@ -4043,6 +4043,7 @@ const KEY_ORDER: [Scancode; 18] = [
 /// The key after those, which holds the stick keys to half their tilt.
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
+mod awake;
 mod controller_setup;
 mod movie;
 mod voice;
@@ -5078,6 +5079,7 @@ struct Active {
     /// The latest 1x step finished late without a rebase, so this step's
     /// PCM arrives ahead of playback.
     repaying: bool,
+    awake: awake::Awake,
     /// Where each held repeat button is in its press.
     repeats: Repeats,
     save_blocked: bool,
@@ -5292,6 +5294,7 @@ impl Active {
                 slow: false,
                 unpaced_deadline: false,
                 repaying: false,
+                awake: awake::Awake::new(),
                 repeats: Default::default(),
                 save_blocked: false,
                 conflicts: 0,
@@ -6083,6 +6086,9 @@ impl Active {
         let decision = self.pacer.advance_at(period, end);
         // Repaying lag delivers the next fields faster than they play.
         self.repaying = !decision.late.is_zero() && !decision.rebased;
+        if !decision.late.is_zero() {
+            self.awake.late(end);
+        }
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
         let request = output.pacing_health.requests;
@@ -6101,6 +6107,11 @@ impl Active {
             wake();
         }
         end + decision.delay
+    }
+
+    /// Whether the wait that begins now, for the next step, is without sleep.
+    fn waits_awake(&mut self, now: Instant) -> bool {
+        !self.unpaced_deadline && self.awake.holds(now)
     }
 }
 
@@ -6263,7 +6274,14 @@ fn run(
             // A control already waiting always takes precedence over stepping.
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
-            let received = requests.recv_timeout(wait);
+            let awake =
+                !wait.is_zero() && active.as_mut().is_some_and(|game| game.waits_awake(start));
+            let received = if awake {
+                awake::receive(requests, deadline)
+            } else {
+                // A look at the power source took some of the wait.
+                requests.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            };
             // Account the wait by the mode that set its deadline. Paced
             // health describes 1x play only.
             if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.unpaced_deadline) {
