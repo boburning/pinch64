@@ -631,8 +631,9 @@ authorized only as the headless research test of
 [D33's publication rule](DECISIONS.md#january-1-2027-publishing-technical-knowledge): technical
 metadata, code maps, original adapters and preparation recipes with provenance and compatible
 terms, and no copied assets, recovered game implementation or substantial translated game code.
-Knowledge learned using private inputs waits for the owner's confirmation there, and routes and
-guarded patches are not decided.
+Reviewed knowledge learned using authorized private inputs may be published under that rule,
+and the private inputs themselves stay private. Guarded patches, input routes and recordings
+are not approved by it.
 The [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
 defers routine expansion of that catalogue.
 

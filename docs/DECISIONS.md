@@ -991,7 +991,8 @@ games, device and measure it names and no more.
 ### January 1, 2027: publishing technical knowledge
 
 On January 1, 2027 the owner revisited the [December 23 publication rule](#phase-a-and-the-parallel-runtime-gate),
-as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691).
+as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691), and
+[approved this amendment](https://github.com/boburning/pinch64/issues/3#issuecomment-8288100706).
 
 - **What may be published.** Technical metadata, code maps, original adapters and preparation
   recipes, with appropriate provenance and compatible terms. Useful technical knowledge is not
@@ -1005,6 +1006,20 @@ as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8
 - **An unresolved case** is described by the artifact's actual contents and the specific
   concern. "Game-derived" is no blanket reason to keep knowledge private or to make every player
   rediscover it.
+- **Knowledge learned using private inputs.** Separately reviewed technical facts and original
+  adaptations learned using authorized private inputs may be published, subject to this rule's
+  provenance, applicable terms and ordinary contribution review. The private input files, raw
+  dumps and captures, personal saves, collection inventory, local availability, paths and other
+  private information remain private under the
+  [existing rules](../tools/bench/README.md#private-test-inputs). Public applicability may
+  identify a game revision without publishing or claiming the owner's collection or acquisition
+  history. The existing permission for reviewed canonical content identities and scoped
+  compatibility observations is preserved.
+- **A standing authorization.** Within that scope, eligible maps, metadata and adaptations need
+  no separate owner decision each time.
+- **Not approved by this decision:** guarded patches, input routes and recordings, and
+  distribution of substantial translated game code. Each can be considered separately when a
+  concrete proposal warrants it. The exclusions below remain in place.
 
 Not recorded as an owner decision. These say how the direction meets rules that already exist,
 and ordinary review can tighten them. This is project policy and no legal clearance for any
@@ -1035,24 +1050,16 @@ artifact. It adds no format, byte count, fingerprint rule or approval process.
   below. Original-input, behavioral qualification under
   [D30](#d30-delivery-boundaries) and the enhancement rules, and product adoption keep their
   requirements.
-- **Guarded patches** remain the specific owner decision that December 23 left unanswered. That
-  is a question of product policy and no finding that such work is copied game content.
+- **Guarded patches** remain a separate owner decision, as above. That is a question of product
+  policy and no finding that such work is copied game content.
 - **Recipes.** A preparation recipe is judged by its contents like anything else. The
   unpublished reproduction artifacts of private runs that the
   [testing guide](TESTING.md#compatibility-evidence-levels) keeps private stay private.
-- **Input routes and recordings** are not decided here. December 23 left them unanswered, and the
-  testing guide keeps input recordings private.
-- **Knowledge learned using private inputs. Recommended, and the owner's to confirm. Until then
-  such knowledge stays private.** Separately reviewed technical facts and original adaptations
-  may be published when they were learned using authorized private inputs. The private files,
-  raw dumps and captures, personal saves, collection inventory, local availability and paths
-  stay private, under the [private-input rules](../tools/bench/README.md#private-test-inputs).
-  Public applicability may identify a game revision, without publishing or claiming the owner's
-  collection or acquisition history. The testing guide's existing permission for reviewed
-  canonical content identities and scoped compatibility observations is preserved. Of those
-  observations, the private and raw run records stay private. The rules that keep working files
-  and outputs of private inputs private or local are unchanged: only a separately reviewed
-  contribution is published.
+- **Input routes and recordings** are not approved here, as above, and the testing guide keeps
+  input recordings private.
+- **Working files of private inputs.** The rules that keep working files and outputs of private
+  inputs private or local are unchanged. Only a separately reviewed contribution is published,
+  and of the compatibility observations the private and raw run records stay private.
 - **An unresolved artifact waits** until its concern is resolved.
 - **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
   per-game fact, as [D29](#d29-delivery-boundaries) asks.
