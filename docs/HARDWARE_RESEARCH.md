@@ -121,11 +121,31 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   no Rumble Pak.
 - **Progress on the Pak.** That ares file marks 60 header IDs with both a
   save chip and a Controller Pak. One image of each was started with an empty
-  slot, and 11 said that they can't save without a Controller Pak. Some do so
-  with a Rumble Pak too. The save chip then holds only smaller data. Auto treats them as games with no save and gives them a
-  Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
-  `NRA`, `NS3` and `NWQ`. A game that says so later than 1,500 fields in would
-  be missed.
+  slot, and within 1,500 fields 11 said that they can't save without a
+  Controller Pak. Some do so with a Rumble Pak too. The save chip then holds
+  only smaller data. Another 23 of the 60 are marked with rumble as well. On
+  `f771db6f`, headless, Fast, 8 MiB and drawn, 22 of them and `ND3` ran for
+  2,401 fields with a Rumble Pak and with a card. `NDY` was left out. Two more
+  need a card:
+  - `NCG` checks the slot at startup. It says that game data can be saved with
+    a card, blank or used, and that it can't with a Rumble Pak. With an empty
+    slot it only says that there is no Pak. No run got as far as a save.
+  - `NGL` asks for a Controller Pak at the start of a new game, with a Rumble
+    Pak and with an empty slot. With a card it creates its note.
+
+  Auto treats all 13 as games with no save and gives them a Controller Pak:
+  `NCG`, `NCR`, `NDQ`, `NGC`, `NGL`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`, `NRA`,
+  `NS3` and `NWQ`. A game that asks later than these runs went would be
+  missed.
+- **Open with rumble.** These IDs use a card too, but get a Rumble Pak from
+  Auto:
+  - `NKA`, `NFG` and `NFY` create and load a note for a player, which holds
+    records for the fighters in `NKA`. With a Rumble Pak they say nothing of
+    it. 36,001 scripted fields of matches in `NKA` left the note unchanged, so
+    what a player would lose isn't known.
+  - `NNB` offers to save only minimal statistics on the cartridge.
+  - `NTR` can't save ghosts and paint shop data, and says so. `NVP` keeps win
+    records on a card. `NPD` creates a note. Auto prefers rumble to extras.
 - **Extras on the Pak.** The other 26 IDs with both can have an empty slot,
   because no rumble is known for them or for some of their releases. On
   `f771db6f`, headless, Fast, 8 MiB, 43 images of them ran for 4,801 fields
@@ -140,8 +160,9 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   their own Controller Pak. `NCU` first asks to create its note. For the
   others no progress was seen either way, often because the save held none, so
   their slot stays empty. Other releases of the seven weren't checked this
-  way. That a game uses a Controller Pak comes from the ares file. Storing an
-  extra and reading it back wasn't checked.
+  way. That a game uses a Controller Pak comes from the ares file. Only for
+  `NKT` was an extra stored and read back, on `f771db6f`: it saved a ghost,
+  and after a cold start offered it with that card, but not with an empty slot.
 - **Changed medium.** Some patches change the ID's first character from `N` to
   `C`. An unlisted `C` ID uses the save chip, accessory and clock facts of its
   `N` ID (`CartridgeImage::board_id`). `CP2` and `CPS` are listed, because
