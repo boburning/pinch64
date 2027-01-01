@@ -300,8 +300,9 @@ pub(super) struct Layer {
     state: State,
     scene: bool,
     synced_scene: bool,
-    // Reusing an aged screen requires new camera evidence this field.
-    camera_since_scan: bool,
+    // Only a camera renews the allowance for a dormant back buffer.
+    // A slow picture can straddle a fence and scans of the front buffer.
+    late_scans: u8,
     // Rows of a screen-wide opaque layer left in place on this image.
     background: Option<[u32; 2]>,
 }
@@ -318,7 +319,7 @@ impl Layer {
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
-        self.camera_since_scan = false;
+        self.late_scans = self.late_scans.saturating_sub(1);
         self.pending = Runs::default();
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
@@ -373,6 +374,7 @@ impl Layer {
         {
             self.synced_scene = false;
             self.background = None;
+            self.late_scans = 0;
             self.screens.clear();
             self.backdrop = Backdrop::default();
             self.pages = Pages::default();
@@ -429,13 +431,15 @@ impl Layer {
         // that other image remains known. Allow the four rows accepted
         // by visible() and one more for the second interlaced field.
         let drawn = self.state.color[1] & 0xffffff;
-        if screen.origin.abs_diff(drawn) <= 5 * stride
-            || !self
-                .screens
-                .iter()
-                .any(|s| !s.stale() && s.origin.abs_diff(drawn) <= 4 * stride)
-        {
-            self.synced_scene = false;
+        let close = |s: &Screen| s.origin.abs_diff(drawn) <= 4 * stride;
+        let displayed = screen.origin.abs_diff(drawn) <= 5 * stride;
+        if displayed || !self.screens.iter().any(close) {
+            self.late_scans = 0;
+        }
+        if displayed || !self.screens.iter().any(|s| !s.stale() && close(s)) {
+            if self.late_scans == 0 {
+                self.synced_scene = false;
+            }
             self.background = None;
         }
         if paired {
@@ -490,6 +494,7 @@ impl Layer {
                 }
             }
             if op(c) == 0x3f && state.color != c[..2] {
+                self.late_scans = 0;
                 self.scene = false;
                 self.synced_scene = false;
             }
@@ -507,7 +512,7 @@ impl Layer {
                 menu = Menu::default();
                 self.pages = Pages::default();
                 self.scene = true;
-                self.camera_since_scan = true;
+                self.late_scans = 8;
             }
             if op(c) == super::SYNC_FULL {
                 // Edge masks can be submitted after the camera's fence.
@@ -519,10 +524,22 @@ impl Layer {
                 out.push(c);
                 continue;
             }
-            // The hint across a fence is for masks only. It must
-            // never authorize drawing into a dormant destination.
-            let Some(visible) = state.visible(&self.screens, self.scene && self.camera_since_scan)
-            else {
+            // A late picture is a slow one. Its panels may follow the
+            // scene's fence, and other buffers are shown in between.
+            if op(c) == 0x36
+                && state.spans(x(c[1]), x(c[0]) + if state.cycle() >= 2 { 4 } else { 0 })
+            {
+                self.late_scans = 0;
+            }
+            let current = state.visible(&self.screens, false);
+            let late = self.late_scans > 0 && (self.scene || self.synced_scene);
+            let Some(visible) = current.or_else(|| {
+                if late {
+                    state.visible(&self.screens, true)
+                } else {
+                    None
+                }
+            }) else {
                 menu = Menu::default();
                 out.push(c);
                 continue;
@@ -594,7 +611,9 @@ impl Layer {
                     out.push(c);
                     continue;
                 }
-                if op(c) != 0x36 && !self.scene {
+                // A dormant destination can receive its own HUD but
+                // never infer new side fills from a post-fence copy.
+                if op(c) != 0x36 && !self.scene && current.is_some() {
                     menu.tile(
                         visible,
                         Strip::new(visible, c, l, r),
@@ -1373,7 +1392,13 @@ mod tests {
         ] {
             assert!(wrong.visible(&layer.screens, true).is_none());
         }
-        for (fence, scan) in [(true, false), (false, true), (false, false)] {
+        for (fence, scan) in [
+            (false, None),
+            (true, None),
+            (false, Some(vi[1])),
+            (true, Some(vi[1])),
+            (true, Some(base + 640)),
+        ] {
             let mut candidate = layer.clone();
             candidate.state = state;
             let mut scene = RdpCapture::default();
@@ -1385,15 +1410,66 @@ mod tests {
             }
             candidate.camera = vec![true; scene.commands.len()];
             candidate.reshape(&mut scene, &Default::default());
-            if scan {
+            if let Some(origin) = scan {
+                let mut vi = vi;
+                vi[1] = origin;
                 candidate.shown(vi, 8 << 20);
+            }
+            // Showing the image itself makes it a current screen again.
+            if scan == Some(base + 640) {
+                assert!(!candidate.synced_scene);
+                continue;
             }
             let mut hud = RdpCapture::default();
             let score = [0x24200100, 0x00100080, 0, 0x10000400];
             hud.commands.push(&score);
             candidate.camera = vec![false];
             candidate.reshape(&mut hud, &Default::default());
-            assert_eq!(hud.commands.iter().any(|c| c == score), fence || scan);
+            assert!(hud.commands.iter().all(|c| c != score));
+        }
+        for (scans, extra, expected) in [
+            (7, None, true),
+            (8, None, false),
+            (0, Some([0x29000000, 0]), false),
+            (0, Some([0x365003c0, 0]), false),
+            (0, Some([0x3f10013f, 0x400000]), false),
+        ] {
+            let mut candidate = layer.clone();
+            candidate.state = state;
+            let draw = |layer: &mut Layer, word: &[u32], camera: bool| {
+                let mut capture = RdpCapture::default();
+                capture.commands.push(word);
+                layer.camera = vec![camera];
+                layer.reshape(&mut capture, &Default::default());
+                capture.commands
+            };
+            draw(
+                &mut candidate,
+                &[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0],
+                true,
+            );
+            for _ in 1..scans {
+                candidate.shown(vi, 8 << 20);
+            }
+            draw(&mut candidate, &[0x29000000, 0], false);
+            if scans > 0 {
+                candidate.shown(vi, 8 << 20);
+            }
+            if let Some(c) = extra {
+                draw(&mut candidate, &c, false);
+                draw(&mut candidate, &state.color, false);
+            }
+            let score = [0x24200100, 0x00100080, 0, 0x10000400];
+            assert_eq!(
+                draw(&mut candidate, &score, false)
+                    .iter()
+                    .all(|c| c != score),
+                expected
+            );
+            draw(&mut candidate, &[0x2f200000, 1], false);
+            draw(&mut candidate, &[0x37000000, 0x12341234], false);
+            let full = draw(&mut candidate, &[0x244fc3bc, 0, 0, 0x10000400], false);
+            assert!(!full.iter().any(|c| op(c) == 0x36));
         }
         layer.shown([0; 14], 8 << 20);
         assert!(state.visible(&layer.screens, true).is_none());
