@@ -1316,6 +1316,7 @@ impl Burst<'_> {
             0x0f => (word.rt(), sign(word.0 << 16)),
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
             // Games turn interrupts off and on around much of what they do.
+            // `Machine::needs_step` names the words of COP0 that run here.
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
                 match word.rs() {
                     0 => self.set(word.rt(), sign(self.status)),

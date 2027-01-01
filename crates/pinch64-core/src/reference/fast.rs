@@ -606,8 +606,8 @@ enum Progress {
     /// How much of the request's budget it used: the retired instructions, or
     /// the ticks that the CPU waited.
     Used(u64),
-    /// It retired this many instructions. Any other burst, too, would leave
-    /// the word at the PC to an exact step.
+    /// It retired this many instructions. Until the devices change, any
+    /// burst would leave the word at the PC to an exact step.
     Stopped(u64),
     /// Nothing: the word at the PC needs an exact step. Whether that step is
     /// [`cpu_local`], and whether it is an ERET.
@@ -1078,14 +1078,14 @@ impl Machine {
             }
             let progress = if std::mem::take(&mut stopped) && !ended {
                 #[cfg(debug_assertions)]
-                assert!(
-                    matches!(
-                        self.burst_fast(request, retired),
-                        Progress::Used(0) | Progress::Step { .. }
-                    ),
-                    "a burst runs the word at {:x}",
-                    self.cpu.pc.0
-                );
+                {
+                    let needs_step = match self.burst_fast(request, retired) {
+                        Progress::Used(0) => self.fast_state().slice_end == 0,
+                        Progress::Step { .. } => !self.rdp_output_pending(),
+                        _ => false,
+                    };
+                    assert!(needs_step, "a burst runs the word at {:x}", self.cpu.pc.0);
+                }
                 self.stop_for_step()
             } else {
                 self.burst_fast(request, retired)
