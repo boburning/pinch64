@@ -23,6 +23,7 @@ struct Field {
     screen: Screen,
     step: u32,
     fraction: u32,
+    paired: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -35,6 +36,7 @@ struct State {
     combine: [u32; 2],
     blend: [u32; 2],
     fog: u32,
+    sizes: [Option<[u32; 2]>; 8],
 }
 
 fn op(c: &[u32]) -> u32 {
@@ -70,6 +72,14 @@ impl State {
             0x38 => self.fog = pair[1],
             0x39 => self.blend = pair,
             0x3c => self.combine = pair,
+            0x30 | 0x32..=0x34 => {
+                // LoadTile also sets the bounds. Other uploads and
+                // potentially empty transfers can leave ambiguous state.
+                let tile = (c[1] >> 24 & 7) as usize;
+                let known = op(c) == 0x32
+                    || (op(c) == 0x34 && x(c[1]) >= x(c[0]) && (c[1] & 4095) >= (c[0] & 4095));
+                self.sizes[tile] = known.then_some([0x32000000 | c[0] & 0xffffff, c[1]]);
+            }
             _ => {}
         }
     }
@@ -85,6 +95,14 @@ impl State {
             || (right.saturating_sub(left) * 4 >= 13 * w && l <= left && r >= right)
     }
 
+    // An inset screen ends at its scissor. Do not add another five
+    // percent to the inset: a menu model could then qualify as a scene.
+    fn reaches(self, left: i64, right: i64) -> [bool; 2] {
+        let w = i64::from(self.width());
+        let [l, r] = self.clip.map(|v| i64::from(x(v)) / 4);
+        [left <= l.max(w / 20), right >= r.min(w - w / 20)]
+    }
+
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
@@ -96,7 +114,7 @@ impl State {
         let bottom = self.clip[1] & 4095;
         let w = self.width();
         // Require a screen-sized window, not just a clipped HUD element.
-        if bottom - top < 2 * w || x(self.clip[0]) > w / 5 || x(self.clip[1]) < 4 * w - w / 5 {
+        if bottom - top < 2 * w || !self.spans(x(self.clip[0]), x(self.clip[1])) {
             return false;
         }
         // The frame can include a top and bottom border. Match the active
@@ -109,7 +127,7 @@ impl State {
                 return false;
             }
             let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
-            return left <= i64::from(w / 20) && right >= i64::from(w - w / 20);
+            return self.reaches(left, right) == [true, true];
         }
         scene
             && matches!(op(c), 0x24 | 0x25 | 0x36)
@@ -169,10 +187,12 @@ pub(super) struct Layer {
     pub(super) camera: Vec<bool>,
     screens: VecDeque<Screen>,
     previous: Option<Field>,
-    pending_strip: Option<Strip>,
+    pending: Runs,
+    pages: Pages,
     backdrop: Backdrop,
     state: State,
     scene: bool,
+    synced_scene: bool,
 }
 
 impl Layer {
@@ -187,7 +207,8 @@ impl Layer {
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
-        self.pending_strip = None;
+        self.pending = Runs::default();
+        self.synced_scene = false;
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
         // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
@@ -216,9 +237,15 @@ impl Layer {
         let columns = samples(horizontal, vi[12]).min(width);
         let step = vi[13] & 4095;
         let bias = (vi[13] >> 16) & 4095;
-        let paired = step > 1024;
-        let previous = self.previous.take();
-        let rows = if paired && vi[0] & 0x40 != 0 && step <= 2048 && vertical > 0 {
+        let paired = step > 1024 && vi[0] & 0x40 != 0;
+        // vi_scale.frag interpolates with bits 5..9 of the fraction,
+        // except in replicate mode. At steps up to 2048 - 32, a jump
+        // of two rows requires a fraction of at least 32 on the earlier
+        // sample. Its second tap therefore covers the intervening row.
+        // Never extend past the last primary tap.
+        let filtered = !paired && (1025..=2016).contains(&step) && vi[0] & 0x300 != 0x300;
+        let previous = self.previous.take().filter(|p| p.paired == paired);
+        let rows = if (filtered || paired && step <= 2048) && vertical > 0 {
             1 + ((bias % 1024) + (vertical - 1) * step) / 1024
         } else {
             samples(vertical, vi[13])
@@ -251,6 +278,7 @@ impl Layer {
             screen,
             step,
             fraction,
+            paired,
         });
         // A loading screen may stay up while another image is being
         // drawn in pieces. Count changes of source, not repeated scans.
@@ -304,12 +332,12 @@ impl Layer {
             *self = Self::from_state(rdp);
             return;
         }
-        let sky = backdrops(capture, &camera, self.state, &mut self.backdrop);
+        let unchanged = backdrops(capture, &camera, self.state, &mut self.backdrop);
         let mut out = RdpCommands::default();
         // The host may drain each submission immediately or group them
         // in one capture. Keep the same tile evidence in either case.
         let mut menu = Menu {
-            run: self.pending_strip.take(),
+            runs: std::mem::take(&mut self.pending),
             barred: None,
         };
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
@@ -322,8 +350,12 @@ impl Layer {
                 *b = out.len();
             }
             let state = &mut self.state;
+            if op(c) == super::SYNC_FULL || (op(c) == 0x3f && state.color != c[..2]) {
+                self.pages.finish(state.width());
+            }
             if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
+                self.synced_scene = false;
             }
             if matches!(op(c), super::SYNC_FULL | 0x3e)
                 || (op(c) == 0x3f && state.color != c[..2])
@@ -336,9 +368,13 @@ impl Layer {
             let tri = matches!(op(c), 8..=15);
             if tri && camera[index] {
                 menu = Menu::default();
+                self.pages = Pages::default();
                 self.scene = true;
             }
             if op(c) == super::SYNC_FULL {
+                // Edge masks can be submitted after the camera's fence.
+                // Never carry this hint past another fence, scan or clear.
+                self.synced_scene = self.scene;
                 self.scene = false;
             }
             if !(tri || matches!(op(c), 0x24 | 0x25 | 0x36)) || (tri && camera[index]) {
@@ -350,12 +386,12 @@ impl Layer {
                 out.push(c);
                 continue;
             };
-            if matches!(op(c), 0x24 | 0x25) && sky.get(index) == Some(&true) {
+            if unchanged[index] {
                 menu = Menu::default();
                 out.push(c);
                 continue;
             }
-            let overlay = visible.screen_overlay(c, self.scene);
+            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene);
             if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
@@ -369,7 +405,7 @@ impl Layer {
             }
             let mut piece = c.to_vec();
             if tri {
-                menu.run = None;
+                menu.runs = Runs::default();
                 triangle(&mut piece, w);
             } else {
                 let inclusive = state.cycle() >= 2;
@@ -382,15 +418,16 @@ impl Layer {
                     || !rectangle(&mut piece, w, state.cycle())
                 {
                     if op(c) == 0x36 && spans {
+                        self.synced_scene = false;
                         menu = Menu::default();
                     }
                     out.push(c);
                     continue;
                 }
                 if op(c) != 0x36 && !self.scene {
-                    menu.tile(visible, c, l, r, &mut out);
+                    menu.tile(visible, c, [l, r], &mut self.pages, &mut out);
                 } else {
-                    menu.run = None;
+                    menu.runs = Runs::default();
                 }
             }
             let clip = visible.clip.map(|word| with_x(word, squeezed(x(word), w)));
@@ -423,7 +460,7 @@ impl Layer {
         for b in boundaries {
             *b = out.len();
         }
-        self.pending_strip = menu.run;
+        self.pending = menu.runs;
         capture.commands = out;
         camera.clear();
         self.camera = camera;
@@ -461,28 +498,55 @@ fn triangle_extent(c: &[u32], top: i32, bottom: i32) -> (i64, i64) {
 #[derive(Clone, Default)]
 struct Backdrop {
     previous_width: Option<u32>,
+    // Only repeat split rows with the same vertical extent and width.
+    row: Option<Strip>,
+    split: bool,
+    split_rows: std::collections::BTreeSet<[u32; 2]>,
+    previous_rows: std::collections::BTreeSet<[u32; 2]>,
+    waiting: bool,
     strip: bool,
+    depth: Coverage,
+    uncorrected: Option<u32>,
+    camera: Coverage,
+}
+
+#[derive(Clone, Default)]
+struct Coverage {
     triangles: usize,
     left: bool,
     right: bool,
 }
 
-impl Backdrop {
+impl Coverage {
     fn scene(&self) -> bool {
         self.triangles >= 20 && self.left && self.right
     }
+}
 
+impl Backdrop {
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
-        if self.strip || self.triangles != 0 {
-            let previous_width = (self.strip && self.scene()).then_some(width);
+        if self.strip
+            || self.camera.triangles != 0
+            || self.depth.triangles != 0
+            || self.uncorrected.is_some()
+        {
+            let previous_width = (self.strip && self.camera.scene()).then_some(width);
             *self = Self {
                 previous_width,
+                uncorrected: (self.camera.triangles == 0 && self.depth.scene()).then_some(width),
+                previous_rows: if previous_width.is_some() {
+                    std::mem::take(&mut self.split_rows)
+                } else {
+                    Default::default()
+                },
                 ..Self::default()
             };
         }
     }
+}
 
+impl Coverage {
     fn observe(&mut self, state: State, c: &[u32]) {
         let (left, right) = triangle_extent(
             c,
@@ -494,9 +558,9 @@ impl Backdrop {
             return;
         }
         self.triangles = self.triangles.saturating_add(1);
-        self.left |= left <= w / 20 && x(state.clip[0]) <= state.width() / 5;
-        self.right |=
-            right >= w - w / 20 && x(state.clip[1]) >= 4 * state.width() - state.width() / 5;
+        let [near, far] = state.reaches(left, right);
+        self.left |= near;
+        self.right |= far;
     }
 }
 
@@ -508,60 +572,101 @@ fn backdrops(
     mut state: State,
     past: &mut Backdrop,
 ) -> Vec<bool> {
-    let mut sky = vec![false; camera.len()];
+    let mut unchanged = vec![false; camera.len()];
     let mut candidates: Vec<(usize, usize)> = Vec::new();
-    let mut row = None;
+
     let mut first = 0;
+    let mut resumed = past.row.is_some();
     let mut boundaries = capture.submission_boundaries.iter().peekable();
     for (i, c) in capture.commands.iter().enumerate() {
         // Immediate publication cannot see the next submission either.
         while boundaries.next_if(|b| **b == i).is_some() {
             candidates.clear();
-            row = None;
+            first = i;
+            resumed = past.row.is_some();
         }
         let code = op(c);
         if code == super::SYNC_FULL || code == 0x3f && state.color != c[..2] {
             candidates.clear();
-            past.finish(state.width());
-            row = None;
+            // A sync can separate the sky from its camera. Carry
+            // spanning evidence across one such fence, never the
+            // candidates themselves. A second fence closes it.
+            if code == super::SYNC_FULL
+                && past.strip
+                && past.camera.triangles == 0
+                && past.depth.triangles == 0
+                && !past.waiting
+            {
+                past.waiting = true;
+            } else {
+                past.finish(state.width());
+            }
+            past.row = None;
         }
         if code == 0x2d && state.clip != c[..2] {
-            row = None;
+            past.row = None;
         }
         state.observe(c);
+        if past.waiting && matches!(code, 0x24 | 0x25) && past.camera.triangles == 0 {
+            past.finish(state.width());
+        }
+        // Use the decision at this point in command order, even when
+        // the capture contains several pictures.
+        if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
+            unchanged[i] = true;
+        }
         if matches!(code, 8..=15) {
-            row = None;
+            past.row = None;
             if camera[i] && state.spans(x(state.clip[0]), x(state.clip[1])) {
-                past.observe(state, c);
-                if past.scene() {
+                past.camera.observe(state, c);
+                if past.camera.scene() {
                     for (start, end) in candidates.drain(..) {
-                        sky[start..=end].fill(true);
+                        unchanged[start..=end].fill(true);
                     }
                 }
+            } else if !camera[i]
+                && code & 1 != 0
+                && state.mode[1] & 4 == 0
+                && state.mode[1] & 0x30 != 0
+                && state.spans(x(state.clip[0]), x(state.clip[1]))
+                && (c[c.len() - 3] != 0 || c[c.len() - 1] != 0)
+            {
+                // Fixed-depth panels are not evidence of a missed camera.
+                past.depth.observe(state, c);
             }
         } else if code == 0x36 {
-            row = None;
-        } else if past.triangles == 0 && matches!(code, 0x24 | 0x25) {
+            past.row = None;
+        } else if past.camera.triangles == 0 && matches!(code, 0x24 | 0x25) {
             let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
             let tile = Strip::new(state, c, x(c[1]), right);
             // A short remainder can follow an already spanning row.
             // Extend that candidate through either edge, but do not
             // include unrelated artwork laid on top of the row.
-            if let Some(joined) = tile.join(row)
-                && let Some(prev) = row
+            if let Some(joined) = tile.join(past.row)
+                && let Some(prev) = past.row
                 && (joined.left < prev.left || joined.right > prev.right)
             {
-                row = Some(joined);
+                past.row = Some(joined);
+                past.split |= resumed;
             } else {
                 first = i;
-                row = Some(tile);
+                past.row = Some(tile);
+                past.split = false;
             }
-            if let Some(strip) = row
+            resumed = false;
+            if past.previous_width == Some(state.width()) && past.previous_rows.contains(&tile.rows)
+            {
+                unchanged[i] = true;
+            }
+            if let Some(strip) = past.row
                 && strip.spans(state)
             {
                 past.strip = true;
+                if past.split && past.split_rows.len() < 1024 {
+                    past.split_rows.insert(strip.rows);
+                }
                 if past.previous_width == Some(state.width()) {
-                    sky[first..=i].fill(true);
+                    unchanged[first..=i].fill(true);
                 }
                 if let Some((start, end)) = candidates.last_mut()
                     && *start == first
@@ -573,7 +678,7 @@ fn backdrops(
             }
         }
     }
-    sky
+    unchanged
 }
 
 /// A point-sampled cutout can lose a whole column at 3/4 width.
@@ -664,16 +769,76 @@ impl Strip {
     }
 }
 
+// Column-major pages revisit each row after many other rows. Remember
+// only adjoining intervals on exactly the same rows. A gap always wins
+// over trying to guess coverage. Bound storage even for malformed lists.
+#[derive(Clone, Default)]
+struct Runs {
+    adjacent: Option<Strip>,
+    rows: std::collections::BTreeMap<[u32; 2], Strip>,
+}
+
+// A scrolling background can occasionally line up on just one row.
+// Let a nonconsecutive run add bars only after a screen-sized page.
+// This evidence affects classification only, never destination bounds.
+#[derive(Clone, Default)]
+struct Pages {
+    covered: Option<[u32; 2]>,
+    previous_width: Option<u32>,
+}
+
+impl Pages {
+    fn finish(&mut self, width: u32) {
+        if let Some([a, b]) = self.covered.take() {
+            self.previous_width = (b - a >= 2 * width).then_some(width);
+        }
+    }
+
+    fn record(&mut self, [top, bottom]: [u32; 2]) {
+        self.covered = Some(match self.covered {
+            Some([a, b]) if a <= bottom && b >= top => [a.min(top), b.max(bottom)],
+            _ => [top, bottom],
+        });
+    }
+}
+
+impl Runs {
+    fn spans(&mut self, state: State, tile: Strip, pages: &mut Pages) -> bool {
+        let adjacent = tile.join(self.adjacent).unwrap_or(tile);
+        self.adjacent = Some(adjacent);
+        let run = tile.join(self.rows.remove(&tile.rows)).unwrap_or(tile);
+        if run.spans(state) {
+            pages.record(run.rows);
+            let draw = adjacent.spans(state) || pages.previous_width == Some(state.width());
+            if draw {
+                self.adjacent = None;
+            }
+            return draw;
+        }
+        if self.rows.len() < 1024 {
+            self.rows.insert(tile.rows, run);
+        }
+        false
+    }
+}
+
 /// A horizontal run of adjoining texture tiles, and the contiguous
 /// rows already given black sides in this submission and color image.
 #[derive(Default)]
 struct Menu {
-    run: Option<Strip>,
+    runs: Runs,
     barred: Option<[u32; 2]>,
 }
 
 impl Menu {
-    fn tile(&mut self, s: State, c: &[u32], l: u32, r: u32, out: &mut RdpCommands) {
+    fn tile(
+        &mut self,
+        s: State,
+        c: &[u32],
+        [l, r]: [u32; 2],
+        pages: &mut Pages,
+        out: &mut RdpCommands,
+    ) {
         let tile = Strip::new(s, c, l, r);
         let rows @ [top, bottom] = tile.rows;
         let w = s.width();
@@ -683,15 +848,12 @@ impl Menu {
             || x(s.clip[1]) < 7 * w / 2
             || tile.left >= tile.right
         {
-            self.run = None;
+            self.runs = Runs::default();
             return;
         }
-        let strip = tile.join(self.run).unwrap_or(tile);
-        if !strip.spans(s) {
-            self.run = Some(strip);
+        if !self.runs.spans(s, tile, pages) {
             return;
         }
-        self.run = None;
         bars(s, top, bottom, out);
         self.barred = Some(match self.barred {
             Some([a, b]) if a <= bottom && b >= top => [a.min(top), b.max(bottom)],
@@ -761,8 +923,19 @@ fn copy_scaled(s: State, c: &[u32], out: &mut RdpCommands) {
     out.push(&[0x2f000cf0 | (s.mode[0] & 0xc000), 0x200 | (s.mode[1] & 1)]);
     out.push(&[0xfcffffff, 0xfffcf279]);
     out.push(&[0x39000000, 128]);
+    // The copy cycle ignores the far clamp. One-cycle sampling would
+    // repeat the edge texel. Leave the texture origin alone and only
+    // change bounds when we know exactly how to restore them.
+    let tile = (c[1] >> 24 & 7) as usize;
+    let size = s.sizes[tile];
+    if let Some([origin, end]) = size {
+        out.push(&[origin, end | 0xffffff]);
+    }
     out.push(c);
     out.push(&[0x27000000, 0]);
+    if let Some(bounds) = size {
+        out.push(&bounds);
+    }
     out.push(&s.mode);
     out.push(&[0x3c000000 | s.combine[0], s.combine[1]]);
     out.push(&[0x39000000 | s.blend[0], s.blend[1]]);
@@ -777,7 +950,12 @@ fn rectangle(c: &mut [u32], w: u32, cycle: u32) -> bool {
     let l = x(c[1]);
     let r = x(c[0]) + if cycle >= 2 { 4 } else { 0 };
     let left = edge(l, w);
-    let right = edge(r, w);
+    let mut right = edge(r, w);
+    // Rounding both ends of a one-pixel stroke can erase it. Keep
+    // the stroke at its corrected position, inside the draw scissor.
+    if !fill && r == l + 4 && right == left && left <= 4091 {
+        right += 4;
+    }
     if right <= left || (fill && cycle >= 2 && right - left < 4) {
         return false;
     }
@@ -1069,9 +1247,44 @@ mod tests {
             vi[13] -= 1024 << 16;
             layer.shown(vi, 8 << 20);
             assert_eq!(layer.screens.front().unwrap().origin, 0x200000);
-            vi[0] = 2;
+            vi[0] = 0x302; // Replication skips rows without a second tap.
             layer.shown(vi, 8 << 20);
             assert!(layer.screens.is_empty());
+        }
+    }
+
+    #[test]
+    fn progressive_reduction_needs_a_nonzero_tap_on_every_row() {
+        for step in [1025, 0x540, 2016, 2017, 2048] {
+            for bias in [0, 31, 32, 512, 1023] {
+                let mut layer = Layer::default();
+                let mut vi = [0; 14];
+                vi[0] = 0x202;
+                vi[1] = 0x100000;
+                vi[2] = 320;
+                vi[9] = (108 << 16) | 748;
+                vi[10] = (34 << 16) | 514;
+                vi[12] = 512;
+                vi[13] = bias << 16 | step;
+                layer.shown(vi, 8 << 20);
+                if step > 2016 {
+                    assert!(layer.screens.is_empty());
+                    continue;
+                }
+                let mut used = [false; 481];
+                for y in 0..240 {
+                    let pos = (bias + y * step) as usize;
+                    used[pos >> 10] = true;
+                    if (pos >> 5) & 31 != 0 {
+                        used[(pos >> 10) + 1] = true;
+                    }
+                }
+                let count = layer.screens[0].rows as usize;
+                assert!(count >= 240 && used[..count].iter().all(|&b| b));
+                vi[0] |= 0x40;
+                layer.shown(vi, 8 << 20);
+                assert!(layer.screens.is_empty());
+            }
         }
     }
 
@@ -1271,6 +1484,145 @@ mod tests {
             }
         }
         assert!(layer.screens.is_empty());
+    }
+
+    #[test]
+    fn copy_releases_only_its_own_clamp_then_restores_it() {
+        let mut state = State::default();
+        let copy = [0x24100040, 3 << 24, 0, 0x10000400];
+        state.observe(&[0x32001000, 0x02040040]);
+        for (op, known) in [(0x32, true), (0x30, false), (0x34, true), (0x33, false)] {
+            state.observe(&[(op << 24) | 0x4020, 0x03080040]);
+            let mut commands = RdpCommands::default();
+            copy_scaled(state, &copy, &mut commands);
+            let list: Vec<_> = commands.iter().collect();
+            if known {
+                assert_eq!(list[4], [0x32004020, 0x03ffffff]);
+                assert_eq!(list[5], copy);
+                assert_eq!(list[7], [0x32004020, 0x03080040]);
+            } else {
+                assert_eq!(list[4], copy);
+                assert_eq!(list.len(), 9);
+            }
+        }
+    }
+
+    #[test]
+    fn one_pixel_texture_strokes_move_even_when_both_edges_round_together() {
+        let mut stroke = [0x2400c020, 8 << 12, 0, 0x4000400];
+        assert_eq!(edge(8, 320), edge(12, 320));
+        assert!(rectangle(&mut stroke, 320, 0));
+        assert_eq!((x(stroke[1]), x(stroke[0])), (168, 172));
+    }
+
+    #[test]
+    fn column_runs_never_bridge_a_gap_or_borrow_other_rows() {
+        let s = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            ..Default::default()
+        };
+        let mut pages = Pages::default();
+        for pass in 0..3 {
+            let mut runs = Runs::default();
+            for top in (0..640).step_by(32) {
+                assert!(!runs.spans(
+                    s,
+                    Strip {
+                        rows: [top, top + 32],
+                        left: 0,
+                        right: 640
+                    },
+                    &mut pages
+                ));
+            }
+            for top in (0..640).step_by(32) {
+                let gap = pass == 1 && top == 32;
+                let tile = Strip {
+                    rows: [top, top + 32],
+                    left: if gap { 644 } else { 640 },
+                    right: 1280,
+                };
+                assert_eq!(runs.spans(s, tile, &mut pages), pass == 1 && !gap);
+            }
+            pages.finish(320);
+        }
+    }
+
+    #[test]
+    fn inset_scene_with_separate_tiles_and_camera_fence() {
+        let s = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d048000, 0x4b83c0],
+            mode: [0x2f000000, 0x4000],
+            ..Default::default()
+        };
+        let first = [0x24280100, 72 << 12, 0, 0x4000400];
+        let last = [0x244b8100, 640 << 12, 0, 0x4000400];
+        for (left, expected) in [(18, true), (28, false)] {
+            let tri = [0x088003c0, 0x03c00000, 0, 0, left << 16, 0, 302 << 16, 0];
+            assert_eq!(s.screen_overlay(&tri, false), expected);
+            let mut past = Backdrop::default();
+            let mut page = RdpCapture::default();
+            page.commands.push(&first);
+            page.submission_boundaries.push(1);
+            page.commands.push(&last);
+            page.commands.push(&[0x29000000, 0]);
+            assert_eq!(backdrops(&page, &[false; 3], s, &mut past), [false; 3]);
+            let mut camera = RdpCapture::default();
+            for _ in 0..20 {
+                camera.commands.push(&tri);
+            }
+            camera.commands.push(&[0x29000000, 0]);
+            backdrops(&camera, &[true; 21], s, &mut past);
+            assert_eq!(
+                backdrops(&page, &[false; 3], s, &mut past),
+                [expected, expected, false]
+            );
+        }
+    }
+
+    #[test]
+    fn only_sloped_depth_without_a_camera_keeps_the_next_picture_unchanged() {
+        for (slope, mode, marked, expected) in [
+            (1, 16, false, true),
+            (0, 16, false, false),
+            (1, 20, false, false),
+            (1, 16, true, false),
+        ] {
+            let s = State {
+                color: [0x3f10013f, 0x100000],
+                clip: [0x2d000000, 0x5003c0],
+                mode: [0x2f000000, mode],
+                ..Default::default()
+            };
+            let mut capture = RdpCapture::default();
+            for _ in 0..20 {
+                capture.commands.push(&[
+                    0x098003c0,
+                    0x03c00000,
+                    0,
+                    0,
+                    0,
+                    0,
+                    320 << 16,
+                    0,
+                    0,
+                    slope,
+                    0,
+                    0,
+                ]);
+            }
+            capture.commands.push(&[0x29000000, 0]);
+            capture.commands.push(&[0x24280100, 0, 0, 0x4000400]);
+            capture.commands.push(&[0x29000000, 0]);
+            capture.commands.push(&[0x24280100, 0, 0, 0x4000400]);
+            let mut marks = [false; 24];
+            marks[..20].fill(marked);
+            let keep = backdrops(&capture, &marks, s, &mut Backdrop::default());
+            assert_eq!(keep[21], expected);
+            assert!(!keep[23]);
+        }
     }
 
     #[test]
