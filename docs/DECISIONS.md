@@ -359,10 +359,10 @@ On January 1, 2027 the owner clarified, as [recorded on #4](https://github.com/b
 
 - **A hybrid is an acceptable successful end state.** Developer-maintained adaptations, including
   title- and revision-specific ones, are legitimate ways to deliver useful capabilities through
-  shared machinery. Reusable understanding and the catalogue goal stay the aim. The player's side
-  is as stated above: supply the ROM and play, without managing annotations or separate ports.
+  shared machinery. Reusable understanding and the game-catalog goal stay the aim. The player's
+  side is as stated above: supply the ROM and play, without managing annotations or separate ports.
 - **Publication follows the content.** When a proposed adaptation contains material that
-  [D33's publication rule](#d33-delivery-boundaries) restricts, its publication is resolved
+  [D33's publication rule](#d33-delivery-boundaries) restricts, its publication must be resolved
   before it ships. An adaptation is not automatically such an artifact. An authored shared fix,
   scoped integration knowledge, information derived privately on the user's machine and a
   distributed game-derived payload are different cases. Assess the actual content and
@@ -374,16 +374,22 @@ On January 1, 2027 the owner clarified, as [recorded on #4](https://github.com/b
   [G3](EXECUTION_STRATEGY.md#capability-levels). It can still be a useful product result and
   evidence that shared machinery reduces the work needed for another game. Record what was
   reused, what had to be added, and the material validation and maintenance work. The number
-  of adaptations is neither a success threshold nor a limit.
+  of adaptations alone is neither a success threshold nor a limit.
 - **Adoption.** Tradeoffs are addressed when there is a concrete candidate. If useful scoped
   delivery is held up by an existing condition, bring the evidence and the proposed change to
   the owner, and do not treat the condition as permanently unquestionable. A separate optimized
   execution contract remains available when a specific benefit justifies it and the supported
   behavior is understood.
 
+Kept: reliable ordinary saves and progression, correctness within the declared scope, honest
+applicability, a useful ordinary execution path, and visible counts of manual work and
+maintenance.
+
 This adds no experiment approval, no arbitrary limit and no requirement to demonstrate broad
-transfer before a useful improvement. Unchanged: [D33](#d33-delivery-boundaries)'s publication
-rule, [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults.
+transfer before every useful improvement. Unchanged: [D33](#d33-delivery-boundaries)'s publication
+rule, [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults. The
+[product roadmap](PRODUCT_ROADMAP.md)'s row that leaves per-title default fidelity workarounds
+unsupported is unchanged too: a fault in ordinary execution is still diagnosed as a defect.
 
 ## D30 delivery boundaries
 
