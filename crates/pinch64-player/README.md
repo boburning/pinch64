@@ -902,6 +902,7 @@ changing any paced request count.
   idle time fall outside these totals. On a Steam Deck with external
   power, waits in the ten seconds after a late step keep the processor
   busy so that its clock stays up. Elsewhere and on battery they sleep.
+  A change of the power source counts within about a second.
 - `late_requests` counts finishes past the cumulative guest deadline.
   `max_late_ns` includes lag before a rebase. Lag beyond sixteen current
   request periods, and never beyond 267 ms, resets the schedule and

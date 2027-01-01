@@ -6108,6 +6108,11 @@ impl Active {
         }
         end + decision.delay
     }
+
+    /// Whether the wait that begins now, for the next step, is without sleep.
+    fn waits_awake(&mut self, now: Instant) -> bool {
+        !self.unpaced_deadline && self.awake.holds(now)
+    }
 }
 
 // Roughly one second of NTSC play. Count steps even when no field arrives.
@@ -6269,16 +6274,16 @@ fn run(
             // A control already waiting always takes precedence over stepping.
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
-            // What applies depends on the mode that set the deadline.
-            let paced = !active.as_ref().is_some_and(|game| game.unpaced_deadline);
-            let awake = paced && active.as_ref().is_some_and(|game| game.awake.holds(start));
+            let awake =
+                !wait.is_zero() && active.as_mut().is_some_and(|game| game.waits_awake(start));
             let received = if awake {
                 awake::receive(requests, deadline)
             } else {
                 requests.recv_timeout(wait)
             };
-            // Paced health describes 1x play only.
-            if !wait.is_zero() && paced {
+            // Account the wait by the mode that set its deadline. Paced
+            // health describes 1x play only.
+            if !wait.is_zero() && !active.as_ref().is_some_and(|game| game.unpaced_deadline) {
                 let elapsed = start.elapsed();
                 exchange
                     .output

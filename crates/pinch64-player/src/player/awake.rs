@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 /// How long to wait awake after the latest late step. Heavy stretches follow
 /// one another within seconds.
 const HOLD: Duration = Duration::from_secs(10);
+/// How long external power is taken to last. To look asks the firmware, which
+/// takes a moment, so a wait begins with it and not a step that is late.
+const LOOK: Duration = Duration::from_secs(1);
 /// The two models of the Steam Deck, as their firmware names them.
 const DECKS: [&str; 2] = ["Jupiter", "Galileo"];
 
@@ -33,7 +36,7 @@ impl Awake {
         Self::with(Path::new("/sys/class"))
     }
 
-    fn with(devices: &Path) -> Self {
+    pub(super) fn with(devices: &Path) -> Self {
         let model = fs::read_to_string(devices.join("dmi/id/product_name"));
         let deck = model.is_ok_and(|model| DECKS.contains(&model.trim()));
         Self {
@@ -45,20 +48,26 @@ impl Awake {
 
     /// A step at ordinary speed ended late.
     pub(super) fn late(&mut self, now: Instant) {
-        let Some(devices) = &self.devices else { return };
         self.late = Some(now);
-        // The firmware answers, which takes a moment.
-        let known = |&(_, at): &(bool, Instant)| now.saturating_duration_since(at) < HOLD;
-        if !self.power.as_ref().is_some_and(known) {
-            self.power = Some((has_external_power(devices), now));
-        }
     }
 
-    pub(super) fn holds(&self, now: Instant) -> bool {
-        self.power.is_some_and(|(external, _)| external)
-            && self
-                .late
-                .is_some_and(|late| now.saturating_duration_since(late) < HOLD)
+    /// Whether a wait that begins now is without sleep.
+    pub(super) fn holds(&mut self, now: Instant) -> bool {
+        let within = |at: Instant, time| now.saturating_duration_since(at) < time;
+        let Some(devices) = &self.devices else {
+            return false;
+        };
+        if !self.late.is_some_and(|late| within(late, HOLD)) {
+            return false;
+        }
+        match self.power {
+            Some((external, at)) if within(at, LOOK) => external,
+            _ => {
+                let external = has_external_power(devices);
+                self.power = Some((external, now));
+                external
+            }
+        }
     }
 }
 
@@ -95,11 +104,14 @@ pub(super) fn receive(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn device(model: &str, supplies: &[(&str, &str, &str)]) -> tempfile::TempDir {
+    pub(in super::super) fn device(
+        model: &str,
+        supplies: &[(&str, &str, &str)],
+    ) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let write = |path: &str, text: &str| {
             let path = root.path().join(path);
@@ -151,15 +163,17 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_power_counts_while_steps_stay_late() {
+    fn a_change_of_power_counts_within_a_second() {
         let root = device("Galileo", &[("ACAD", "Mains", "1")]);
         let online = root.path().join("power_supply/ACAD/online");
         let mut awake = Awake::with(root.path());
         let start = Instant::now();
         awake.late(start);
-        for (after, text, holds) in [(HOLD, "0\n", false), (2 * HOLD, "1\n", true)] {
+        assert!(awake.holds(start));
+        for (after, text, holds) in [(LOOK, "0\n", false), (2 * LOOK, "1\n", true)] {
             fs::write(&online, text).unwrap();
-            awake.late(start + after);
+            // A late step just before does not put off the look.
+            awake.late(start + after - Duration::from_millis(1));
             assert_eq!(awake.holds(start + after), holds);
         }
     }

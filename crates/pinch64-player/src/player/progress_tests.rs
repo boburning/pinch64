@@ -113,7 +113,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         slow: false,
         unpaced_deadline: false,
         repaying: false,
-        awake: awake::Awake::new(),
+        // As on no Steam Deck, wherever this runs.
+        awake: awake::Awake::with(Path::new("")),
         repeats: Default::default(),
         save_blocked: false,
         conflicts: 0,
@@ -139,6 +140,25 @@ fn observed_rsp_follows_the_machine_across_timeline_changes() {
         assert_eq!(player.observe(false).native_rsp, Some(enabled));
     }
     player.finish().unwrap();
+}
+
+#[test]
+fn only_ordinary_speed_waits_without_sleep_after_a_late_step() {
+    let scratch = Scratch::new("awake");
+    let deck = awake::tests::device("Jupiter", &[("ACAD", "Mains", "1")]);
+    let exchange = Exchange::default();
+    let mut active = flash_guest(&scratch.0, 0xff);
+    active.awake = awake::Awake::with(deck.path());
+    assert!(!active.waits_awake(Instant::now()));
+    active.pacer = Pacer::new(60.0);
+    std::thread::sleep(Duration::from_millis(50));
+    exchange.speed.lock().unwrap().fast_limit = 200;
+    for (fast, slow) in [(false, false), (false, true), (true, false), (false, false)] {
+        exchange.fast_forward.store(fast, Ordering::Relaxed);
+        exchange.slow_motion.store(slow, Ordering::Relaxed);
+        active.step(&exchange, &|| {}, true);
+        assert_eq!(active.waits_awake(Instant::now()), !fast && !slow);
+    }
 }
 
 fn step(active: &mut Active) -> u64 {
