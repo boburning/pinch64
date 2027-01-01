@@ -198,13 +198,13 @@ impl Camera {
     fn compute(&mut self, e: usize, vs: usize, vt: usize, vd: usize, f: u32) {
         let lanes = &mut self.vector.registers;
         let source = lanes[vt];
-        let selected = |i: usize| {
-            source[match e {
-                0 | 1 => i,
-                2 | 3 => (i & 6) | (e & 1),
-                4..=7 => (i & 4) | (e & 3),
-                _ => e & 7,
-            }]
+        // Decode the broadcast once per vector. All eight dependency
+        // masks travel together, including partial-byte load results.
+        let selected = || match e {
+            0 | 1 => source,
+            2 | 3 => std::array::from_fn(|i| source[(i & 6) | (e & 1)]),
+            4..=7 => std::array::from_fn(|i| source[(i & 4) | (e & 3)]),
+            _ => [source[e & 7]; 8],
         };
         let [high, middle, low] = &mut self.accumulator;
         match f {
@@ -218,7 +218,7 @@ impl Camera {
                 }
             }
             0x30..=0x36 => {
-                *low = std::array::from_fn(selected);
+                *low = selected();
                 let lane = vs & 7;
                 let input = source[e & 7];
                 lanes[vd][lane] = match f {
@@ -235,43 +235,37 @@ impl Camera {
                 };
             }
             _ => {
-                let result = std::array::from_fn(|i| {
-                    let mask = lanes[vs][i] | selected(i);
+                let right = selected();
+                let mask = std::array::from_fn(|i| lanes[vs][i] | right[i]);
+                if f <= 15 {
+                    // Products replace the accumulator, multiply-adds
+                    // depend on its earlier slices and carry between them.
+                    let combined = match f {
+                        0x0b => std::array::from_fn(|i| high[i] | middle[i] | low[i]),
+                        2 | 8..=15 => {
+                            std::array::from_fn(|i| mask[i] | high[i] | middle[i] | low[i])
+                        }
+                        _ => mask,
+                    };
+                    *high = if f == 4 { [0; 8] } else { combined };
+                    *middle = *high;
                     match f {
-                        0..=15 => {
-                            // Products replace the accumulator, multiply-adds
-                            // depend on its earlier slices and carry between them.
-                            let old = high[i] | middle[i] | low[i];
-                            let combined = if f == 0x0b {
-                                old
-                            } else if f == 2 || f >= 8 {
-                                mask | old
-                            } else {
-                                mask
-                            };
-                            high[i] = if f == 4 { 0 } else { combined };
-                            middle[i] = high[i];
-                            low[i] = match f {
-                                3 | 7 => 0,
-                                0x0b | 0x0f => low[i],
-                                _ => combined,
-                            };
-                            combined
-                        }
-                        _ => {
-                            low[i] = if f == 0x2c && vs == vt && e <= 1 {
-                                0
-                            } else {
-                                mask
-                            };
-                            match f {
-                                0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => 0,
-                                _ => low[i],
-                            }
-                        }
+                        3 | 7 => *low = [0; 8],
+                        0x0b | 0x0f => {}
+                        _ => *low = combined,
                     }
-                });
-                lanes[vd] = result;
+                    lanes[vd] = combined;
+                } else {
+                    *low = if f == 0x2c && vs == vt && e <= 1 {
+                        [0; 8]
+                    } else {
+                        mask
+                    };
+                    lanes[vd] = match f {
+                        0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => [0; 8],
+                        _ => *low,
+                    };
+                }
             }
         }
     }
@@ -292,6 +286,79 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vector_masks_follow_each_lane_even_when_registers_alias() {
+        let mut c = Camera::default();
+        for e in 0..16 {
+            for f in 0..64 {
+                if matches!(f, 0x1d | 0x37 | 0x3f) {
+                    continue;
+                }
+                for (vs, vt, vd) in [(1, 2, 3), (1, 2, 2), (1, 2, 1), (1, 1, 1)] {
+                    let regs = &mut c.vector.registers;
+                    regs[1] = [1, 2, 4, 8, 16, 32, 64, 128];
+                    regs[2] = [0xff00, 0x00ff, 0, 1, 2, 4, 8, 16];
+                    regs[3] = [7; 8];
+                    let (a, b, old) = (regs[vs], regs[vt], regs[vd]);
+                    c.accumulator = [[0x100; 8], [0x200; 8], [0x400; 8]];
+                    c.pending_high = 0x800;
+                    c.divider = 0x1000;
+                    c.compute(e, vs, vt, vd, f);
+                    for i in 0..8 {
+                        let selected = b[match e {
+                            0 | 1 => i,
+                            2 | 3 => 2 * (i / 2) + e % 2,
+                            4..=7 => 4 * (i / 4) + e % 4,
+                            _ => e - 8,
+                        }];
+                        let mask = a[i] | selected;
+                        let (result, h, m, l) = match f {
+                            0x30..=0x36 => {
+                                let value = match f {
+                                    0x33 => selected,
+                                    0x32 | 0x36 => 0x1000,
+                                    0x31 | 0x35 => 0x800 | b[e % 8],
+                                    _ => b[e % 8],
+                                };
+                                (if i == vs { value } else { old[i] }, 0x100, 0x200, selected)
+                            }
+                            0..=15 => {
+                                let v = match f {
+                                    0x0b => 0x700,
+                                    2 | 8..=15 => 0x700 | mask,
+                                    _ => mask,
+                                };
+                                let hi = if f == 4 { 0 } else { v };
+                                (
+                                    v,
+                                    hi,
+                                    hi,
+                                    match f {
+                                        3 | 7 => 0,
+                                        11 | 15 => 0x400,
+                                        _ => v,
+                                    },
+                                )
+                            }
+                            _ => {
+                                let lo = if f == 0x2c && vs == vt && e < 2 {
+                                    0
+                                } else {
+                                    mask
+                                };
+                                let zero =
+                                    matches!(f,0x12|0x16..=0x1c|0x1e|0x1f|0x2e|0x2f|0x38..=0x3e);
+                                (if zero { 0 } else { lo }, 0x100, 0x200, lo)
+                            }
+                        };
+                        assert_eq!(c.vector.registers[vd][i], result, "f={f} e={e} lane={i}");
+                        assert_eq!(c.accumulator.map(|part| part[i]), [h, m, l]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn checkpoints_share_the_index_until_the_first_changed_dma() {
         let mut c = Camera::default();
