@@ -156,6 +156,9 @@ impl State {
         let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
         let y = |word: u32| (word as i32) << 18 >> 18;
         let (first, last) = (y(c[1]), y(c[0]));
+        if right <= left {
+            return false;
+        }
         let wide = right.min(r) - left.max(l);
         let tall = last.min(bottom) - first.max(top);
         wide > 0
@@ -1666,6 +1669,7 @@ mod tests {
                 0,
             ]
         };
+        assert!(!s.shade_corner(&part(0, 320, 32, 32)));
         assert!(s.shade_corner(&part(0, 320, 0, 16)));
         assert!(s.shade_corner(&part(0, 40, 0, 960)));
         assert!(s.shade_corner(&part(100, 320, 80, 960)));
