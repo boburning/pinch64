@@ -88,6 +88,7 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                     sha256,
                     has_save: true,
                     uses_rumble: false,
+                    pak_extras: false,
                 },
                 free,
             )
@@ -97,6 +98,7 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                 sha256: image,
                 has_save: true,
                 uses_rumble: false,
+                pak_extras: false,
             },
             [true; 4],
         );

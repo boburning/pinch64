@@ -425,6 +425,8 @@ mod tests {
                     sha256,
                     has_save,
                     uses_rumble,
+                    // Extras stay with solo play, so rooms keep their Paks.
+                    pak_extras: true,
                 })
             };
             assert!(needs([0; 32], false));

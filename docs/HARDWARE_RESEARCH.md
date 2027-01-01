@@ -111,21 +111,37 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   fields, no image of 98 US retail games with a cartridge save halted, and 95
   went on past startup. Two games stop at a Pak error (header IDs `NBC` and
   `NCU`), and one never shows a picture (`NKI`). All three start with an
-  empty slot.
+  empty slot, and `NCU` also with a Controller Pak.
 - **Known rumble.** Auto uses the header IDs that ares v134 marks with both a
   save chip and a Rumble Pak
   ([table](../crates/pinch64-host/src/rumble_games.rs)). None of the three
   above is among them. 35 Japanese and European images from the table also
   went on with a Rumble Pak, for 1,200 fields. The Mupen64Plus game database agrees for each of the
-  titles that match by name, about 100. An ID outside the table leaves the
-  slot empty.
+  titles that match by name, about 100. An ID outside the table gets
+  no Rumble Pak.
 - **Progress on the Pak.** That ares file marks 60 header IDs with both a
   save chip and a Controller Pak. One image of each was started with an empty
   slot, and 11 said that they can't save without a Controller Pak. Some do so
   with a Rumble Pak too. The save chip then holds only smaller data. Auto treats them as games with no save and gives them a
   Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
-  `NRA`, `NS3` and `NWQ`. A game that loses only extras, such as ghosts, isn't
-  listed. A game that says so later than 1,500 fields in would be missed.
+  `NRA`, `NS3` and `NWQ`. A game that says so later than 1,500 fields in would
+  be missed.
+- **Extras on the Pak.** The other 26 IDs with both can have an empty slot,
+  because no rumble is known for them or for some of their releases. On
+  `f771db6f`, headless, Fast, 8 MiB, 43 images of them ran for 4,801 fields
+  with an empty slot and with a formatted card, twice with different scripted
+  input. None halted, and all kept reading the controller. A Pak can still
+  hide progress: `NBC` offers its one cartridge save without a Pak, and with
+  one only the four files on the card. So one image of each of 24 IDs then ran
+  for 1,501 fields each way, 5 from an existing save and 19 from the save that
+  its own scripted run left. Two of those were still erased, and several held
+  little more than a header. `NB6`, `NBM`, `NCU`, `NDA`, `NKT`, `NSI` and
+  `NWR` showed their progress with a card in the slot as well. Auto gives them
+  their own Controller Pak. `NCU` first asks to create its note. For the
+  others no progress was seen either way, often because the save held none, so
+  their slot stays empty. Other releases of the seven weren't checked this
+  way. That a game uses a Controller Pak comes from the ares file. Storing an
+  extra and reading it back wasn't checked.
 - **Changed medium.** Some patches change the ID's first character from `N` to
   `C`. An unlisted `C` ID uses the save chip, accessory and clock facts of its
   `N` ID (`CartridgeImage::board_id`). `CP2` and `CPS` are listed, because
@@ -145,7 +161,8 @@ unknown digest, give port 1 a Controller Pak if [the game has no save on a
 cartridge](#games-with-no-cartridge-save) or disk, or [can't save its progress
 there](#games-with-a-cartridge-save). If it has one, give port 1 a
 Rumble Pak only when its header ID is [known to use
-one](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
+one](#games-with-a-cartridge-save), or else a Controller Pak only when the ID
+is [listed for extras](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
 empty. Host vibration is a separate output route.
 Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 

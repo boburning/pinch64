@@ -126,7 +126,8 @@ document.
 The normalized cartridge digest selects the private `.sav` file for
 the cartridge board. Independently, `AutoPak::at_launch` selects a
 dedicated port 1 Controller Pak for `ControllerSave` or `PossibleSave`.
-Some games need both. The `.mpk` holds the raw 32 KiB card. Its `.owner`
+Some games need both, and a few only keep extras on the card. In each case
+the game doesn't open if the card can't be opened or created. The `.mpk` holds the raw 32 KiB card. Its `.owner`
 binds the digest and card ID using the desktop player's `GameCardOwner`
 format. Only a new card gets a fresh serial. An interrupted creation
 can finish binding an untouched, freshly formatted card without history.

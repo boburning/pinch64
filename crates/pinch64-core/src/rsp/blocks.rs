@@ -350,7 +350,6 @@ impl Entry {
 }
 
 /// A word the generated code hands back to the core, in program order.
-#[derive(Clone, Copy)]
 enum Call {
     /// Vector compute, which touches only the vector unit.
     Compute(fn(&mut VectorUnit, u32) -> bool, u32),
@@ -360,8 +359,8 @@ enum Call {
     Move(u32),
     /// A local COP0 move with RT's value.
     Control(u32),
-    /// Propagate the decoded word's camera dependencies before it runs.
-    Camera(u32),
+    /// A group of shadow operations with at most one address, at the start.
+    Camera(Box<[u32]>),
 }
 
 /// What a block's calls reach: the vector unit, SP memory and the SP registers
@@ -382,12 +381,11 @@ impl Host for BlockHost<'_> {
 
     fn call(&mut self, calls: &Vec<Call>, index: u32, operand: u32) -> u32 {
         match calls[index as usize] {
-            Call::Camera(word) => {
-                self.memory
-                    .camera
-                    .as_mut()
-                    .expect("camera plan")
-                    .step(word, operand);
+            Call::Camera(ref words) => {
+                let camera = self.memory.camera.as_mut().expect("camera plan");
+                for &word in words {
+                    camera.step(word, operand);
+                }
                 0
             }
             Call::Compute(function, word) => {
@@ -577,7 +575,7 @@ impl Code {
 
     /// Run this first plan from now on.
     fn start_with(&mut self, plan: Plan) {
-        let improves = |&call: &Call| match call {
+        let improves = |call: &Call| match *call {
             Call::Compute(_, word) => computation(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
@@ -1098,14 +1096,10 @@ impl Plan {
         let mut segments = Vec::new();
         // The end of the segment, once its branch or jump has been seen.
         let mut end = words.len();
+        let (mut first, mut at) = (0, 0);
         for (index, (word_pc, word)) in addresses(pc, words).enumerate() {
-            if camera {
-                operations.push(Operation::Call {
-                    index: calls.len() as u32,
-                    input: ((word >> 21) & 31) as u8,
-                    output: 0,
-                });
-                calls.push(Call::Camera(word));
+            if camera && index == first {
+                at = operations.len();
             }
             let before = operations.len();
             match decode(word, word_pc, &mut operations) {
@@ -1176,7 +1170,29 @@ impl Plan {
                 Word::Stop => unreachable!("a covered word"),
             }
             work.words += 1;
-            if index + 1 == end {
+            // Shadow arithmetic reads only shadow registers, so run it
+            // together before the corresponding guest operations. A load
+            // or store needs the real base as of that instruction. Start
+            // a new group there, and never cross a possible block exit.
+            let boundary = index + 1 == end;
+            if camera && (boundary || words[index + 1] >> 26 >= 0x20) {
+                let base = if words[first] >> 26 >= 0x20 {
+                    ((words[first] >> 21) & 31) as u8
+                } else {
+                    0
+                };
+                operations.insert(
+                    at,
+                    Operation::Call {
+                        index: calls.len() as u32,
+                        input: base,
+                        output: 0,
+                    },
+                );
+                calls.push(Call::Camera(words[first..=index].into()));
+                first = index + 1;
+            }
+            if boundary {
                 segments.push(work);
                 if end < words.len() {
                     operations.push(Operation::Boundary { needs: 0 });
@@ -1564,7 +1580,7 @@ impl Rsp {
         if !self.may_enter(blocks, available) {
             return None;
         }
-        blocks.select_mode(false, self.memory.camera.is_some());
+        blocks.select_mode(false, self.memory.camera.as_ref().is_some_and(|c| c.live()));
         let mut index = usize::from(self.pc >> 2);
         let generation = self.memory.imem_generation();
         let found = blocks.entries.get_mut(index).and_then(|entries| {
@@ -1672,7 +1688,7 @@ impl Rsp {
         if !self.may_enter(blocks, words) {
             return None;
         }
-        blocks.select_mode(true, self.memory.camera.is_some());
+        blocks.select_mode(true, self.memory.camera.as_ref().is_some_and(|c| c.live()));
         if blocks.compilation.owed() {
             blocks.take_made(false);
         }

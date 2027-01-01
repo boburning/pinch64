@@ -7692,8 +7692,10 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    cartridge or disk, or is known not to keep its progress there, put its own
    Controller Pak in port 1, since a game that keeps progress then has nowhere
    else for it. Otherwise put a Rumble
-   Pak there only if the header ID is on the list of games that use one. Some
-   others stop at a Pak they don't know. Leave the other unassigned slots
+   Pak there only if the header ID is on the list of games that use one, or
+   its own Controller Pak if the ID is on the list of games that keep extras
+   on one. Some others stop at a Pak they don't know, or no longer offer the
+   progress on their cartridge. Leave the other unassigned slots
    empty where no verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
