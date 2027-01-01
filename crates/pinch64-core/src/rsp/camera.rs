@@ -53,21 +53,14 @@ impl Camera {
         self.ram
             .get(&(address >> 12))
             .and_then(|page| page.get(&address))
-            .map_or([0; 8], |(old, mask)| {
-                std::array::from_fn(|i| if data[i] == old[i] { mask[i] } else { 0 })
-            })
+            .map_or(
+                if self.unknown_lists { [255; 8] } else { [0; 8] },
+                |(old, mask)| std::array::from_fn(|i| if data[i] == old[i] { mask[i] } else { 0 }),
+            )
     }
     pub(crate) fn marked(&self, address: u32, xbus: bool, data: [u32; 2]) -> bool {
         if xbus {
             return self.local.read_dmem::<8>(address) != [0; 8];
-        }
-        if self.unknown_lists
-            && !self
-                .ram
-                .get(&(address >> 12))
-                .is_some_and(|p| p.contains_key(&address))
-        {
-            return true;
         }
         self.lookup(
             address,
@@ -292,6 +285,14 @@ mod tests {
         assert!(c.marked(128, false, [0; 2]));
         assert!(c.marked(0, true, [0; 2]));
         c.dma(true, 0, 256, &[0; 8]);
+        assert!(c.marked(0, true, [0; 2]), "XBUS still sees unknown edges");
+        c.dma(false, 0, 128, &[0; 8]);
+        assert!(
+            c.marked(128, false, [0; 2]),
+            "copying a list cannot prove it flat"
+        );
+        c.step(0xac000000, 0); // both halves replaced with known constants
+        c.step(0xac000004, 0);
         c.dma(false, 0, 128, &[0; 8]);
         assert!(!c.marked(128, false, [0; 2]));
     }
