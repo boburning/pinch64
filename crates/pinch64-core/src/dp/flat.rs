@@ -141,6 +141,14 @@ impl State {
             && (x(c[0]) <= x(self.clip[0]) + w / 4 || x(c[1]) + w / 4 >= x(self.clip[1]))
     }
 
+    fn triangle_rows(self, c: &[u32]) -> [u32; 2] {
+        let y = |v: u32| ((v as i32) << 18 >> 18).max(0) as u32;
+        [
+            (y(c[1]).max(self.clip[0] & 4095) + 3) & !3,
+            y(c[0]).min(self.clip[1] & 4095) & !3,
+        ]
+    }
+
     // An oversized translucent shade can be clipped into a fan and
     // published one triangle at a time. Recognize each broad corner
     // piece independently, even before the central triangle arrives.
@@ -227,6 +235,8 @@ pub(super) struct Layer {
     state: State,
     scene: bool,
     synced_scene: bool,
+    // Rows of a screen-wide opaque layer left in place this field.
+    background: Option<[u32; 2]>,
 }
 
 impl Layer {
@@ -243,6 +253,7 @@ impl Layer {
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
         self.pending = Runs::default();
         self.synced_scene = false;
+        self.background = None;
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
         // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
@@ -388,6 +399,9 @@ impl Layer {
             let state = &mut self.state;
             if op(c) == super::SYNC_FULL || (op(c) == 0x3f && state.color != c[..2]) {
                 self.pages.finish(state.width());
+                if op(c) == 0x3f {
+                    self.background = None;
+                }
             }
             if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
@@ -438,6 +452,12 @@ impl Layer {
                 continue;
             }
             if overlay {
+                // A wide gradient already colors the sides. Later
+                // panels should not erase it. A blended fade reading
+                // the old image gives no such evidence.
+                if tri && visible.mode[1] & 0x40 == 0 {
+                    self.background = Some(visible.triangle_rows(c));
+                }
                 out.push(c);
                 continue;
             }
@@ -445,10 +465,11 @@ impl Layer {
             if tri {
                 menu.runs = Runs::default();
                 if !self.scene && !self.synced_scene && op(c) & 1 == 0 && visible.cycle() < 2 {
-                    let signed_y = |v: u32| ((v as i32) << 18 >> 18).max(0) as u32;
-                    let top = (signed_y(c[1]).max(visible.clip[0] & 4095) + 3) & !3;
-                    let bottom = signed_y(c[0]).min(visible.clip[1] & 4095) & !3;
-                    if bottom > top {
+                    let [top, bottom] = visible.triangle_rows(c);
+                    let backed = self
+                        .background
+                        .is_some_and(|[a, b]| a <= top && bottom <= b);
+                    if bottom > top && !backed {
                         let (l, r) = triangle_extent(c, top as i32, bottom as i32);
                         let strip = Strip {
                             rows: [top, bottom],
@@ -475,6 +496,7 @@ impl Layer {
                 {
                     if op(c) == 0x36 && spans {
                         self.synced_scene = false;
+                        self.background = None;
                         menu = Menu::default();
                     }
                     out.push(c);
@@ -1647,6 +1669,53 @@ mod tests {
             .map(|c| (c[1] & 4095, (c[0] & 4095) + 4))
             .collect();
         assert_eq!(rows, [(260, 512); 2]);
+    }
+
+    #[test]
+    fn panel_preserves_opaque_sides_but_a_fade_needs_bars() {
+        for (mode, switch, expected) in [(0x4000, false, 0), (0x4040, false, 2), (0x4000, true, 2)]
+        {
+            let mut layer = Layer::default();
+            let mut capture = RdpCapture::default();
+            for origin in [0x100000, 0x200000] {
+                layer.screens.push_front(Screen {
+                    origin,
+                    width: 320,
+                    columns: 320,
+                    size: 2,
+                    rows: 240,
+                    changes: 0,
+                    idle: 0,
+                });
+            }
+            for c in [
+                [0x3f10013f, 0x100000],
+                [0x2d000000, 0x5003c0],
+                [0x37000000, 0],
+                [0x2f000000, mode],
+            ] {
+                capture.commands.push(&c);
+            }
+            capture
+                .commands
+                .push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+            layer.camera = vec![false; 5];
+            layer.reshape(&mut capture, &Default::default());
+            let mut panel = RdpCapture::default();
+            if switch {
+                panel.commands.push(&[0x3f10013f, 0x200000]);
+            }
+            panel.commands.push(&[0x2f000000, 0x4040]);
+            panel
+                .commands
+                .push(&[0x08800200, 0x02000100, 0, 0, 0, 0, 320 << 16, 0]);
+            layer.camera = vec![false; panel.commands.len()];
+            layer.reshape(&mut panel, &Default::default());
+            assert_eq!(
+                panel.commands.iter().filter(|c| op(c) == 0x36).count(),
+                expected
+            );
+        }
     }
 
     #[test]
