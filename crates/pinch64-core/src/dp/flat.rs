@@ -2129,7 +2129,7 @@ mod tests {
         let stride = 1248;
         let a = 0x100000;
         let mut layer = Layer::default();
-        let mut show = |layer: &mut Layer, origin, end| {
+        let mut show = |layer: &mut Layer, origin, end: u32| {
             vi[1] = origin;
             vi[10] = (34 << 16) | end;
             layer.shown(vi, 8 << 20);
