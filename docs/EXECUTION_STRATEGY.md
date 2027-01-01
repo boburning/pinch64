@@ -262,6 +262,8 @@ the same either way.
   only when the generation changes. A chain then takes each next block from
   the table. When a content is new, a start first looks for compiled code
   whose words it holds, because some programs load with changing unused words.
+  A block may start at the first word of a local window, which is often inside
+  a longer block that the last window could not finish, and after each jump.
   Pipeline variants share code. The exact engine compiles it the first time
   a block fits in a window. The fast engine leaves a block's first 1,024
   starts to the interpreter, because new microcode can bring over a hundred

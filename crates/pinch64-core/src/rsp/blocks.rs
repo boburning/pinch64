@@ -45,7 +45,7 @@ use pinch64_native::rsp::{
 
 /// Words a block may hold before it ends at the next word. A branch or
 /// jump found at this bound still takes its delay slot along.
-pub(super) const MAX_WORDS: usize = 48;
+const MAX_WORDS: usize = 48;
 /// The same bound on the fast engine once a block goes on past a branch.
 const MAX_UNTIMED_WORDS: usize = 64;
 /// Shorter runs stay in the interpreter, where a call would cost more.
