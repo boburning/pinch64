@@ -235,7 +235,7 @@ pub(super) struct Layer {
     state: State,
     scene: bool,
     synced_scene: bool,
-    // Rows of a screen-wide opaque layer left in place this field.
+    // Rows of a screen-wide opaque layer left in place on this image.
     background: Option<[u32; 2]>,
 }
 
@@ -252,8 +252,6 @@ impl Layer {
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
         self.pending = Runs::default();
-        self.synced_scene = false;
-        self.background = None;
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
         // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
@@ -305,6 +303,8 @@ impl Layer {
             || columns + 1 < width
             || origin + (rows + bias / 1024) * width * (1 << (size - 1)) > ram as u32
         {
+            self.synced_scene = false;
+            self.background = None;
             self.screens.clear();
             self.backdrop = Backdrop::default();
             self.pages = Pages::default();
@@ -352,6 +352,20 @@ impl Layer {
             }
             known.changes < 8 && known.idle < 300
         });
+        // A scan of the front buffer can fall between a scene's fence
+        // and its panel in the back buffer. Keep these hints only while
+        // that other image remains known. Allow the four rows accepted
+        // by visible() and one more for the second interlaced field.
+        let drawn = self.state.color[1] & 0xffffff;
+        if screen.origin.abs_diff(drawn) <= 5 * stride
+            || !self
+                .screens
+                .iter()
+                .any(|s| s.origin.abs_diff(drawn) <= 4 * stride)
+        {
+            self.synced_scene = false;
+            self.background = None;
+        }
         if paired {
             let Some(other) = previous else { return };
             let first = other.screen;
@@ -424,7 +438,7 @@ impl Layer {
             }
             if op(c) == super::SYNC_FULL {
                 // Edge masks can be submitted after the camera's fence.
-                // Never carry this hint past another fence, scan or clear.
+                // Never carry this hint past another fence, display of this image or clear.
                 self.synced_scene = self.scene;
                 self.scene = false;
             }
@@ -1715,6 +1729,54 @@ mod tests {
                 panel.commands.iter().filter(|c| op(c) == 0x36).count(),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn only_showing_the_drawn_image_retires_scene_and_background_hints() {
+        for camera in [true, false] {
+            for (origin, expected) in [(0x200000, 0), (0x100000, 2), (0x100000 + 4 * 640, 2)] {
+                let mut layer = Layer::default();
+                let mut vi = [0; 14];
+                vi[0] = 2;
+                vi[1] = 0x100000;
+                vi[2] = 320;
+                vi[9] = (108 << 16) | 748;
+                vi[10] = (34 << 16) | 514;
+                vi[12] = 512;
+                vi[13] = 1024;
+                layer.shown(vi, 8 << 20);
+                let mut capture = RdpCapture::default();
+                for c in [
+                    [0x3f10013f, vi[1]],
+                    [0x2d000000, 0x5003c0],
+                    [0x37000000, 0],
+                    [0x2f000000, 0x4000],
+                ] {
+                    capture.commands.push(&c);
+                }
+                capture
+                    .commands
+                    .push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+                capture.commands.push(&[0x29000000, 0]);
+                layer.camera = vec![false; 6];
+                layer.camera[4] = camera;
+                layer.reshape(&mut capture, &Default::default());
+                vi[1] = origin;
+                layer.shown(vi, 8 << 20);
+                let mut panel = RdpCapture::default();
+                panel.commands.push(&[0x2f000000, 0x4040]);
+                panel
+                    .commands
+                    .push(&[0x08800200, 0x02000100, 0, 0, 0, 0, 320 << 16, 0]);
+                layer.camera = vec![false; 2];
+                layer.reshape(&mut panel, &Default::default());
+                assert_eq!(
+                    panel.commands.iter().filter(|c| op(c) == 0x36).count(),
+                    expected,
+                    "camera={camera} origin={origin}"
+                );
+            }
         }
     }
 
