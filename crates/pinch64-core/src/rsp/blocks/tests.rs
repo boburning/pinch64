@@ -2733,3 +2733,67 @@ fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
     }
     assert!(blocks.stats().segment_calls > 0);
 }
+
+#[test]
+fn camera_groups_stop_at_address_reads_and_exits() {
+    use super::{Call, Plan};
+    // A taken branch executes its delay slot but not the next segment.
+    let words = [
+        0x8c010000, 0x000109c0, 0x24220010, 0xac410000, 0x10000002, 0, 0x24220020, 0xac410000, 0,
+    ];
+    for promote in [false, true] {
+        let groups = |camera| {
+            let plan = Plan::lower(0, &words, promote, camera).unwrap();
+            plan.calls
+                .into_iter()
+                .filter_map(|c| match c {
+                    Call::Camera(group) => Some(group.into_vec()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(groups(false).is_empty());
+        assert_eq!(
+            groups(true),
+            [
+                words[..3].to_vec(),
+                words[3..6].to_vec(),
+                words[6..7].to_vec(),
+                words[7..].to_vec()
+            ]
+        );
+    }
+}
+
+#[test]
+fn first_projection_replaces_an_unmarked_plan_at_the_same_pc() {
+    let mut rsp = Rsp::default();
+    // Copy the first word of a projection to a separate DMEM slot.
+    let words = [0x8c010000, 0x24220080, 0xac410000, 0, 0, 0, 0, 0, BREAK];
+    for (index, word) in words.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x04001000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    rsp.track_camera(true, false);
+    assert!(rsp.write_reg(PhysicalAddress(0x04040010), 1));
+    let mut blocks = enabled();
+    blocks.compile_in_place();
+    for active in [false, true] {
+        if active {
+            rsp.memory.camera.as_mut().unwrap().projection(0);
+        }
+        for _ in 0..2 {
+            rsp.pc = 0;
+            assert_eq!(rsp.run_untimed(8, true, &mut blocks), 8);
+        }
+        assert_eq!(blocks.camera, active);
+        assert_eq!(
+            rsp.memory
+                .camera
+                .as_ref()
+                .unwrap()
+                .marked(128, true, [0; 2]),
+            active
+        );
+    }
+}

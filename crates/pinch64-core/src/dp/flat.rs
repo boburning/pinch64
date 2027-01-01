@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 struct Screen {
     origin: u32,
     width: u32,
+    columns: u32,
     size: u32,
     rows: u32,
 }
@@ -65,6 +66,36 @@ impl State {
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
+    /// A fade is often two blended, untextured triangles, each reaching
+    /// all four edges. Moving them leaves the previous scene at the sides.
+    /// A thin vertical mask over a scene must stay on its original edge too.
+    fn screen_overlay(self, c: &[u32], scene: bool) -> bool {
+        let top = self.clip[0] & 4095;
+        let bottom = self.clip[1] & 4095;
+        let w = self.width();
+        // Require a screen-sized window, not just a clipped HUD element.
+        if bottom - top < 2 * w || x(self.clip[0]) > w / 5 || x(self.clip[1]) < 4 * w - w / 5 {
+            return false;
+        }
+        // The frame can include a top and bottom border. Match the active
+        // picture even when the fade stops at those borders.
+        let margin = (bottom - top) / 10;
+        if matches!(op(c), 8 | 9 | 12 | 13) && self.mode[1] & 0x4000 != 0 {
+            let y = |v: u32| (v as i32) << 18 >> 18;
+            let left = (c[2] as i32).min(c[4] as i32) >> 16;
+            let right = (c[2] as i32).max(c[4] as i32) >> 16;
+            return left <= (w / 20) as i32
+                && right >= (w - w / 20) as i32
+                && y(c[1]) <= (top + margin) as i32
+                && y(c[0]) >= (bottom - margin) as i32;
+        }
+        scene
+            && matches!(op(c), 0x24 | 0x25 | 0x36)
+            && (c[1] & 4095) <= top + margin
+            && (c[0] & 4095) >= bottom - margin
+            && (x(c[0]) <= w / 4 || x(c[1]) >= 4 * w - w / 4)
+    }
+
     /// A game may draw 240 lines but scan just the middle 237.
     /// Intersect with the observed rows before emitting *any* drawing.
     /// Never move a depth write or use width alone to identify a target.
@@ -99,7 +130,11 @@ impl State {
                 return None;
             }
             self.clip[0] = (self.clip[0] & !4095) | top;
-            self.clip[1] = (self.clip[1] & !4095) | bottom;
+            let right = x(self.clip[1]).min(4 * s.columns);
+            if right <= x(self.clip[0]) {
+                return None;
+            }
+            self.clip[1] = with_x(self.clip[1] & !4095, right) | bottom;
             return Some(self);
         }
         None
@@ -150,6 +185,10 @@ impl Layer {
                 1 + (bias + (count - 1) * step) / 1024
             }
         };
+        // VI fixed-point scaling can end a column before the stride.
+        // Keep stride for address matching and cap even side fills at
+        // the last pixel actually sampled.
+        let columns = samples(horizontal, vi[12]).min(width);
         let rows = samples(vertical, vi[13]);
         if size < 2
             || origin == 0
@@ -158,7 +197,7 @@ impl Layer {
             || rows == 0
             || h < h_offset
             || v < v_offset
-            || samples(horizontal, vi[12]) < width
+            || columns + 1 < width
             || origin + rows * width * (1 << (size - 1)) > ram as u32
         {
             self.screens.clear();
@@ -176,6 +215,7 @@ impl Layer {
             size,
             origin,
             width,
+            columns,
             rows,
         });
         self.screens.truncate(4);
@@ -213,6 +253,10 @@ impl Layer {
                 out.push(c);
                 continue;
             };
+            if visible.screen_overlay(c, self.scene) {
+                out.push(c);
+                continue;
+            }
             let mut piece = c.to_vec();
             if tri {
                 triangle(&mut piece, w);
@@ -237,6 +281,20 @@ impl Layer {
             out.push(&clip);
             if op(c) == 0x24 && state.cycle() == 2 {
                 copy_scaled(*state, &piece, &mut out);
+            } else if op(c) == 0x24
+                && state.cycle() == 0
+                && state.mode[0] & 0x2c00 == 0x0c00
+                && state.mode[1] & 1 == 0
+                && ((piece[3] >> 16) as i16).unsigned_abs() > 1024
+            {
+                // Point samples skip whole columns when shrinking a bitmap.
+                // Use the configured bilinear filter for this draw only.
+                // Keep hard alpha tests and copy cycles on their own paths.
+                out.push(&[0x27000000, 0]);
+                out.push(&[state.mode[0] | 0x2000, state.mode[1]]);
+                out.push(&piece);
+                out.push(&[0x27000000, 0]);
+                out.push(&state.mode);
             } else {
                 out.push(&piece);
             }
@@ -461,5 +519,88 @@ mod tests {
             layer.shown(vi, 8 << 20);
         }
         assert!(!layer.screens.iter().any(|s| s.origin == 0x100000));
+    }
+
+    #[test]
+    fn short_scanout_keeps_the_last_column_out_of_the_bars() {
+        let mut layer = Layer::default();
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[9] = (124 << 16) | 732;
+        vi[10] = (34 << 16) | 514;
+        vi[12] = 0x21a;
+        vi[13] = 1024;
+        layer.shown(vi, 8 << 20);
+        assert_eq!(layer.screens[0].columns, 319);
+        let mut capture = picture(vi[1]);
+        layer.camera = vec![false; capture.commands.len()];
+        layer.reshape(&mut capture, &Default::default());
+        let end = capture
+            .commands
+            .iter()
+            .filter(|c| op(c) == 0x36)
+            .map(|c| x(c[0]) + 4)
+            .max();
+        assert_eq!(end, Some(319 * 4));
+        vi[9] -= 4;
+        layer.shown(vi, 8 << 20);
+        assert!(layer.screens.is_empty());
+    }
+
+    #[test]
+    fn preserve_full_screen_fades_and_masks_but_move_small_artwork() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0x4000],
+            ..Default::default()
+        };
+        let mut fade = [0x0d8003c0, 0, 320 << 16, 0, 0, 0, 0, 0];
+        assert!(state.screen_overlay(&fade, false));
+        // The same fade inside a border, stopping 16 lines short.
+        fade[0] = 0x0d800380;
+        fade[1] = 32;
+        assert!(state.screen_overlay(&fade, false));
+        fade[0] = 0x0f8003c0;
+        assert!(!state.screen_overlay(&fade, false), "textured");
+        fade[0] = 0x0d800040;
+        assert!(!state.screen_overlay(&fade, true), "shallow");
+        for mask in [[0x24030380, 32], [0x24500380, 0x4d0020]] {
+            assert!(state.screen_overlay(&mask, true));
+            assert!(!state.screen_overlay(&mask, false));
+        }
+        assert!(!state.screen_overlay(&[0x24030080, 0], true));
+    }
+
+    #[test]
+    fn filter_minified_point_samples_without_alpha_test_and_restore_modes() {
+        for (step, alpha, expected) in [(1024, 0, true), (512, 0, false), (1024, 1, false)] {
+            let mode = [0x2f000c00, alpha];
+            let mut layer = Layer::default();
+            layer.screens.push_front(Screen {
+                origin: 0x100000,
+                width: 320,
+                columns: 320,
+                size: 2,
+                rows: 240,
+            });
+            let mut capture = RdpCapture::default();
+            for c in [[0x3f10013f, 0x100000], [0x2d000000, 0x5003c0], mode] {
+                capture.commands.push(&c);
+            }
+            capture
+                .commands
+                .push(&[0x24100040, 0, 0, step << 16 | 1024]);
+            layer.camera = vec![false; 4];
+            layer.reshape(&mut capture, &Default::default());
+            let modes: Vec<_> = capture.commands.iter().filter(|c| op(c) == 0x2f).collect();
+            assert_eq!(modes.len(), if expected { 3 } else { 1 });
+            if expected {
+                assert_eq!(modes[1], [0x2f002c00, 0]);
+                assert_eq!(modes[2], mode);
+            }
+        }
     }
 }

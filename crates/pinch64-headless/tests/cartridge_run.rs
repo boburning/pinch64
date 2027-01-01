@@ -8352,12 +8352,24 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         0,
         512 << 16,
         0,
+        // A one-to-one point-sampled texture becomes minified. The
+        // temporary sample mode must also leave an unseen target alone.
+        0x2f000c00,
+        0x200,
+        0x24300180,
+        0x00100080,
+        0,
+        0x04000400,
         0x29000000,
         0,
     ];
     let scratch = Scratch::new("flat-destination");
-    for shown in [false, true] {
+    for (shown, short) in [(false, false), (true, false), (true, true)] {
         let mut code = video();
+        if short {
+            // A 640-pixel stride with just 639 columns sampled.
+            code.extend(store(0x24, 0x006c_02eb));
+        }
         if !shown {
             code.extend(store(4, FB + 0x80000));
         }
@@ -8366,7 +8378,13 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         code.extend(submit(list.len() as u32));
         code.extend(IDLE);
         let rom = scratch.file(
-            if shown { "shown.z64" } else { "scratch.z64" },
+            if short {
+                "short.z64"
+            } else if shown {
+                "shown.z64"
+            } else {
+                "scratch.z64"
+            },
             &image(&code, &list),
         );
         let args = [
@@ -8380,8 +8398,21 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         ];
         let (status, base) = run_json(&rom, &args);
         assert!(status.status.success(), "{base}");
-        let (status, changed) = run_json(&rom, &[&args[..], &["--flat-shape"]].concat());
+        let mut options = args.to_vec();
+        options.push("--flat-shape");
+        let out = scratch.0.join("short.bin");
+        if short {
+            options.extend(["--memory-out", out.to_str().unwrap()]);
+        }
+        let (status, changed) = run_json(&rom, &options);
         assert!(status.status.success(), "{changed}");
+        if short {
+            let bytes = std::fs::read(out).unwrap();
+            assert_eq!(bytes.len(), 307_200);
+            for line in bytes.chunks_exact(1280) {
+                assert_eq!(&line[1278..], &GREEN.to_be_bytes());
+            }
+        }
         let fills = |report: &Value| {
             report["fields"]
                 .as_array()

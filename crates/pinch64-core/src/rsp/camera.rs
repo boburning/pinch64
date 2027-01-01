@@ -4,11 +4,11 @@
 //! wrapping, transposition and packed stores visit exactly the guest bytes.
 
 use super::{SpLocalMemory, VectorUnit};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-type Page = std::sync::Arc<HashMap<u32, ([u8; 8], [u8; 8])>>;
+type Page = Arc<HashMap<u32, ([u8; 8], [u8; 8])>>;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Camera {
     local: SpLocalMemory,
     vector: VectorUnit,
@@ -20,11 +20,56 @@ pub(crate) struct Camera {
     divider: u16,
     // A CPU or renderer write can replace a DMA result. Only reuse a mark
     // for intact bytes. Clones share untouched pages of the index.
-    ram: HashMap<u32, Page>,
+    ram: Arc<HashMap<u32, Page>>,
     live: bool,
 }
 
+// Local run-ahead takes frequent checkpoints but cannot change RDRAM.
+// Share the whole index until DMA actually writes it, and reuse the
+// checkpoint's DMEM allocation as the guest bank does.
+impl Clone for Camera {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        // Before the first projection both shadows are entirely empty.
+        if !self.live && !source.live {
+            return;
+        }
+        let Self {
+            local,
+            vector,
+            scalar,
+            accumulator,
+            pending_high,
+            unknown_lists,
+            divider,
+            ram,
+            live,
+        } = source;
+        self.local.clone_from(local);
+        self.vector.clone_from(vector);
+        self.scalar = *scalar;
+        self.accumulator = *accumulator;
+        self.pending_high = *pending_high;
+        self.unknown_lists = *unknown_lists;
+        self.divider = *divider;
+        self.ram.clone_from(ram);
+        self.live = *live;
+    }
+}
+
 impl Camera {
+    // Only projection or restore can introduce the first mark.
+    // None can happen during a local block.
+    #[cfg(feature = "native-rsp")]
+    pub(super) fn live(&self) -> bool {
+        self.live
+    }
+
     pub(crate) fn resume(&mut self) {
         self.unknown_lists = true;
         self.live = true;
@@ -68,6 +113,9 @@ impl Camera {
         ) != [0; 8]
     }
     pub(crate) fn dma(&mut self, to_sp: bool, sp: u16, dram: u32, data: &[u8]) {
+        if !self.live {
+            return;
+        }
         let imem = sp & 4096 != 0;
         if imem && to_sp {
             return;
@@ -77,7 +125,6 @@ impl Camera {
             let d = u32::from(sp) + 8 * i as u32;
             if to_sp {
                 let marks = self.lookup(a, value);
-                self.live |= marks != [0; 8];
                 self.local.write_dmem(d, &marks);
             } else {
                 let marks = if imem {
@@ -86,11 +133,17 @@ impl Camera {
                     self.local.read_dmem(d)
                 };
                 if marks == [0; 8] && !self.unknown_lists {
-                    if let Some(page) = self.ram.get_mut(&(a >> 12)) {
-                        std::sync::Arc::make_mut(page).remove(&a);
+                    let key = a >> 12;
+                    if self.ram.get(&key).is_some_and(|page| page.contains_key(&a)) {
+                        let pages = Arc::make_mut(&mut self.ram);
+                        let page = pages.get_mut(&key).expect("entry checked above");
+                        Arc::make_mut(page).remove(&a);
+                        if page.is_empty() {
+                            pages.remove(&key);
+                        }
                     }
                 } else {
-                    std::sync::Arc::make_mut(self.ram.entry(a >> 12).or_default())
+                    Arc::make_mut(Arc::make_mut(&mut self.ram).entry(a >> 12).or_default())
                         .insert(a, (value, marks));
                 }
             }
@@ -239,6 +292,26 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkpoints_share_the_index_until_the_first_changed_dma() {
+        let mut c = Camera::default();
+        c.projection(0);
+        c.dma(false, 0, 128, &[1; 8]);
+        let mut other = Camera::default();
+        other.clone_from(&c);
+        assert!(Arc::ptr_eq(&c.ram, &other.ram));
+        other.dma(false, 128, 136, &[0; 8]);
+        assert!(Arc::ptr_eq(&c.ram, &other.ram));
+        other.dma(false, 128, 128, &[0; 8]);
+        assert!(other.ram.is_empty());
+        assert!(c.marked(128, false, [0x01010101; 2]));
+        other.resume();
+        other.clone_from(&Camera::default());
+        assert!(!other.live);
+        assert!(!other.marked(128, false, [0; 2]));
+        assert!(!other.marked(0, true, [0; 2]));
+    }
+
     #[test]
     fn camera_survives_a_split_dma_but_not_replaced_data() {
         let mut c = Camera::default();
