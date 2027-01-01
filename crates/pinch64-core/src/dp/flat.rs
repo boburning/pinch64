@@ -713,10 +713,96 @@ fn triangle_extent(c: &[u32], top: i32, bottom: i32) -> (i64, i64) {
     (left, right)
 }
 
+// A dial can mix ordinary lettering with pieces we cannot move:
+// depth writes and triangles from an inset camera. Keep the connected
+// parts wide together. A later submission may contain the fixed part,
+// so use only the last completed picture to decide, even when batched.
+#[derive(Clone, Default)]
+struct Gauges {
+    fixed: Vec<Strip>,
+    movable: Vec<Strip>,
+    previous: Vec<Strip>,
+    width: u32,
+    overflow: bool,
+}
+
+impl Gauges {
+    fn observe(&mut self, state: State, c: &[u32], camera: bool) -> bool {
+        let w = state.width();
+        let code = op(c);
+        let area = match code {
+            8..=15 => {
+                if camera && state.spans(x(state.clip[0]), x(state.clip[1])) {
+                    // Only the overlay after the last scene contributes.
+                    self.fixed.clear();
+                    self.movable.clear();
+                    self.overflow = false;
+                    return false;
+                }
+                if camera && x(state.clip[1]).saturating_sub(x(state.clip[0])) > w * 2 {
+                    return false;
+                }
+                // A sloping depth is evidence of geometry, not a flat dial.
+                if code & 1 != 0
+                    && state.mode[1] & 4 == 0
+                    && (c[c.len() - 3] != 0 || c[c.len() - 1] != 0)
+                {
+                    return false;
+                }
+                Strip::triangle(state, c)
+            }
+            0x24 | 0x25 | 0x36 => {
+                let right = x(c[0]) + if state.cycle() >= 2 { 4 } else { 0 };
+                Strip::new(state, c, x(c[1]), right)
+            }
+            _ => return false,
+        };
+        let height = area.rows[1].saturating_sub(area.rows[0]);
+        if area.width() == 0 || height == 0 || area.width() * 3 > 4 * w || height * 3 > 4 * w {
+            return false;
+        }
+        let fixed = camera || state.mode[1] & 0x20 != 0;
+        if self.fixed.len() + self.movable.len() >= 256 {
+            self.overflow = true;
+        } else if fixed {
+            self.fixed.push(area);
+        } else {
+            self.movable.push(area);
+        }
+        !fixed && self.width == w && self.previous.iter().any(|old| old.near(area, w / 20))
+    }
+
+    fn finish(&mut self, width: u32) -> Self {
+        if self.overflow || self.fixed.is_empty() || self.movable.is_empty() {
+            return Self::default();
+        }
+        // Walk from fixed parts through adjacent tiles, each at most
+        // once. Leave room for thin gaps in lettering (4 pixels at 320).
+        let mut previous = Vec::new();
+        while let Some(area) = self.fixed.pop() {
+            self.movable.retain(|&piece| {
+                if area.near(piece, width / 20) {
+                    self.fixed.push(piece);
+                    previous.push(piece);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        Self {
+            previous,
+            width,
+            ..Self::default()
+        }
+    }
+}
+
 /// A later submission cannot change an already published strip. Retain
 /// evidence for the next picture, never commands or destination addresses.
 #[derive(Clone, Default)]
 struct Backdrop {
+    gauges: Gauges,
     previous_width: Option<u32>,
     // Only repeat split rows with the same vertical extent and width.
     row: Option<Strip>,
@@ -771,6 +857,7 @@ impl Backdrop {
             let previous_width = (self.strip && self.camera.scene()).then_some(width);
             *self = Self {
                 previous_width,
+                gauges: self.gauges.finish(width),
                 uncorrected: (self.camera.triangles == 0 && self.depth.scene()).then_some(width),
                 previous_rows: if previous_width.is_some() {
                     std::mem::take(&mut self.split_rows)
@@ -864,6 +951,9 @@ fn backdrops(
         // the capture contains several pictures.
         if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
             unchanged[i] = true;
+        }
+        if past.camera.scene() {
+            unchanged[i] |= past.gauges.observe(state, c, camera[i]);
         }
         if matches!(code, 8..=15) && !flat {
             past.break_run();
@@ -1071,6 +1161,13 @@ struct Strip {
 }
 
 impl Strip {
+    fn near(self, other: Self, gap: u32) -> bool {
+        self.left <= other.right + gap
+            && other.left <= self.right + gap
+            && self.rows[0] <= other.rows[1] + gap
+            && other.rows[0] <= self.rows[1] + gap
+    }
+
     fn new(s: State, c: &[u32], l: u32, r: u32) -> Self {
         let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
         let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
@@ -1961,6 +2058,117 @@ mod tests {
             assert_eq!(&marked[2..4], &[scene, scene]);
             assert_eq!(&marked[4..6], &[sky, sky]);
         }
+    }
+
+    #[test]
+    fn a_later_depth_write_pins_only_its_connected_dial_in_the_next_picture() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0],
+            ..State::default()
+        };
+        let rect = |left: u32, right: u32| {
+            [
+                0x24000100 | (right << 14),
+                0x80 | (left << 14),
+                0,
+                0x04000400,
+            ]
+        };
+        let mut scene = RdpCapture::default();
+        for _ in 0..20 {
+            scene
+                .commands
+                .push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+        }
+        let mut dial = RdpCapture::default();
+        dial.commands.push(&rect(230, 242));
+        dial.commands.push(&rect(242, 254));
+        dial.commands.push(&rect(30, 60));
+        dial.submission_boundaries.push(1);
+        let mut end = RdpCapture::default();
+        end.commands.push(&[0x2f000000, 0x24]);
+        end.commands.push(&rect(258, 270));
+        end.commands.push(&[0x29000000, 0]);
+        let mut past = Backdrop::default();
+        for fixed in [false, true, false] {
+            backdrops(&scene, &[true; 20], state, &mut past);
+            let keep = backdrops(&dial, &[false; 3], state, &mut past);
+            assert_eq!(keep, [fixed, fixed, false]);
+            if fixed {
+                // No matching anchor this picture. Do not keep the hint.
+                past.finish(320);
+            } else {
+                backdrops(&end, &[false; 3], state, &mut past);
+            }
+        }
+        let mut empty = Backdrop::default();
+        backdrops(&dial, &[false; 3], state, &mut empty);
+        backdrops(&end, &[false; 3], state, &mut empty);
+        assert!(empty.gauges.previous.is_empty());
+    }
+
+    #[test]
+    fn inset_camera_and_flat_depth_pieces_anchor_a_gauge_but_scene_geometry_does_not() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0],
+            ..State::default()
+        };
+        let inset = State {
+            clip: [0x2d380000, 0x4803c0],
+            ..state
+        };
+        let depth = State {
+            mode: [0x2f000000, 0x30],
+            ..state
+        };
+        let panel = [0x24440100, 0x00380080, 0, 0x04000400];
+        let flat = [
+            0x09800100,
+            0x01000080,
+            0,
+            0,
+            240 << 16,
+            0,
+            260 << 16,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut sloping = flat;
+        sloping[9] = 1;
+        for (s, c, marked, expected) in [
+            (inset, flat, true, true),
+            (state, flat, true, false),
+            (depth, flat, false, true),
+            (depth, sloping, false, false),
+            (state, flat, false, false),
+        ] {
+            let mut g = Gauges::default();
+            g.observe(s, &c, marked);
+            g.observe(state, &panel, false);
+            let mut next = g.finish(320);
+            assert_eq!(next.observe(state, &panel, false), expected);
+            assert!(!next.observe(
+                State {
+                    color: [0x3f10027f, 0x200000],
+                    ..state
+                },
+                &panel,
+                false
+            ));
+        }
+        let mut g = Gauges::default();
+        g.observe(depth, &flat, false);
+        for _ in 0..256 {
+            g.observe(state, &panel, false);
+        }
+        assert!(g.finish(320).previous.is_empty());
     }
 
     #[test]
