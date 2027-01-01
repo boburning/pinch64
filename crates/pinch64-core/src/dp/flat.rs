@@ -664,10 +664,17 @@ struct Backdrop {
     // picture, and the rows that pairs of them filled. Such a page
     // can scroll, so later pictures need not repeat the exact rows.
     flat_row: bool,
-    last_tile: Option<Strip>,
+    // The sides of the last tile that widened the row.
+    sides: [u32; 2],
+    // The widest tile of the run, of this picture's proven rows and of
+    // the last picture's, for rectangles and triangles. Artwork on top
+    // is usually narrower.
+    run_tile: u32,
+    tile: [u32; 2],
+    previous_tile: [u32; 2],
     columns: Vec<Strip>,
-    column_rows: Vec<Strip>,
-    previous_columns: Vec<Strip>,
+    column_rows: Option<[u32; 2]>,
+    previous_columns: Option<[u32; 2]>,
     drew: bool,
     waiting: bool,
     strip: bool,
@@ -693,7 +700,6 @@ impl Backdrop {
     fn break_run(&mut self) {
         self.row = None;
         self.columns.clear();
-        self.last_tile = None;
     }
 
     fn finish(&mut self, width: u32) {
@@ -708,7 +714,8 @@ impl Backdrop {
                 } else {
                     Default::default()
                 },
-                previous_columns: std::mem::take(&mut self.column_rows),
+                previous_columns: self.column_rows.filter(|_| previous_width.is_some()),
+                previous_tile: self.tile,
                 ..Self::default()
             };
         }
@@ -832,9 +839,18 @@ fn backdrops(
             // include unrelated artwork laid on top of the row.
             if let Some(joined) = tile.join(past.row)
                 && let Some(prev) = past.row
-                // The second half of a triangle tile adds nothing.
-                && ((flat && past.last_tile == Some(tile)) || joined.left < prev.left || joined.right > prev.right)
+                // The second half of a triangle tile adds nothing, nor do
+                // some of the pieces that clipping leaves. They share a
+                // side with the tile.
+                && (joined.left < prev.left
+                    || joined.right > prev.right
+                    || flat
+                        && (tile.left == past.sides[0] || tile.right == past.sides[1]))
             {
+                if joined.left < prev.left || joined.right > prev.right {
+                    past.sides = [tile.left, tile.right];
+                }
+                past.run_tile = past.run_tile.max(tile.width());
                 past.row = Some(joined);
                 past.split |= resumed;
             } else {
@@ -847,10 +863,11 @@ fn backdrops(
                 }
                 first = i;
                 past.row = Some(tile);
+                past.sides = [tile.left, tile.right];
+                past.run_tile = tile.width();
                 past.split = false;
             }
             resumed = false;
-            past.last_tile = Some(tile);
             if !flat
                 && let Some(row) = past.row
                 && !row.spans(state)
@@ -860,31 +877,38 @@ fn backdrops(
                         .is_some_and(|whole| whole.spans(state))
                 })
             {
-                let other = past.columns.swap_remove(at);
-                if past.column_rows.len() < 128 {
-                    past.column_rows.extend([other, row]);
-                }
+                past.columns.swap_remove(at);
+                let [top, bottom] = row.rows;
+                past.column_rows = Some(match past.column_rows {
+                    Some([a, b]) => [a.min(top), b.max(bottom)],
+                    None => row.rows,
+                });
+                past.tile[0] = past.tile[0].max(past.run_tile);
                 past.strip = true;
             }
-            // A centered score can share the sky's height. Require either
-            // an edge-connected run of the same kind or a matching column.
+            // A centered score can share the sky's height. Require a run
+            // from an edge, or a tile about as wide as the sky's. Clipping
+            // and scrolling cut tiles, so neither their sides nor the
+            // exact rows repeat.
             let [top, bottom] = tile.rows;
             let edge = past
                 .row
                 .is_some_and(|row| row.left == x(state.clip[0]) || row.right == x(state.clip[1]));
+            // Only clipping cuts a triangle away from the edge.
+            let least = past.previous_tile[usize::from(flat)] / if flat { 4 } else { 2 };
+            let scenery = edge || least > 0 && tile.width() >= least;
             let known = if flat {
-                edge && past
-                    .previous_rows
-                    .iter()
-                    .any(|&(triangle, [t, b])| triangle && t <= top && bottom <= b)
+                scenery
+                    && past
+                        .previous_rows
+                        .iter()
+                        .any(|&(triangle, [t, b])| triangle && t <= top && bottom <= b)
             } else {
                 edge && past.previous_rows.contains(&(false, tile.rows))
-                    || past.previous_columns.iter().any(|col| {
-                        col.left == tile.left
-                            && col.right == tile.right
-                            && col.rows[0].abs_diff(top) <= 32
-                            && col.rows[1].abs_diff(bottom) <= 32
-                    })
+                    || scenery
+                        && past
+                            .previous_columns
+                            .is_some_and(|[a, b]| a <= top + 32 && bottom <= b + 32)
             };
             if past.previous_width == Some(state.width()) && known {
                 unchanged[i] = true;
@@ -895,6 +919,7 @@ fn backdrops(
                 past.strip = true;
                 if past.split && past.split_rows.len() < 1024 {
                     past.split_rows.insert((flat, strip.rows));
+                    past.tile[usize::from(flat)] = past.tile[usize::from(flat)].max(past.run_tile);
                 }
                 // Repeated triangles can share a bounding box. Only
                 // visit the new suffix when extending a spanning row.
@@ -1008,6 +1033,10 @@ impl Strip {
                 ..self
             },
         )
+    }
+
+    fn width(self) -> u32 {
+        self.right.saturating_sub(self.left)
     }
 
     fn spans(self, s: State) -> bool {
@@ -1755,6 +1784,76 @@ mod tests {
             picture(0x100000, mode, &sky);
             assert_eq!(picture(0x200000, mode, &sky), [expected; 2], "{mode:08x}");
         }
+
+        // A game may also submit every piece by itself.
+        let mut past = Backdrop::default();
+        let mut state = State::default();
+        let mut picture = |origin: u32, page: &[Vec<u32>]| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            for c in [
+                [0x3f10013f, origin],
+                [0x2d000000, 0x5003c0],
+                [0x2f000000, 0],
+            ] {
+                list.push(&c);
+            }
+            page.iter().for_each(|c| list.push(c));
+            capture.submission_boundaries = (4..=list.len()).collect();
+            let mut camera = vec![false; list.len()];
+            for _ in 0..20 {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            camera.resize(list.len(), true);
+            let keep = backdrops(&capture, &camera, state, &mut past);
+            capture.commands.iter().for_each(|c| state.observe(c));
+            keep[3..3 + page.len()].to_vec()
+        };
+        // Each half may be a run of several tiles. Scrolling sideways
+        // moves their sides and cuts the outer ones. The broad triangles
+        // above them say nothing about the size of a tile.
+        let runs = |by: u32| {
+            let sides = [0, 80 - by, 160 - by, 240 - by, 320 - by, 320];
+            [0, 2]
+                .into_iter()
+                .flat_map(|half| [64, 320].map(|top| (half, top)))
+                .flat_map(|(half, top)| {
+                    (half..half + 2 + half / 2).map(move |i| (sides[i], sides[i + 1], top))
+                })
+                .filter(|(l, r, _)| l < r)
+                .map(|(l, r, top)| tile(l, r, top).to_vec())
+                .chain([half(0, 300, 640).to_vec(), half(20, 320, 640).to_vec()])
+                .collect::<Vec<_>>()
+        };
+        picture(0x100000, &runs(0));
+        let scrolled = runs(5);
+        let keep = picture(0x200000, &scrolled);
+        assert_eq!(keep, vec![true; scrolled.len()]);
+        let score = [tile(152, 168, 100).to_vec()];
+        assert_eq!(picture(0x100000, &score), [false]);
+        // Clipping leaves pieces of a tile in any order, the first of
+        // them away from the edge and some inside the row so far.
+        let clipped = [
+            (15, 158),
+            (0, 158),
+            (58, 158),
+            (140, 158),
+            (158, 203),
+            (158, 318),
+            (218, 318),
+            (158, 190),
+            (318, 319),
+            (318, 320),
+        ];
+        for mirrored in [false, true] {
+            let pieces = clipped.map(|(l, r)| {
+                let (l, r) = if mirrored { (320 - r, 320 - l) } else { (l, r) };
+                half(l, r, 0).to_vec()
+            });
+            picture(0x200000, &pieces);
+            assert_eq!(picture(0x300000, &pieces), [true; 10]);
+        }
+        assert_eq!(picture(0x100000, &centered[2..]), [false]);
     }
 
     #[test]
