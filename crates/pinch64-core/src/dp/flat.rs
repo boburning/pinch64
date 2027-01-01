@@ -141,6 +141,43 @@ impl State {
             && (x(c[0]) <= x(self.clip[0]) + w / 4 || x(c[1]) + w / 4 >= x(self.clip[1]))
     }
 
+    fn triangle_rows(self, c: &[u32]) -> [u32; 2] {
+        let y = |v: u32| ((v as i32) << 18 >> 18).max(0) as u32;
+        [
+            (y(c[1]).max(self.clip[0] & 4095) + 3) & !3,
+            y(c[0]).min(self.clip[1] & 4095) & !3,
+        ]
+    }
+
+    // An oversized translucent shade can be clipped into a fan and
+    // published one triangle at a time. Recognize each broad corner
+    // piece independently, even before the central triangle arrives.
+    fn shade_corner(self, c: &[u32]) -> bool {
+        if self.mode[1] & 0x4040 != 0x4040 || !matches!(op(c), 8 | 9 | 12 | 13) {
+            return false;
+        }
+        let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
+        let [top, bottom] = self.clip.map(|v| (v & 4095) as i32);
+        if !self.spans(x(self.clip[0]), x(self.clip[1])) || bottom - top < 2 * self.width() as i32 {
+            return false;
+        }
+        let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
+        let y = |word: u32| (word as i32) << 18 >> 18;
+        let (first, last) = (y(c[1]), y(c[0]));
+        if right <= left {
+            return false;
+        }
+        let wide = right.min(r) - left.max(l);
+        let tall = last.min(bottom) - first.max(top);
+        wide > 0
+            && tall > 0
+            && (left <= l || right >= r)
+            && (first <= top || last >= bottom)
+            && (wide >= r - l
+                || tall >= bottom - top
+                || (2 * wide >= r - l && 2 * tall >= bottom - top))
+    }
+
     /// A game may draw 240 lines but scan just the middle 237.
     /// Intersect with the observed rows before emitting *any* drawing.
     /// Never move a depth write or use width alone to identify a target.
@@ -198,6 +235,8 @@ pub(super) struct Layer {
     state: State,
     scene: bool,
     synced_scene: bool,
+    // Rows of a screen-wide opaque layer left in place on this image.
+    background: Option<[u32; 2]>,
 }
 
 impl Layer {
@@ -213,7 +252,6 @@ impl Layer {
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
         self.pending = Runs::default();
-        self.synced_scene = false;
         let (size, origin, width) = (vi[0] & 3, vi[1], vi[2]);
         // Match VideoInterface::decode_vi_registers in the pinned
         // paraLLEl-RDP. Decline cropped starts and horizontal offsets.
@@ -265,6 +303,8 @@ impl Layer {
             || columns + 1 < width
             || origin + (rows + bias / 1024) * width * (1 << (size - 1)) > ram as u32
         {
+            self.synced_scene = false;
+            self.background = None;
             self.screens.clear();
             self.backdrop = Backdrop::default();
             self.pages = Pages::default();
@@ -312,6 +352,20 @@ impl Layer {
             }
             known.changes < 8 && known.idle < 300
         });
+        // A scan of the front buffer can fall between a scene's fence
+        // and its panel in the back buffer. Keep these hints only while
+        // that other image remains known. Allow the four rows accepted
+        // by visible() and one more for the second interlaced field.
+        let drawn = self.state.color[1] & 0xffffff;
+        if screen.origin.abs_diff(drawn) <= 5 * stride
+            || !self
+                .screens
+                .iter()
+                .any(|s| s.origin.abs_diff(drawn) <= 4 * stride)
+        {
+            self.synced_scene = false;
+            self.background = None;
+        }
         if paired {
             let Some(other) = previous else { return };
             let first = other.screen;
@@ -359,6 +413,9 @@ impl Layer {
             let state = &mut self.state;
             if op(c) == super::SYNC_FULL || (op(c) == 0x3f && state.color != c[..2]) {
                 self.pages.finish(state.width());
+                if op(c) == 0x3f {
+                    self.background = None;
+                }
             }
             if op(c) == 0x3f && state.color[1] != c[1] {
                 self.scene = false;
@@ -381,7 +438,7 @@ impl Layer {
             }
             if op(c) == super::SYNC_FULL {
                 // Edge masks can be submitted after the camera's fence.
-                // Never carry this hint past another fence, scan or clear.
+                // Never carry this hint past another fence, display of this image or clear.
                 self.synced_scene = self.scene;
                 self.scene = false;
             }
@@ -399,7 +456,8 @@ impl Layer {
                 out.push(c);
                 continue;
             }
-            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene);
+            let overlay = visible.screen_overlay(c, self.scene || self.synced_scene)
+                || (self.scene && visible.shade_corner(c));
             if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
@@ -408,12 +466,37 @@ impl Layer {
                 continue;
             }
             if overlay {
+                // A wide gradient already colors the sides. Later
+                // panels should not erase it. A blended fade reading
+                // the old image gives no such evidence.
+                if tri && visible.mode[1] & 0x40 == 0 {
+                    self.background = Some(visible.triangle_rows(c));
+                }
                 out.push(c);
                 continue;
             }
             let mut piece = c.to_vec();
             if tri {
                 menu.runs = Runs::default();
+                if !self.scene && !self.synced_scene && op(c) & 1 == 0 && visible.cycle() < 2 {
+                    let [top, bottom] = visible.triangle_rows(c);
+                    let backed = self
+                        .background
+                        .is_some_and(|[a, b]| a <= top && bottom <= b);
+                    if bottom > top && !backed {
+                        let (l, r) = triangle_extent(c, top as i32, bottom as i32);
+                        let strip = Strip {
+                            rows: [top, bottom],
+                            left: l.clamp(0, 1023) as u32 * 4,
+                            right: r.clamp(0, 1023) as u32 * 4,
+                        };
+                        // Never join bounding boxes: only one spanning
+                        // triangle can supply its own draw footprint.
+                        if strip.spans(visible) {
+                            menu.tile(visible, strip, &mut self.pages, &mut out);
+                        }
+                    }
+                }
                 triangle(&mut piece, w);
             } else {
                 let inclusive = state.cycle() >= 2;
@@ -427,13 +510,19 @@ impl Layer {
                 {
                     if op(c) == 0x36 && spans {
                         self.synced_scene = false;
+                        self.background = None;
                         menu = Menu::default();
                     }
                     out.push(c);
                     continue;
                 }
                 if op(c) != 0x36 && !self.scene {
-                    menu.tile(visible, c, [l, r], &mut self.pages, &mut out);
+                    menu.tile(
+                        visible,
+                        Strip::new(visible, c, l, r),
+                        &mut self.pages,
+                        &mut out,
+                    );
                 } else {
                     menu.runs = Runs::default();
                 }
@@ -849,15 +938,7 @@ struct Menu {
 }
 
 impl Menu {
-    fn tile(
-        &mut self,
-        s: State,
-        c: &[u32],
-        [l, r]: [u32; 2],
-        pages: &mut Pages,
-        out: &mut RdpCommands,
-    ) {
-        let tile = Strip::new(s, c, l, r);
+    fn tile(&mut self, s: State, tile: Strip, pages: &mut Pages, out: &mut RdpCommands) {
         let rows @ [top, bottom] = tile.rows;
         let w = s.width();
         if s.fill[0] == 0
@@ -1567,6 +1648,166 @@ mod tests {
             }
             pages.finish(320);
         }
+    }
+
+    #[test]
+    fn menu_triangle_only_blacks_whole_rows_inside_its_vertical_extent() {
+        let mut layer = Layer::default();
+        layer.screens.push_front(Screen {
+            origin: 0x100000,
+            width: 320,
+            columns: 320,
+            size: 2,
+            rows: 240,
+            changes: 0,
+            idle: 0,
+        });
+        let mut capture = RdpCapture::default();
+        for c in [
+            [0x3f10013f, 0x100000],
+            [0x2d000000, 0x5003c0],
+            [0x37000000, 0],
+            [0x2f000000, 0],
+        ] {
+            capture.commands.push(&c);
+        }
+        capture
+            .commands
+            .push(&[0x08800201, 0x02010101, 0, 0, 0, 0, 320 << 16, 0]);
+        layer.camera = vec![false; 5];
+        layer.reshape(&mut capture, &Default::default());
+        let rows: Vec<_> = capture
+            .commands
+            .iter()
+            .filter(|c| op(c) == 0x36)
+            .map(|c| (c[1] & 4095, (c[0] & 4095) + 4))
+            .collect();
+        assert_eq!(rows, [(260, 512); 2]);
+    }
+
+    #[test]
+    fn panel_preserves_opaque_sides_but_a_fade_needs_bars() {
+        for (mode, switch, expected) in [(0x4000, false, 0), (0x4040, false, 2), (0x4000, true, 2)]
+        {
+            let mut layer = Layer::default();
+            let mut capture = RdpCapture::default();
+            for origin in [0x100000, 0x200000] {
+                layer.screens.push_front(Screen {
+                    origin,
+                    width: 320,
+                    columns: 320,
+                    size: 2,
+                    rows: 240,
+                    changes: 0,
+                    idle: 0,
+                });
+            }
+            for c in [
+                [0x3f10013f, 0x100000],
+                [0x2d000000, 0x5003c0],
+                [0x37000000, 0],
+                [0x2f000000, mode],
+            ] {
+                capture.commands.push(&c);
+            }
+            capture
+                .commands
+                .push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+            layer.camera = vec![false; 5];
+            layer.reshape(&mut capture, &Default::default());
+            let mut panel = RdpCapture::default();
+            if switch {
+                panel.commands.push(&[0x3f10013f, 0x200000]);
+            }
+            panel.commands.push(&[0x2f000000, 0x4040]);
+            panel
+                .commands
+                .push(&[0x08800200, 0x02000100, 0, 0, 0, 0, 320 << 16, 0]);
+            layer.camera = vec![false; panel.commands.len()];
+            layer.reshape(&mut panel, &Default::default());
+            assert_eq!(
+                panel.commands.iter().filter(|c| op(c) == 0x36).count(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn only_showing_the_drawn_image_retires_scene_and_background_hints() {
+        for camera in [true, false] {
+            for (origin, expected) in [(0x200000, 0), (0x100000, 2), (0x100000 + 4 * 640, 2)] {
+                let mut layer = Layer::default();
+                let mut vi = [0; 14];
+                vi[0] = 2;
+                vi[1] = 0x100000;
+                vi[2] = 320;
+                vi[9] = (108 << 16) | 748;
+                vi[10] = (34 << 16) | 514;
+                vi[12] = 512;
+                vi[13] = 1024;
+                layer.shown(vi, 8 << 20);
+                let mut capture = RdpCapture::default();
+                for c in [
+                    [0x3f10013f, vi[1]],
+                    [0x2d000000, 0x5003c0],
+                    [0x37000000, 0],
+                    [0x2f000000, 0x4000],
+                ] {
+                    capture.commands.push(&c);
+                }
+                capture
+                    .commands
+                    .push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+                capture.commands.push(&[0x29000000, 0]);
+                layer.camera = vec![false; 6];
+                layer.camera[4] = camera;
+                layer.reshape(&mut capture, &Default::default());
+                vi[1] = origin;
+                layer.shown(vi, 8 << 20);
+                let mut panel = RdpCapture::default();
+                panel.commands.push(&[0x2f000000, 0x4040]);
+                panel
+                    .commands
+                    .push(&[0x08800200, 0x02000100, 0, 0, 0, 0, 320 << 16, 0]);
+                layer.camera = vec![false; 2];
+                layer.reshape(&mut panel, &Default::default());
+                assert_eq!(
+                    panel.commands.iter().filter(|c| op(c) == 0x36).count(),
+                    expected,
+                    "camera={camera} origin={origin}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_shade_pieces_need_no_other_submission() {
+        let mut s = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0x4040],
+            ..Default::default()
+        };
+        let part = |left: u32, right: u32, top: u32, bottom: u32| {
+            [
+                0x08800000 | bottom,
+                top,
+                right << 16,
+                0,
+                left << 16,
+                0,
+                0,
+                0,
+            ]
+        };
+        assert!(!s.shade_corner(&part(0, 320, 32, 32)));
+        assert!(s.shade_corner(&part(0, 320, 0, 16)));
+        assert!(s.shade_corner(&part(0, 40, 0, 960)));
+        assert!(s.shade_corner(&part(100, 320, 80, 960)));
+        assert!(!s.shade_corner(&part(40, 320, 80, 896)));
+        assert!(!s.shade_corner(&part(0, 40, 0, 32)));
+        s.mode[1] = 0x4000;
+        assert!(!s.shade_corner(&part(0, 320, 0, 16)));
     }
 
     #[test]
