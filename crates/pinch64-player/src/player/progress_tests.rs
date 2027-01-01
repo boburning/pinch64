@@ -2533,10 +2533,141 @@ fn a_point_made_without_a_pak_loads_once_the_pak_is_out() {
         }
     }
     // The advice names controller 1, and a Transfer Pak can't come out.
-    for (port, pak) in [(1, Rumble), (0, Transfer)] {
+    for (port, pak) in [(1, Controller), (0, Transfer)] {
         let mut active = open(port, pak);
         assert!(active.continues_from().is_none());
         assert_eq!(active.load_state(0), StateResult::DifferentPaks);
+    }
+}
+
+#[test]
+fn rumble_paks_of_controllers_2_to_4_never_refuse_a_point() {
+    use PakChoice::*;
+    let scratch = Scratch::new("rumble-for-all");
+    let open = |paks| {
+        let fitted = Fitted {
+            paks,
+            ..Default::default()
+        };
+        boot_with(&scratch.0, "count.z64", counting_game(), fitted)
+    };
+    let mut active = open([Rumble, NoPak, NoPak, NoPak]);
+    step(&mut active);
+    assert!(active.capture_state(0) == StateResult::Captured);
+    active.keep_end();
+    let count = |active: &Active| active.session.machine().observe_cpu().time;
+    let point = count(&active);
+    drop(active);
+
+    for from_slot in [false, true] {
+        let mut active = open([Rumble; 4]);
+        assert!(active.continues_from().is_some());
+        let loaded = match from_slot {
+            true => active.load_state(0),
+            false => active.continue_game(),
+        };
+        assert_eq!(loaded, StateResult::Loaded);
+        assert_eq!(count(&active), point);
+        assert_eq!(PakChoice::installed(&active.session), [Rumble; 4]);
+        step(&mut active);
+        // What is saved from here has the Paks.
+        assert!(active.capture_state(1) == StateResult::Captured);
+        assert_eq!(active.load_state(1), StateResult::Loaded);
+        assert_eq!(active.undo_load(), StateResult::Undone);
+    }
+    // Only the slots with a Rumble Pak get one.
+    let mut active = open([Rumble, NoPak, Rumble, NoPak]);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!(
+        PakChoice::installed(&active.session),
+        [Rumble, NoPak, Rumble, NoPak]
+    );
+    drop(active);
+    // A state made with them loads where a port is now empty, but not where
+    // it has another Pak.
+    let mut active = open([Rumble, NoPak, NoPak, NoPak]);
+    assert_eq!(active.load_state(1), StateResult::Loaded);
+    assert_eq!(
+        PakChoice::installed(&active.session),
+        [Rumble, NoPak, NoPak, NoPak]
+    );
+    drop(active);
+    let mut active = open([Rumble, Transfer, NoPak, NoPak]);
+    assert_eq!(active.load_state(1), StateResult::DifferentPaks);
+    drop(active);
+    // Controller 1's Pak still has to come out first.
+    let mut active = open([NoPak; 4]);
+    step(&mut active);
+    assert!(active.capture_state(2) == StateResult::Captured);
+    drop(active);
+    let mut active = open([Rumble; 4]);
+    assert_eq!(active.load_state(2), StateResult::TakePakOut);
+}
+
+#[test]
+fn an_older_point_loads_beside_the_mouse_that_auto_plugs_in() {
+    use PakChoice::*;
+    let scratch = Scratch::new("rumble-and-mouse");
+    let open = |paks| {
+        let fitted = Fitted {
+            paks,
+            ..Default::default()
+        };
+        boot_with(&scratch.0, "count.z64", counting_game(), fitted)
+    };
+    let old = [
+        [Rumble, NoPak, NoPak, NoPak],
+        [Rumble, Mouse, NoPak, NoPak],
+        [Rumble; 4],
+    ];
+    for (slot, paks) in old.into_iter().enumerate() {
+        let mut active = open(paks);
+        step(&mut active);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+    }
+    for (slot, paks) in old.into_iter().enumerate() {
+        let mut active = open([Rumble, Mouse, Rumble, Rumble]);
+        active.progress.auto_device = Some((1, Mouse));
+        assert_eq!(active.load_state(slot), StateResult::Loaded);
+        assert_eq!(
+            PakChoice::installed(&active.session),
+            [
+                Rumble,
+                if paks[1] == Mouse { Mouse } else { NoPak },
+                Rumble,
+                Rumble
+            ]
+        );
+    }
+}
+
+#[test]
+fn auto_gives_every_ordinary_controller_a_rumble_pak() {
+    use PakChoice::*;
+    let game = AutoPakGame {
+        has_save: true,
+        uses_rumble: true,
+        ..Default::default()
+    };
+    assert_eq!(PakChoice::recommendations(game, [false; 4]), [Rumble; 4]);
+    for device in [Mouse, Voice] {
+        for (first, presence, expected) in [
+            (Rumble, Presence::Auto, device),
+            (Rumble, Presence::Connected, Rumble),
+            (NoPak, Presence::Connected, NoPak),
+        ] {
+            let mut connections = [Presence::Auto; 4];
+            connections[1] = presence;
+            let ports = LaunchPorts::resolve(
+                connections,
+                0,
+                [PakPreference::Auto; 4],
+                0,
+                Some(GamePorts::default()),
+                [first, device, first, first],
+            );
+            assert_eq!(ports.paks, [first, expected, first, first]);
+        }
     }
 }
 
@@ -4169,11 +4300,14 @@ fn a_switch_preflights_the_destination_title_and_window_accessory_choices() {
     settings.requested_paks[0] = PakPreference::Manual(PakChoice::Controller);
     assert_eq!(check(&settings, true), Ok(good));
     settings.session_paks = 0;
-    settings.presence[1] = Presence::Empty;
-    settings.session_ports = 1 << 1;
-    assert_eq!(check(&settings, true), Err(SwitchRefusal::LeftOff));
+    // An empty port has no Pak. Only a Rumble Pak isn't missed.
+    for (port, expected) in [(1, Ok(good)), (0, Err(SwitchRefusal::LeftOff))] {
+        settings.presence[port] = Presence::Empty;
+        settings.session_ports = 1 << port;
+        assert_eq!(check(&settings, true), expected);
+        settings.presence[port] = Presence::Auto;
+    }
     settings.session_ports = 0;
-    settings.presence[1] = Presence::Auto;
 
     // A newly inserted Game Boy cartridge isn't the empty Transfer Pak
     // in the saved point. No ROM need be opened to know it's different.

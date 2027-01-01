@@ -457,17 +457,16 @@ impl AutoPak {
     }
 
     /// What Auto puts in guest ports 1–4 of present controllers: the listed
-    /// recommendation, or a Pak in port 1. A game with no save of its own
-    /// gets a Controller Pak, and goes on without it if it can't use one. A
-    /// game that has a save gets a Rumble Pak, or else a Controller Pak for
+    /// recommendation, or else a Pak in port 1. A game with no save of its
+    /// own gets a Controller Pak, and goes on without it if it can't use one.
+    /// A game that has a save gets a Rumble Pak, or else a Controller Pak for
     /// extras, only if it is known to use one. Some others stop at a Pak
-    /// they don't know, or no longer offer the save on the cartridge.
+    /// they don't know, or no longer offer the save on the cartridge. If
+    /// port 1 gets a Rumble Pak in a game known to use one, so do the others.
     pub fn at_launch(game: AutoPakGame) -> [Self; 4] {
         let listed = Self::for_cartridge(game.sha256);
-        if listed != [Self::Empty; 4] {
-            return listed;
-        }
         let first = match game {
+            _ if listed != [Self::Empty; 4] => listed[0],
             AutoPakGame {
                 has_save: false, ..
             } => Self::PossibleSave,
@@ -479,7 +478,10 @@ impl AutoPak {
             } => Self::PossibleSave,
             _ => Self::Empty,
         };
-        [first, Self::Empty, Self::Empty, Self::Empty]
+        if game.uses_rumble && first == Self::OptionalRumble {
+            return [Self::OptionalRumble; 4];
+        }
+        [first, listed[1], listed[2], listed[3]]
     }
 
     /// Look up the verified recommendation for guest ports 1–4 by whole
@@ -913,6 +915,14 @@ impl CartridgeSnapshot {
         self.controller_pak() == session.controller_pak()
             && (1..4)
                 .all(|port| self.extra_controller_pak(port) == session.extra_controller_pak(port))
+    }
+
+    /// Insert or remove Rumble Paks in ports 2–4 so that the same of them
+    /// hold one as in `session`, because a restore needs the same Paks in
+    /// every port. The game sees the change as one made during play. Port 1
+    /// and every other accessory stay as they are.
+    pub fn match_rumble_paks(&mut self, session: &CartridgeSession) {
+        self.machine.match_rumble_paks(&session.machine);
     }
 
     /// Compare all Transfer Pak battery RAM. Timers also require identical
@@ -3295,7 +3305,10 @@ mod tests {
                 uses_rumble,
                 pak_extras: false,
             });
-            assert_eq!(rest, [Empty; 3]);
+            // The other players get what the first one gets only if that is
+            // a Rumble Pak in a game known to use one.
+            let others = uses_rumble && first == OptionalRumble;
+            assert_eq!(rest, [if others { OptionalRumble } else { Empty }; 3]);
             first
         };
         let unlisted = [0; 32];
@@ -3305,10 +3318,10 @@ mod tests {
         assert_eq!(first(unlisted, false, false), PossibleSave);
         assert_eq!(first(unlisted, false, true), PossibleSave);
         // Vibration comes before extras, which change nothing else.
-        for (has_save, uses_rumble, pak) in [
-            (true, false, PossibleSave),
-            (true, true, OptionalRumble),
-            (false, true, PossibleSave),
+        for (has_save, uses_rumble, paks) in [
+            (true, false, [PossibleSave, Empty, Empty, Empty]),
+            (true, true, [OptionalRumble; 4]),
+            (false, true, [PossibleSave, Empty, Empty, Empty]),
         ] {
             let choices = AutoPak::at_launch(AutoPakGame {
                 sha256: unlisted,
@@ -3316,7 +3329,7 @@ mod tests {
                 uses_rumble,
                 pak_extras: true,
             });
-            assert_eq!(choices, [pak, Empty, Empty, Empty]);
+            assert_eq!(choices, paks);
         }
         // These stay apart from what has been verified for an exact image.
         assert_eq!(AutoPak::for_cartridge(unlisted), [Empty; 4]);

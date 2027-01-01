@@ -1329,10 +1329,12 @@ to move between cheats.
   for that game and port. Without one, a game that has no save on its
   cartridge, or is known not to keep its progress there, gets its own
   Controller Pak on controller 1, so it can save without any setup. Any other
-  game gets a Rumble Pak there if it is known to use one. Otherwise it gets
+  game gets a Rumble Pak there if it is known to use one, and so do
+  controllers 2 to 4. Otherwise it gets
   its own Controller Pak if it is [known to keep
   extras](../../docs/HARDWARE_RESEARCH.md#games-with-a-cartridge-save) such as
-  ghosts on one. Every other slot stays empty. If you already keep extras on a
+  ghosts on one. Every other slot stays empty. States and
+  **Continue** points load with or without Rumble Paks in slots 2 to 4. If you already keep extras on a
   numbered card, choose **Controller Pak** to go on with that card.
   **Controller Pak** uses the card matching the port number.
   If Pinch64 says there isn't enough space for this game's Controller Pak,

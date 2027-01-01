@@ -377,6 +377,10 @@ restore the ordinary layout on that Auto port or the empty Transfer Pak
 that Auto previously selected for game 3. A fresh start uses the current
 defaults. Rooms keep their ordinary controllers.
 
+Rumble Paks of controllers 2 to 4 never refuse a state. Whether a slot holds
+one or is empty, it stays as the session has it, and the game sees the change
+as one made during play. Every other difference in the Paks still refuses it.
+
 A Transfer Pak chosen on Home overrides the next ordinary launch. Once the
 game starts, its recent entry remembers the Pak and the window releases
 that choice for the next game. Saving defaults keeps the previous accessory.

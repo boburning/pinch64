@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -813,7 +814,8 @@ impl PakChoice {
         if let Some((port, device)) = AutoPak::recorded_device(game, [true; 4]) {
             choices[port] = match device {
                 SpecialDevice::EmptyTransfer => Self::Transfer,
-                _ if reserved[port] => Self::NoPak,
+                // An ordinary controller keeps what Auto gives it.
+                _ if reserved[port] => choices[port],
                 SpecialDevice::RequiredVoice => Self::Voice,
                 SpecialDevice::OptionalMouse => Self::Mouse,
             };
@@ -1216,7 +1218,12 @@ impl LaunchPorts {
                         && (presence[port] == Presence::Connected
                             || requested_paks.contains(&PakPreference::Manual(device)))
                     {
-                        return PakChoice::NoPak;
+                        // Auto gives an ordinary controller here a Rumble
+                        // Pak if controller 1 gets one.
+                        return match automatic[0] {
+                            PakChoice::Rumble => PakChoice::Rumble,
+                            _ => PakChoice::NoPak,
+                        };
                     }
                     if matches!(
                         device,
@@ -5744,9 +5751,10 @@ impl Active {
 
     /// Continue from a state that [`Self::refusal`] has nothing against.
     fn go_to(&mut self, state: &State) -> Result<(), StateResult> {
-        let change = state
-            .mounted
-            .change(Mounted::new(&self.session, &self.progress));
+        let now = Mounted::new(&self.session, &self.progress);
+        let change = state.mounted.change(now);
+        // A Rumble Pak in ports 2–4 doesn't tie a state to them.
+        let other_rumble = state.mounted.with_rumble_paks_of(now) != state.mounted;
         let State {
             snapshot: state,
             cheats,
@@ -5759,7 +5767,11 @@ impl Active {
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
-        let restored = self.session.restore_recorded(state, change);
+        let mut state = Cow::Borrowed(state);
+        if other_rumble {
+            state.to_mut().match_rumble_paks(&self.session);
+        }
+        let restored = self.session.restore_recorded(&state, change);
         self.session.set_cheats(chosen);
         match restored {
             Ok(()) => {

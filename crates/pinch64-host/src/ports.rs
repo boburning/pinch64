@@ -69,7 +69,10 @@ impl crate::AutoPak {
             "0583" => return None,
             _ => unreachable!(),
         };
-        (available[port] && Self::at_launch(game)[port] == Self::Empty).then_some((port, device))
+        // A device in ports 2–4 comes before the Rumble Pak there. In port 1
+        // the Pak the game needs or uses comes first.
+        let free = port != 0 || Self::at_launch(game)[0] == Self::Empty;
+        (available[port] && free).then_some((port, device))
     }
 }
 
@@ -93,6 +96,17 @@ fn specials_never_move_to_another_port_or_follow_modified_bytes() {
                 free,
             )
         };
+        // A game can use a Rumble Pak in the other ports as well.
+        let rumbles = crate::AutoPakGame {
+            sha256: image,
+            has_save: true,
+            uses_rumble: true,
+            pak_extras: false,
+        };
+        assert_eq!(
+            crate::AutoPak::recorded_device(rumbles, [true; 4]),
+            expected.filter(|&(port, _)| port != 0)
+        );
         let fresh = crate::AutoPak::special_device(
             crate::AutoPakGame {
                 sha256: image,

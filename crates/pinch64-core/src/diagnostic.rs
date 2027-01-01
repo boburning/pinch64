@@ -434,6 +434,15 @@ impl Snapshot {
             (Some(saved), Some(live)) if saved.same_cartridge_paks(live))
     }
 
+    /// Insert or remove Rumble Paks in ports 2–4 so that the same of them
+    /// hold one as in `machine`. Every other accessory and device stays. A
+    /// Rumble Pak holds no data, so this can't change any progress.
+    pub fn match_rumble_paks(&mut self, machine: &Machine) {
+        if let (Some(saved), Some(live)) = (&mut self.state.cartridge_si, &machine.cartridge_si) {
+            saved.match_rumble_paks(live, self.state.cpu.time);
+        }
+    }
+
     /// Whether both machines agree on an attached SummerCart64 board and
     /// the SD card image in it, by digest. Written sectors are guest state.
     pub fn matches_sd_card(&self, machine: &Machine) -> bool {

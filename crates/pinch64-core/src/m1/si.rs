@@ -841,6 +841,24 @@ impl Si {
             })
     }
 
+    /// Insert or remove Rumble Paks in ports 2–4 so that the same of them
+    /// hold one as in `live`. A slot with another accessory and a port with
+    /// another device stay as they are.
+    pub(crate) fn match_rumble_paks(&mut self, live: &Self, time: GuestTime) {
+        for port in 1..4 {
+            let rumble = |si: &Self| si.extra_pak(port).is_some_and(|pak| pak.motor().is_some());
+            match (rumble(self), rumble(live)) {
+                (false, true) if self.extra_pak(port).is_none() => {
+                    self.set_extra_pak(port, Some(Accessory::RumblePak), time);
+                }
+                (true, false) => {
+                    self.set_extra_pak(port, None, time);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Supply every Game Boy ROM that decoded state names from `live`, the
     /// restoring machine's SI. Refuses a cartridge `live` does not hold in
     /// the same slot.

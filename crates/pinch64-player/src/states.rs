@@ -132,10 +132,25 @@ impl Mounted {
         Some(mounted)
     }
 
+    /// What these become in a session with `now`: the same slots of ports
+    /// 2–4 hold a Rumble Pak ([`CartridgeSnapshot::match_rumble_paks`]).
+    pub(crate) fn with_rumble_paks_of(mut self, now: Self) -> Self {
+        for port in 1..PORTS {
+            let (empty, rumble) = (PakChoice::NoPak as u8, PakChoice::Rumble as u8);
+            if self.0[port] == empty && now.0[port] == rumble {
+                self.0[port] = rumble;
+            } else if self.0[port] == rumble && now.0[port] != rumble {
+                self.0[port] = empty;
+            }
+        }
+        self
+    }
+
     // The second field is runtime authority only. The on-disk bytes and
     // every card and cartridge binding remain exact, including this port.
     pub(crate) fn change(self, now: Self) -> Option<(usize, pinch64_host::SpecialDevice)> {
         use pinch64_host::SpecialDevice::*;
+        let saved = self.with_rumble_paks_of(now);
         let (port, choice) = now.1?;
         let device = match choice {
             PakChoice::Mouse => OptionalMouse,
@@ -151,20 +166,21 @@ impl Mounted {
         } else {
             return None;
         };
-        (self.0 == expected).then_some((port, device))
+        (saved.0 == expected).then_some((port, device))
     }
 
     /// Whether a state that needs these can load with `now` in the
     /// controllers, or why not.
     pub(crate) fn fits(self, now: Self) -> Result<(), StateResult> {
-        if self.0 == now.0 || self.change(now).is_some() {
+        let saved = self.with_rumble_paks_of(now);
+        if saved.0 == now.0 || self.change(now).is_some() {
             return Ok(());
         }
         // Port 1's Pak and card. A Transfer Pak can't come out during play.
         let mut emptied = now;
         (emptied.0[0], emptied.0[PORTS]) = (PakChoice::NoPak as u8, 0);
         Err(
-            if self.0 == emptied.0
+            if saved.0 == emptied.0
                 && now.0[0] != PakChoice::Transfer as u8
                 && now.0[0] != PakChoice::Mouse as u8
             {
