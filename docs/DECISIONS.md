@@ -1007,42 +1007,51 @@ as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8
   rediscover it.
 
 Not recorded as an owner decision. These say how the direction meets rules that already exist,
-and ordinary review can tighten them.
+and ordinary review can tighten them. This is project policy and no legal clearance for any
+artifact. It adds no format, byte count, fingerprint rule or approval process.
 
-- **Provenance on each contribution.** The exact image it applies to, how the knowledge was
-  found, and for anything imported its source and terms. Names, headers or maps from another
-  project are taken only where those terms allow it. A public repository alone does not show
-  that.
-- **What a code map is here.** The project's format: sections, and functions by name, address
-  and size, with relocations. It holds none of the game's words.
-- **A game's own code stays out, whatever it is called.** Instruction words, disassembly and
-  decompiled source are the game's code, and a description such as "functional information"
-  does not change that. Where a check needs a function's words, a published file carries its
-  address and a hash over the whole function. Records that hold the words stay private.
-- **Substantial translated game code** is not permitted by this rule. Distributing it needs the
-  owner's decision on the proposed package.
+- **Assess the contents.** Publication depends on what the proposed contribution and the
+  distributed artifact actually contain, on their provenance and on the terms that apply. An
+  independently obtained address map or an original compatibility rule differs from a file that
+  contains copied game assets, recovered game implementation, substantial translated game code
+  or third-party material without an established basis for reuse. Calling a file a map, patch,
+  recipe, cache or generated output does not settle that.
+- **Examples, not a format.** Names, boundaries, overlays, relocations, call targets and
+  observations scoped to a stated route are examples of technical metadata. No map schema or
+  validation method is selected here. Carrying an address and a hash in place of a function's
+  words is one way to check applicability without embedding them.
+- **Not permitted by this rule:** copied assets, recovered game implementation such as
+  instruction dumps, disassembly and decompiled source, and substantial translated game code.
+  Distributing translated game code needs the owner's decision on the proposed package. The
+  exclusion is scoped to this permission. It does not rescind the handling of first-party or
+  appropriately licensed fixtures, or redistribution rights established separately.
+- **Provenance.** Each contribution records what it applies to, how the knowledge was obtained
+  and, for imported material, its source and terms. Imported code and data are taken only where
+  their terms and notices allow it. A public repository alone does not show that.
+- **Adapters and patches.** Where an adapter executes and how a change is applied do not decide
+  the publication question. An independently authored guest-side hook and a copied decompiled
+  game function are different content. Original-input, behavioral qualification under
+  [D30](#d30-delivery-boundaries) and the enhancement rules, and product adoption keep their
+  requirements.
+- **Guarded patches** remain the specific owner decision that December 23 left unanswered. That
+  is a question of product policy and no finding that such work is copied game content.
+- **Recipes.** A preparation recipe is judged by its contents like anything else. The
+  unpublished reproduction artifacts of private runs that the
+  [testing guide](TESTING.md#compatibility-evidence-levels) keeps private stay private.
+- **Input routes and recordings** are not decided here. December 23 left them unanswered, and the
+  testing guide keeps input recordings private.
+- **Knowledge learned using private inputs. Recommended, and the owner's to confirm. Until then
+  such knowledge stays private.** Separately reviewed technical facts and original adaptations
+  may be published when they were learned using authorized private inputs. The private files,
+  raw dumps and captures, personal saves, collection inventory, local availability and paths
+  stay private, under the [private-input rules](../tools/bench/README.md#private-test-inputs).
+  Public applicability may identify a game revision, without publishing or claiming the owner's
+  collection or acquisition history. The testing guide's existing permission for reviewed
+  canonical content identities and scoped compatibility observations is preserved. What stays
+  private is the private and raw run records. The rules that keep working files and outputs of
+  private inputs private or local are unchanged: only a separately reviewed contribution is
+  published.
 - **An unresolved artifact waits** until its concern is resolved.
-- **Adapters and patches.** An original adapter is code or data written for Pinch64's side. A
-  patch that carries game content or rewrites a game image is not one, and the testing guide's
-  exclusion of patches stands. A behavioral change to a game still needs its own evidence under
-  [D30](#d30-delivery-boundaries) and the enhancement rules.
-- **Recipes.** A preparation recipe says how Pinch64 prepares a game. A recipe that reproduces a
-  private run stays with the unpublished reproduction artifacts the testing guide keeps private.
-- **Not decided here.** Input routes and recordings: December 23 left them unanswered, and the
-  [testing guide](TESTING.md#compatibility-evidence-levels) keeps input recordings private.
-  Guarded patches too: December 23 left them unanswered, and a patch of authored guest code
-  that carries no game content and rewrites no image is neither clearly an adapter nor excluded.
-- **Knowledge derived from the private test library.** December 23 kept such maps in private
-  sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs), and
-  the agents' instructions keep catalog results private. This amendment is read as letting
-  reviewed technical knowledge about an image be published even when the project learned it
-  from that library, named only by the identity the testing guide already allows. The
-  library's listings, paths, hashes of its own files, saves, raw runs and per-game figures stay
-  private. The rules that keep maps and other working files of private inputs private or local
-  cover working files and outputs. Only a separately reviewed contribution may be published.
-  Many published maps can show which images the project holds, as the compatibility inventory
-  already does. **This reading is the owner's to confirm. Until then, such knowledge stays
-  private.**
 - **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
   per-game fact, as [D29](#d29-delivery-boundaries) asks.
 - **No metadata service** is added.
