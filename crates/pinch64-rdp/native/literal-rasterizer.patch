@@ -1,0 +1,77 @@
+--- a/parallel-rdp/rdp_device.cpp
++++ b/parallel-rdp/rdp_device.cpp
+@@ -34,6 +34,8 @@
+ #include "shaders/slangmosh.hpp"
+ #endif
+ 
++#include "literal_rasterizer.hpp"
++
+ using namespace Vulkan;
+ 
+ #define STATE_MASK(flag, cond, mask) do { \
+@@ -260,6 +262,19 @@
+ 		else
+ 			return renderer.resolve_shader_define(name, define);
+ 	}));
++	// On ARM64 Android the policy bit requires the exact driver build.
++	// Set or clear the tag before submitting any work, also on a rebuild
++	// where the previous processor's workers have joined.
++	static_assert(sizeof(spirv_bank) / sizeof(uint32_t) >= 189342 + Pinch64::Literal::words);
++	if (auto *program = shader_bank->rasterizer)
++	{
++		auto *shader = program->get_shader(ShaderStage::Compute);
++		const bool use = Pinch64::Literal::enabled(device.get_gpu_properties(),
++		                                          flags & COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT,
++		                                          flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT, factor) &&
++		                 shader && shader->get_layout().spec_constant_mask == 0xff;
++		program->set_literal_rasterizer(use ? spirv_bank + 189342 : nullptr);
++	}
+ 	renderer.set_shader_bank(shader_bank.get());
+ 	vi.set_shader_bank(shader_bank.get());
+ #endif
+--- a/vulkan/shader.hpp
++++ b/vulkan/shader.hpp
+@@ -207,6 +207,16 @@
+ 		layout = new_layout;
+ 	}
+ 
++	void set_literal_rasterizer(const uint32_t *source)
++	{
++		literal_rasterizer = source;
++	}
++
++	const uint32_t *get_literal_rasterizer() const
++	{
++		return literal_rasterizer;
++	}
++
+ 	const PipelineLayout *get_pipeline_layout() const
+ 	{
+ 		return layout;
+@@ -222,6 +232,7 @@
+ 	Device *device;
+ 	Shader *shaders[Util::ecast(ShaderStage::Count)] = {};
+ 	const PipelineLayout *layout = nullptr;
++	const uint32_t *literal_rasterizer = nullptr;
+ 	VulkanCache<Util::IntrusivePODWrapper<Pipeline>> pipelines;
+ 	void destroy_pipeline(const Pipeline &pipeline);
+ };
+--- a/vulkan/command_buffer.cpp
++++ b/vulkan/command_buffer.cpp
+@@ -28,6 +28,7 @@
+ #include "vulkan_prerotate.hpp"
+ #include "indirect_layout.hpp"
+ #include "timer.hpp"
++#include "literal_rasterizer.hpp"
+ #include <string.h>
+ 
+ using namespace Util;
+@@ -1152,6 +1153,7 @@
+ 		info.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+ 
+ 	auto start_ts = Util::get_current_time_nsecs();
+-	VkResult vr = table.vkCreateComputePipelines(device->get_device(), compile.cache, 1, &info, nullptr, &compute_pipeline);
++	VkResult vr = Pinch64::Literal::create(table, device->get_device(), compile.cache, info,
++	                                       compile.program->get_literal_rasterizer(), compute_pipeline);
+ 	auto end_ts = Util::get_current_time_nsecs();
+ 	log_compile_time("compute", compile.hash, end_ts - start_ts, vr, mode);

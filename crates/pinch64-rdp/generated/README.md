@@ -121,6 +121,43 @@ sha256sum storage32-trial.hpp
 cmp storage32-trial.hpp "$Pinch64ShaderInputs/storage32-trial.hpp"
 ```
 
+### Check the Android rasterizer trial
+
+The [build switch](../../../android/README.md#reading-a-run) uses the same
+storage32 trial bank. For a full 1× specialization with an 8×8 workgroup,
+the driver gets a copy of the rasterizer with eight scalar constants.
+The copy keeps the IDs and `WorkgroupSize` composite. The other shader
+instructions stay unchanged.
+
+On x86-64 Linux with GCC and `ANDROID_NDK_HOME` set to the pinned NDK,
+run this from the repository root. The [test](../tests/support/literal-rasterizer.cpp)
+simulates driver selection, cleanup, device loss and fallback.
+Compare the bytes for the sample values, including high bits, with the
+NDK optimizer's result. Repeat the [device cases](../../../docs/GRAPHICS_STRATEGY.md#android-storage32-checks)
+to exercise actual pipelines.
+
+```sh
+set -eu
+work=$(mktemp -d)
+rdp=crates/pinch64-rdp
+vendor=third_party/parallel-rdp-standalone
+tools="$ANDROID_NDK_HOME/shader-tools/linux-x86_64"
+c++ -std=c++17 -Wall -Wextra -Werror -O1 -g -no-pie \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$vendor/vulkan-headers/include" -I"$vendor/parallel-rdp" -I"$vendor/util" \
+  -I"$rdp/native" -I"$rdp/generated" "$rdp/tests/support/literal-rasterizer.cpp" \
+  -o "$work/literal"
+"$work/literal" source >"$work/input.spv"
+"$work/literal" >"$work/result.spv"
+"$tools/spirv-opt" --target-env=vulkan1.1 --set-spec-const-default-value \
+  "0:8 1:8 2:1073741824 3:-1 4:123 5:456 6:789 7:-2147483648" \
+  --freeze-spec-const "$work/input.spv" -o "$work/reference.spv"
+cmp "$work/reference.spv" "$work/result.spv"
+"$tools/spirv-val" --target-env vulkan1.1 "$work/result.spv"
+rm "$work"/literal "$work"/input.spv "$work"/reference.spv "$work"/result.spv
+rmdir "$work"
+```
+
 ## Validate the banks
 
 With Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on `PATH`, run
