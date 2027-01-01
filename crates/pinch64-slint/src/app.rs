@@ -170,6 +170,8 @@ pub struct Desktop {
     first_keys: bool,
     /// The player was told why games run slowly without a graphics card.
     told_software: bool,
+    /// The player was told that this game's fields are too short.
+    told_fields: bool,
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
@@ -419,6 +421,7 @@ impl Desktop {
             notice: None,
             first_keys: false,
             told_software: false,
+            told_fields: false,
             told: (SharedString::default(), false),
             picture: None,
             picture_wider: false,
@@ -1997,6 +2000,7 @@ impl Desktop {
         self.warn_unwritable(ui);
         self.settle_volume(ui, Instant::now());
         self.show_first_keys(ui);
+        self.warn_short_fields(ui);
         self.warn_software(ui);
         self.awake.set(keeps_screen_on(
             self.view.phase,

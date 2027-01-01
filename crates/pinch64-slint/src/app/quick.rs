@@ -594,6 +594,22 @@ impl super::Desktop {
         }
     }
 
+    /// Say once per game that its picture can stay black because of a height
+    /// it sets itself, after any other notice.
+    pub(super) fn warn_short_fields(&mut self, ui: &AppWindow) {
+        if self.view.phase == Phase::Home {
+            self.told_fields = false;
+        }
+        let short = self.view.phase == Phase::Playing && self.view.short_fields;
+        // The first keys wait for a picture, which may never come here.
+        let keys_first = self.first_keys && self.view.picture == Picture::Shown;
+        if short && !self.told_fields && !keys_first && self.notice().is_empty() {
+            self.told_fields = true;
+            let text = ui.global::<PlayerMessages>();
+            self.tell_fitting(text.get_short_fields(), text.get_brief_fields(), OFFER);
+        }
+    }
+
     /// Say once why games run slowly on a computer without a working graphics
     /// driver, after any other notice. A room says itself who is slow.
     pub(super) fn warn_software(&mut self, ui: &AppWindow) {
@@ -946,6 +962,50 @@ mod tests {
             desktop.view.phase = Phase::Playing;
             desktop.show_first_keys(&ui);
             assert_eq!(desktop.notice(), "");
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
+    }
+
+    #[test]
+    fn a_game_with_an_impossible_picture_height_says_so_once() {
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let (ui, app) =
+            super::super::setup::folder::tests::connect(&root.path().join("profile"), false, None);
+        {
+            let desktop = &mut *app.borrow_mut();
+            let told = "This game sets a picture height that the N64 can’t show. \
+                        It may stay black or play wrong.";
+            let mut see = |phase, short, first_keys, expected: &str| {
+                desktop.notice = None;
+                desktop.view.phase = phase;
+                desktop.view.short_fields = short;
+                desktop.view.picture = Picture::Shown;
+                desktop.first_keys = first_keys;
+                desktop.warn_short_fields(&ui);
+                assert_eq!(desktop.notice(), expected, "{phase:?} {short} {first_keys}");
+            };
+            for _ in 0..2 {
+                see(Phase::Playing, false, false, "");
+                see(Phase::Paused, true, false, "");
+                see(Phase::Playing, true, true, "");
+                see(Phase::Playing, true, false, told);
+                see(Phase::Playing, true, false, "");
+                // A later game says it again.
+                see(Phase::Home, false, false, "");
+            }
+            // Other notices come first. The keys don't without a picture.
+            desktop.view.phase = Phase::Playing;
+            desktop.view.short_fields = true;
+            desktop.view.picture = Picture::Missing;
+            desktop.first_keys = true;
+            desktop.tell("Something else".into());
+            desktop.warn_short_fields(&ui);
+            assert_eq!(desktop.notice(), "Something else");
+            desktop.notice = None;
+            desktop.warn_short_fields(&ui);
+            assert_eq!(desktop.notice(), told);
             desktop.view.phase = Phase::Home;
         }
         super::super::Desktop::finish(app).unwrap();

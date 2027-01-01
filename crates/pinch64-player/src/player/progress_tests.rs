@@ -6091,6 +6091,70 @@ fn a_game_with_changed_boot_code_plays_and_restarts() {
     wait_for(&mut player, &|view| view.revision.field >= start + 2);
 }
 
+/// [`counting_game`] with this V_SYNC and first half-line of the picture.
+fn game_with_height<const SYNC: u16, const START: u16>(profile: &Path) -> Active {
+    let mut bytes = counting_game();
+    // vi_ntsc writes 0x20d to V_SYNC and 0x25 and 0x1ff to V_VIDEO.
+    for (from, to) in [(0x020d, SYNC), (0x0025, START)] {
+        let mut at = (0x1000..bytes.len()).step_by(2);
+        let at = at.find(|&at| bytes[at..at + 2] == u16::to_be_bytes(from));
+        let at = at.unwrap();
+        bytes[at..at + 2].copy_from_slice(&to.to_be_bytes());
+    }
+    boot(profile, "game.z64", bytes)
+}
+
+#[test]
+fn a_height_that_does_not_fit_the_register_makes_short_fields() {
+    let scratch = Scratch::new("short-fields");
+    let mut player = play(&scratch.0, game_with_height::<0x834, 0x25>);
+    let short = wait_for(&mut player, &|view| {
+        // A game can still be setting up.
+        assert!(!view.short_fields || view.guest_ticks >= SHORT_FIELD_TICKS);
+        view.short_fields
+    });
+    assert!(short.revision.field > 0);
+    // A loaded state begins its own run, at the same guest time.
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &|view| {
+        view.state_result == StateResult::Captured && view.pending == Pending::None
+    });
+    assert!(player.request(Action::LoadState));
+    let loaded = wait_for(&mut player, &|view| {
+        view.state_result == StateResult::Loaded && view.pending == Pending::None
+    });
+    assert!(loaded.guest_ticks >= SHORT_FIELD_TICKS && !loaded.short_fields);
+}
+
+#[test]
+fn only_fields_shorter_than_a_television_s_are_short() {
+    for (name, game, short) in [
+        (
+            "ntsc",
+            game_with_height::<525, 0x25> as fn(&Path) -> Active,
+            false,
+        ),
+        ("pal", game_with_height::<625, 0x5f>, false),
+        // 0x834 with PAL's window, and twice NTSC's height. No field
+        // reaches the start of these pictures.
+        ("pal-unreached", game_with_height::<0x834, 0x5f>, true),
+        ("ntsc-unreached", game_with_height::<1050, 0x25>, true),
+    ] {
+        let scratch = Scratch::new("field-length");
+        let mut active = game(&scratch.0);
+        let first = active.session.run_field(ControllerState::default());
+        let expected = if short {
+            CartridgeField::NoField
+        } else {
+            CartridgeField::Field
+        };
+        assert_eq!(first, expected, "{name}");
+        assert_eq!(has_short_fields(&active.session), short, "{name}");
+    }
+}
+
 #[test]
 fn only_a_game_of_an_odd_size_may_be_cut_off() {
     fn sized<const SIZE: usize>(profile: &Path) -> Active {

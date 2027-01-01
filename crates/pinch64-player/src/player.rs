@@ -640,6 +640,9 @@ pub struct Observation {
     pub expansion_conflict: bool,
     /// See [`CartridgeSession::has_changed_boot_code`].
     pub changed_boot_code: bool,
+    /// The game has for [`SHORT_FIELD_TICKS`] set fields far shorter than
+    /// any television's, so its picture can stay black.
+    pub short_fields: bool,
     /// See [`CartridgeSession::may_be_cut_off`]. Never for a patched game.
     pub may_be_cut_off: bool,
     pub save_board: Option<SaveBoard>,
@@ -1497,6 +1500,8 @@ struct Output {
     pictured: bool,
     /// Whether the boot code refused the game in this run.
     refused: bool,
+    /// Guest time since when the game's fields are too short.
+    short_since: Option<u64>,
     pictures: readback::Pictures,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
@@ -1543,6 +1548,22 @@ pub enum Picture {
 /// is guest time, so a slow host cannot reach it early.
 const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
 
+/// Guest time with too short fields before the player says so. A game can
+/// pass through such a mode while it sets the video registers one by one.
+const SHORT_FIELD_TICKS: u64 = 2 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
+/// Whether the video output is on with less than half the half-lines of the
+/// shortest television field, 525. A height that does not fit the register
+/// does this, because the console keeps only its low bits (#2656). The
+/// picture may then not even start.
+fn has_short_fields(session: &CartridgeSession) -> bool {
+    const TELEVISION: u32 = 525;
+    session.machine().video_registers().is_some_and(|vi| {
+        let (control, v_sync) = (vi[0], vi[6]);
+        control & 3 != 0 && (1..TELEVISION / 2).contains(&v_sync)
+    })
+}
+
 /// Guest time after which a game that ends keeps the point to continue from.
 /// One opened for a moment has nothing to come back to.
 pub const KEEPS_END_TICKS: u64 = 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
@@ -1564,6 +1585,18 @@ impl Output {
         } else {
             Picture::Missing
         }
+    }
+
+    /// After `guest_ticks` moved, which going back does backward.
+    fn observe_field_length(&mut self, session: &CartridgeSession) {
+        let now = self.guest_ticks;
+        self.short_since =
+            has_short_fields(session).then(|| self.short_since.map_or(now, |since| since.min(now)));
+    }
+
+    fn short_fields(&self) -> bool {
+        self.short_since
+            .is_some_and(|since| self.guest_ticks.saturating_sub(since) >= SHORT_FIELD_TICKS)
     }
 
     fn reset_worker_run(&mut self) {
@@ -1670,6 +1703,7 @@ impl Output {
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
         self.refused = false;
+        self.short_since = None;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.pictures.clear();
         self.voice = Default::default();
@@ -3709,6 +3743,7 @@ impl Player {
                     television: output.television,
                     expansion_conflict: output.expansion_conflict,
                     changed_boot_code: output.changed_boot_code,
+                    short_fields: output.playback.is_none() && output.short_fields(),
                     may_be_cut_off: output.may_be_cut_off,
                     save_board: output.save_board,
                     presence,
@@ -5957,6 +5992,7 @@ impl Active {
         let cleared = delivered_field && frame.is_none();
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.observe_field_length(&self.session);
         output.observe_engine(&self.session);
         if let Some(digest) = &mut output.input_digest {
             digest.record(&ports);
@@ -10081,6 +10117,22 @@ mod tests {
         // A refusal is final, so nothing waits for it.
         output.refused = true;
         assert_eq!(output.picture(), Picture::Refused);
+    }
+
+    #[test]
+    fn short_fields_count_only_while_they_last() {
+        let mut output = Output {
+            guest_ticks: 500,
+            short_since: Some(500),
+            ..Output::default()
+        };
+        assert!(!output.short_fields());
+        output.guest_ticks += SHORT_FIELD_TICKS - 1;
+        assert!(!output.short_fields());
+        output.guest_ticks += 1;
+        assert!(output.short_fields());
+        output.short_since = None;
+        assert!(!output.short_fields());
     }
 
     #[test]

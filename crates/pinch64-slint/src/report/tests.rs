@@ -117,6 +117,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     ];
     view.expansion_active = true;
     view.changed_boot_code = true;
+    view.short_fields = true;
     view.picture = Picture::Missing;
     view.wider_view = Some(pinch64_player::WiderView {
         enabled: true,
@@ -195,6 +196,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     assert_eq!(session.get("requested_memory_mib"), Some(&Value::Null));
     assert_eq!(session["active_memory_mib"], 8);
     assert_eq!(session["changed_boot_code"], true);
+    assert_eq!(session["short_fields"], true);
     assert_eq!(session["first_picture"], "missing");
     assert_eq!(session["wider_view"], true);
     assert_eq!(session["flat_shape"], true);
