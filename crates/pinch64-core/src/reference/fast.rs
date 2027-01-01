@@ -188,6 +188,10 @@ pub(crate) struct FastState {
     /// What line fills will take from the RDP's work, in ticks. Counted at the
     /// next [`Machine::sync_fast`], whose time is the same for every host.
     traffic: u32,
+    /// Whether the host's [`PageMap::hits`] still follow `data`. Anything but a
+    /// burst that changes a record takes this back.
+    #[serde(skip)]
+    followed: bool,
 }
 
 impl FastState {
@@ -203,6 +207,7 @@ impl FastState {
             posted_old: vec![[0; 16]; POSTED],
             posts: 0,
             traffic: 0,
+            followed: false,
         }
     }
 
@@ -341,6 +346,7 @@ impl FastState {
     pub(super) fn cache_step(&mut self, address: u64, physical: u32, operation: usize) {
         match operation {
             0x01 | 0x09 => {
+                self.followed = false;
                 self.data[(address >> 4) as usize % DATA_LINES] &= !burst::UNWRITTEN;
             }
             0x11 | 0x15 | 0x19 => {
@@ -372,7 +378,12 @@ impl FastState {
                 *line = NOTHING;
             }
         }
-        self.for_unwritten(span, |held, _, _| *held &= !burst::UNWRITTEN);
+        let mut any = false;
+        self.for_unwritten(span, |held, _, _| {
+            *held &= !burst::UNWRITTEN;
+            any = true;
+        });
+        self.followed &= !any;
     }
 }
 
@@ -433,6 +444,12 @@ pub(crate) struct PageMap {
     /// The same as of now, before the entries follow.
     wanted: Vec<(u64, u64)>,
     any_guarded: bool,
+    /// What compiled code may access by itself, and the cached segment that
+    /// this follows.
+    #[cfg(feature = "compiled-cpu")]
+    hits: pinch64_native::cpu::Hits,
+    #[cfg(feature = "compiled-cpu")]
+    hits_segment: u32,
 }
 
 impl PageMap {
@@ -456,6 +473,10 @@ impl PageMap {
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             wanted: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
+            #[cfg(feature = "compiled-cpu")]
+            hits: pinch64_native::cpu::Hits::new(ram_bytes),
+            #[cfg(feature = "compiled-cpu")]
+            hits_segment: 0,
         }
     }
 
@@ -519,7 +540,10 @@ impl PageMap {
         self.forget_mapped();
     }
 
+    /// Every change of entries outside a burst ends here.
     fn forget_mapped(&mut self) {
+        #[cfg(feature = "compiled-cpu")]
+        self.hits.clear();
         for page in self.mapped.drain(..) {
             self.entries[page as usize] = UNFILLED | NO_READ | NO_WRITE;
         }
@@ -1231,6 +1255,10 @@ impl Machine {
             entries,
             mapped,
             guarded,
+            #[cfg(feature = "compiled-cpu")]
+            hits,
+            #[cfg(feature = "compiled-cpu")]
+            hits_segment,
             ..
         } = map.as_mut();
         let fast = self.fast.as_mut().expect("the fast engine runs");
@@ -1243,6 +1271,13 @@ impl Machine {
             .values_and_pages();
         let (fpr, fcsr) = self.cop1.registers_and_fcsr();
         let cop1 = cop0.cop1_usable();
+        let cached_segment = if cop0.cached_kseg0() { 4 } else { 8 };
+        #[cfg(feature = "compiled-cpu")]
+        if !std::mem::replace(&mut fast.followed, true)
+            | (std::mem::replace(hits_segment, cached_segment) != cached_segment)
+        {
+            hits.clear();
+        }
         let mut burst = Burst {
             gpr: &mut self.cpu.gpr,
             fpr,
@@ -1279,7 +1314,7 @@ impl Machine {
             posts: &mut fast.posts,
             rsp_runs,
             rsp_can_signal,
-            cached_segment: if cop0.cached_kseg0() { 4 } else { 8 },
+            cached_segment,
             fills: 0,
             data_fills: 0,
             stalls: 0,
@@ -1302,6 +1337,7 @@ impl Machine {
                 self.compiled_cpu
                     .as_deref_mut()
                     .map(|(compiled, code)| (compiled, &*code)),
+                hits,
             ),
         };
         let end = burst.run();

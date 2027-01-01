@@ -156,6 +156,8 @@ pub(crate) struct Compiled {
     /// Whether a line holds code that was found valid since its page changed,
     /// and what such lines hold.
     lines: Box<[bool]>,
+    /// Such a line was added since the last [`Self::takes_lines`].
+    took_lines: bool,
     held: Box<[u8]>,
     /// A bit for each word that was called, by its address without the top.
     called: Box<[u64]>,
@@ -187,6 +189,7 @@ impl Compiled {
             closed: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
             absent: vec![0; (ram_bytes / PAGE).div_ceil(64)].into(),
             lines: vec![false; ram_bytes / LINE].into(),
+            took_lines: false,
             held: vec![0; ram_bytes].into(),
             called: vec![0; ram_bytes / 256].into(),
             asked: BTreeMap::new(),
@@ -392,6 +395,12 @@ impl Compiled {
         self.lines[at as usize / LINE]
     }
 
+    /// Whether any more lines hold code in use since this was last asked.
+    #[inline(always)]
+    pub fn takes_lines(&mut self) -> bool {
+        std::mem::take(&mut self.took_lines)
+    }
+
     /// The function to enter at a PC now, and the physical page of the PC.
     #[inline(always)]
     pub fn at(&mut self, pc: u64, ram: &[u8], map: &[u32; PAGES]) -> Option<(u32, u32)> {
@@ -485,6 +494,7 @@ impl Compiled {
             let bytes = lines.start * LINE..lines.end * LINE;
             self.held[bytes.clone()].copy_from_slice(&ram[bytes]);
             self.lines[lines].fill(true);
+            self.took_lines = true;
         }
         true
     }

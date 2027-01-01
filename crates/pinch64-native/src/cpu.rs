@@ -2,14 +2,17 @@
 
 //! Compiles whole CPU functions. The code works directly on the registers that
 //! a [`Host`] lends it, and calls the host for memory accesses, CACHE
-//! operations, floating point and divisions. It leaves a word that needs more
+//! operations, floating point and divisions. Loads and stores that are among
+//! the host's [`Hits`] need no such call. Code leaves a word that needs more
 //! to the host's interpreter, before that word has any effect.
 
+mod access;
 mod emit;
 mod function;
 #[cfg(test)]
 mod tests;
 
+pub use access::Hits;
 pub use function::{Function, most_float_clocks, reach};
 
 use crate::{Allocation, CompileError, definition_error, host_module};
@@ -27,12 +30,19 @@ pub struct Layout {
     pub lo: usize,
     pub fcsr: usize,
     pub fetched: usize,
+    pub fpr: usize,
+    pub hits: usize,
+    pub ram: usize,
+    pub hidden: usize,
+    pub written: usize,
     /// Values.
     pub pc: usize,
     pub left: usize,
     pub stalls: usize,
     pub code_page: usize,
     pub cop1: usize,
+    pub full_fpr: usize,
+    pub changed: usize,
 }
 
 /// The fields of a host that compiled code uses.
@@ -44,6 +54,14 @@ pub struct State<'r, 'a> {
     /// For each line of the instruction cache, the physical line that it
     /// holds, plus one.
     pub fetched: &'r mut &'a mut [u32; 512],
+    pub fpr: &'r mut &'a mut [u64; 32],
+    /// Where loads and stores need no call.
+    pub hits: &'r mut &'a mut Hits,
+    /// What such an access uses: RDRAM, its hidden bits with a byte for each
+    /// halfword, and a bit for each page that was written.
+    pub ram: &'r mut &'a mut [u8],
+    pub hidden: &'r mut &'a mut [u8],
+    pub written: &'r mut &'a mut [u64],
     /// Where to begin, and where the host goes on.
     pub pc: &'r mut u64,
     /// Time left. A function takes the time of a block before it runs it, and
@@ -55,6 +73,10 @@ pub struct State<'r, 'a> {
     pub code_page: &'r mut u32,
     /// Whether COP1 is usable.
     pub cop1: &'r mut bool,
+    /// Whether the odd floating-point registers are registers of their own.
+    pub full_fpr: &'r mut bool,
+    /// Whether the host need not hear of a store that changes RDRAM.
+    pub changed: &'r mut bool,
 }
 
 /// What runs compiled code. The calls return `false`, before any effect, if
@@ -69,7 +91,8 @@ pub trait Host<'a>: Sized {
 
     /// The load or store with a primary opcode, at a guest address. `value`:
     /// what SB, SH, SW and SD store, the word for LWL, LWR, SWL and SWR, and
-    /// for others the number of the register.
+    /// for others the number of the register. The host does not hear of most
+    /// accesses to lines that are among its [`Hits`].
     fn access<const OPCODE: u32>(&mut self, address: u64, value: u64) -> bool;
 
     /// The instruction at an address completed, and its cache line was absent.
@@ -96,7 +119,7 @@ pub trait Host<'a>: Sized {
 
 /// Panics unless the state lies where the host's layout says. Compiled code
 /// relies on it after every call into the host. With plain fields, the
-/// compiler can tell that it holds, and leaves nothing of this.
+/// compiler can tell that the places hold, and leaves only the lengths.
 #[inline(always)]
 fn check<'a, H: Host<'a>>(host: &mut H) {
     let start = std::ptr::from_ref(host).addr();
@@ -110,19 +133,31 @@ fn check<'a, H: Host<'a>>(host: &mut H) {
         lo: at(state.lo, start),
         fcsr: at(state.fcsr, start),
         fetched: at(state.fetched, start),
+        fpr: at(state.fpr, start),
+        hits: at(state.hits, start),
+        ram: at(state.ram, start),
+        hidden: at(state.hidden, start),
+        written: at(state.written, start),
         pc: at(state.pc, start),
         left: at(state.left, start),
         stalls: at(state.stalls, start),
         code_page: at(state.code_page, start),
         cop1: at(state.cop1, start),
+        full_fpr: at(state.full_fpr, start),
+        changed: at(state.changed, start),
     };
+    let (ram, hidden) = (state.ram.len(), state.hidden.len());
+    assert!(state.hits.fit(ram, hidden, state.written.len()));
     // Every field is then in the host, whose size bounds the offsets.
     const { assert!(size_of::<H>() < i32::MAX as usize) };
     assert!(found == *H::LAYOUT && H::LAYOUT.fits(size_of::<H>()));
 }
 
 impl Layout {
+    /// Inline, as it then is a constant.
+    #[inline(always)]
     const fn fits(&self, size: usize) -> bool {
+        #[inline(always)]
         const fn within(offset: usize, bytes: usize, size: usize) -> bool {
             bytes <= size && offset <= size - bytes
         }
@@ -132,11 +167,18 @@ impl Layout {
             && within(self.lo, pointer, size)
             && within(self.fcsr, pointer, size)
             && within(self.fetched, pointer, size)
+            && within(self.fpr, pointer, size)
+            && within(self.hits, pointer, size)
+            && within(self.ram, 2 * pointer, size)
+            && within(self.hidden, 2 * pointer, size)
+            && within(self.written, 2 * pointer, size)
             && within(self.pc, 8, size)
             && within(self.left, 8, size)
             && within(self.stalls, 8, size)
             && within(self.code_page, 4, size)
             && within(self.cop1, 1, size)
+            && within(self.full_fpr, 1, size)
+            && within(self.changed, 1, size)
     }
 }
 
@@ -145,6 +187,10 @@ type Helper = unsafe extern "C" fn(*mut c_void, u64, u64) -> u32;
 /// What compiled code calls: accesses by the primary opcode from 0x20, then
 /// the other calls of a [`Host`], and then [`FLOATS`].
 type Helpers = [Helper; helper::FLOATS + FLOATS.len()];
+
+/// A load or store that functions share: the host, the address and value of
+/// [`Host::access`], and the table with the host's own.
+type Access = unsafe extern "C" fn(*mut c_void, u64, u64, *const Helpers) -> u32;
 
 /// The format of a COP1 word that has no call of its own.
 pub const ANY_FLOAT: u32 = 32;
@@ -297,10 +343,10 @@ impl<'a, H: Host<'a>> Calls<H> {
     }
 }
 
-/// `entry(host, helpers)`: run from the PC in the host's state. Returns 1 to go
+/// `entry(host, helpers, accesses)`: run from the PC in the host's state. Returns 1 to go
 /// on at the PC then in it, or 0 if the interpreter has to run the word there,
 /// as it does at once if control may not enter this function at that PC.
-type Entry = unsafe extern "C" fn(*mut c_void, *const Helpers) -> u32;
+type Entry = unsafe extern "C" fn(*mut c_void, *const Helpers, *const access::Accesses) -> u32;
 
 /// A function whose machine code a [`Batch`] or [`Code`] holds.
 pub struct Compiled {
@@ -334,11 +380,25 @@ pub struct Code {
     /// These own the entries.
     allocations: Vec<Allocation>,
     bytes: usize,
+    /// What the functions call for loads and stores, and what owns it.
+    accesses: access::Accesses,
+    _shared: Option<Allocation>,
 }
 
 impl Code {
     pub fn new(layout: &'static Layout) -> Self {
+        // The code finds the memory of a slice by the slice's first word.
+        let slice = [0_u8; 3].as_slice();
+        // SAFETY: It consists of a pointer and a length, in an order that is
+        // checked here. Both are words without padding.
+        let words = unsafe { std::mem::transmute::<&[u8], [usize; 2]>(slice) };
+        assert_eq!(words, [slice.as_ptr().addr(), slice.len()]);
+        // A host that refuses this code will refuse the functions too.
+        let mut accesses = [access::refuse as Access; 32];
+        let shared = access::compile(layout, &mut accesses).ok();
         Self {
+            accesses,
+            _shared: shared,
             layout,
             entries: Vec::new(),
             allocations: Vec::new(),
@@ -379,8 +439,15 @@ impl Code {
         // SAFETY: The code was made for this layout, and `check` has shown that
         // the state's fields lie there, also after each call into the host. It
         // reads the references among them again after such a call, and stays
-        // within what they refer to. `self` is borrowed, so the code stays.
-        unsafe { entry(std::ptr::from_mut(host).cast(), helpers) != 0 }
+        // within what they refer to: `check` has compared the lengths with what
+        // the hits allow. `self` is borrowed, so the code stays.
+        unsafe {
+            entry(
+                std::ptr::from_mut(host).cast(),
+                helpers,
+                &raw const self.accesses,
+            ) != 0
+        }
     }
 }
 

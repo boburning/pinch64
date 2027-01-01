@@ -793,6 +793,8 @@ impl Burst<'_> {
             *held |= changed;
         } else {
             let replaced = std::mem::replace(held, line | changed);
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_hit((address >> 4) as usize % DATA_LINES);
             if replaced & UNWRITTEN != 0 && self.rsp_runs {
                 self.evict((address >> 4) as usize % DATA_LINES, replaced & LINE);
             }
@@ -904,6 +906,8 @@ impl Burst<'_> {
         }
         if kept {
             self.data[index] &= !UNWRITTEN;
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_hit(index);
         }
         Ok(())
     }
@@ -1546,6 +1550,8 @@ impl Burst<'_> {
     #[inline(always)]
     fn cache_line(&mut self, operation: usize, address: u64, physical: u32) -> Done {
         self.rounds.changed = true;
+        #[cfg(feature = "compiled-cpu")]
+        self.forget_hit((address >> 4) as usize % DATA_LINES);
         let data = &self.data[(address >> 4) as usize % DATA_LINES];
         let changed = *data & CHANGED != 0;
         let (code_line, data_line) = ((physical >> 5) + 1, (physical >> 4) + 1);

@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs compiled functions within a burst. Their memory accesses, CACHE
-//! operations, floating point and divisions are the interpreter's.
+//! Runs compiled functions within a burst. Their CACHE operations, floating
+//! point and divisions are the interpreter's, and so are their memory accesses
+//! but for those that [`Hits`] allows.
 
 use super::{
-    Burst, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused, UNFILLED,
-    WRITE_BACK_IN_A_ROW, Word, page_of, require, sign,
+    Burst, CHANGED, Compiled, DATA_LINES, Done, LINE, LINE_FILL, NO_READ, NO_WRITE, Refused,
+    UNFILLED, UNWRITTEN, WRITE_BACK_IN_A_ROW, Word, page_of, require, sign,
 };
-use pinch64_native::cpu::{ANY_FLOAT, Code, Host, Layout, State, most_float_clocks};
+use pinch64_native::cpu::{ANY_FLOAT, Code, Hits, Host, Layout, State, most_float_clocks};
 use std::mem::offset_of;
 
 /// What a burst needs to run compiled functions.
 pub(in super::super) struct Use<'a> {
     compiled: Option<(&'a mut Compiled, &'a Code)>,
+    /// Lines of the data cache that a load or store finds there, with nothing
+    /// more to do. Each follows from the page map, the record of the line and
+    /// the code in use, and goes before one of them changes.
+    hits: &'a mut Hits,
     /// The physical page of the function that runs, if it is a mapped one.
     page: u32,
     /// Time that is there beyond `left`, which then only stops blocks from
@@ -21,9 +26,10 @@ pub(in super::super) struct Use<'a> {
 }
 
 impl<'a> Use<'a> {
-    pub fn new(compiled: Option<(&'a mut Compiled, &'a Code)>) -> Self {
+    pub fn new(compiled: Option<(&'a mut Compiled, &'a Code)>, hits: &'a mut Hits) -> Self {
         Self {
             compiled,
+            hits,
             page: 0,
             kept: 0,
         }
@@ -42,11 +48,18 @@ pub(in super::super) static LAYOUT: Layout = Layout {
     lo: offset!(lo),
     fcsr: offset!(fcsr),
     fetched: offset!(fetched),
+    fpr: offset!(fpr),
+    hits: offset!(compiled.hits),
+    ram: offset!(ram),
+    hidden: offset!(hidden),
+    written: offset!(written),
     pc: offset!(pc),
     left: offset!(left),
     stalls: offset!(stalls),
     code_page: offset!(compiled.page),
     cop1: offset!(cop1),
+    full_fpr: offset!(full_fpr),
+    changed: offset!(rounds.changed),
 };
 
 impl Burst<'_> {
@@ -161,6 +174,11 @@ impl Burst<'_> {
                 break true;
             };
             self.compiled.page = page;
+            if index.takes_lines() {
+                self.compiled.hits.clear_stores();
+            }
+            #[cfg(debug_assertions)]
+            self.check_hits();
             let goes_on = code.run(function as usize, self);
             if !goes_on || self.left <= 0 || self.pc == self.rounds.pc {
                 break false;
@@ -300,6 +318,54 @@ impl Burst<'_> {
         Ok(())
     }
 
+    /// An access at this address completed. Let the next ones to its line do so
+    /// without a call, if the line is in RDRAM and no device waits for it.
+    #[inline(always)]
+    fn allow(&mut self, address: u64) {
+        let low = address as u32;
+        let entry = self.map[page_of(address)];
+        let at = entry & !0xfff | low & 0xfff;
+        let record = self.data[low as usize >> 4 & (DATA_LINES - 1)];
+        if entry & NO_READ == 0 && record & LINE == (at >> 4) + 1 {
+            self.compiled.hits.allow(low, at, self.allows_stores(low));
+        }
+    }
+
+    /// Whether a store to a line that is a hit has nothing to do but write.
+    /// Through cached KSEG0 that takes a line that is changed already, and
+    /// whose old bytes are kept for SP DMA.
+    #[inline(always)]
+    fn allows_stores(&self, address: u32) -> bool {
+        let entry = self.map[page_of(address.into())];
+        let code = self.compiled.compiled.as_ref();
+        address >> 29 == self.cached_segment
+            && entry & NO_WRITE == 0
+            && self.data[address as usize >> 4 & (DATA_LINES - 1)] & !LINE == CHANGED | UNWRITTEN
+            && !code.is_some_and(|(code, _)| code.holds(entry & !0xfff | address & 0xfff))
+    }
+
+    /// The record at this index changes.
+    #[inline(always)]
+    pub(super) fn forget_hit(&mut self, index: usize) {
+        self.compiled.hits.forget(index);
+    }
+
+    /// Panics if something changed what a hit follows from.
+    #[cfg(debug_assertions)]
+    fn check_hits(&self) {
+        for (line, physical, stores) in self.compiled.hits.iter() {
+            let entry = self.map[page_of(line.into())];
+            let record = self.data[line as usize >> 4 & (DATA_LINES - 1)];
+            assert!(
+                entry & NO_READ == 0
+                    && entry & !0xfff | line & 0xfff == physical
+                    && record & LINE == (physical >> 4) + 1
+                    && (!stores || self.allows_stores(line)),
+                "the hit at {line:08x} is out of date"
+            );
+        }
+    }
+
     /// `FORMAT` and `FUNCTION` as for [`Host::float`].
     #[inline(always)]
     fn float_compiled<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: Word) -> Done {
@@ -371,17 +437,28 @@ impl<'a> Host<'a> for Burst<'a> {
             lo: &mut self.lo,
             fcsr: &mut self.fcsr,
             fetched: &mut self.fetched,
+            fpr: &mut self.fpr,
+            hits: &mut self.compiled.hits,
+            ram: &mut self.ram,
+            hidden: &mut self.hidden,
+            written: &mut self.written,
             pc: &mut self.pc,
             left: &mut self.left,
             stalls: &mut self.stalls,
             code_page: &mut self.compiled.page,
             cop1: &mut self.cop1,
+            full_fpr: &mut self.full_fpr,
+            changed: &mut self.rounds.changed,
         }
     }
 
     #[inline(always)]
     fn access<const OPCODE: u32>(&mut self, address: u64, value: u64) -> bool {
-        self.access_compiled(OPCODE, address, value).is_ok()
+        let done = self.access_compiled(OPCODE, address, value).is_ok();
+        if done {
+            self.allow(address);
+        }
+        done
     }
 
     fn line(&mut self, pc: u32) -> bool {
