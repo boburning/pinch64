@@ -1659,7 +1659,9 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
     }
 }
 
-/// Every 16-bit input, and 32-bit ones around each power of two and at random.
+/// Every 16-bit input, and 32-bit ones close to zero, around each power of two
+/// and at random. VRCPL and VRSQL also run without a pending input, and VRCP
+/// and VRSQ with one that they must drop.
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "aarch64", target_endian = "little")
@@ -1667,43 +1669,45 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
 #[test]
 fn hot_reciprocals_match_single_issues() {
     let mut random = Random(0x7261_6469);
-    let mut doubles: Vec<u32> = (0..32)
-        .flat_map(|bit| [-2, -1, 0, 1, 2].map(|near| (1u32 << bit).wrapping_add_signed(near)))
+    let mut doubles: Vec<i32> = (0..32)
+        .flat_map(|bit| [-2, -1, 0, 1, 2].map(|near| (1i32 << bit).wrapping_add(near)))
         .flat_map(|input| [input, input.wrapping_neg(), !input])
+        .chain((-0x2_0000..0x2_0000).step_by(7))
         .collect();
-    while doubles.len() < 0x4000 {
-        let bits = random.next() as u32;
+    for _ in 0..0x4000 {
+        let bits = random.next() as i32;
         doubles.push(bits >> (random.next() % 32));
     }
-    let singles: Vec<u32> = (0..=0xffff).collect();
-    for (function, inputs) in [
-        (0x30, &singles),
-        (0x34, &singles),
-        (0x31, &doubles),
-        (0x35, &doubles),
+    let singles: Vec<i32> = (0..0x1_0000).collect();
+    for (function, pending, inputs) in [
+        (0x30, false, &singles),
+        (0x34, false, &singles),
+        (0x31, true, &doubles),
+        (0x35, true, &doubles),
+        (0x31, false, &singles),
+        (0x35, false, &singles),
     ] {
         let mut blocks = enabled();
         let mut start = program(&mut random);
         for lane in 0..8u32 {
-            let op = |function: u32, element: u32, vd: u32, vt: u32| {
-                0x4a00_0000 | element << 21 | vt << 16 | lane << 11 | vd << 6 | function
+            // The operand comes from `lane`, the result goes to another one.
+            let op = |function: u32, vd: u32, vt: u32| {
+                let to = (lane + 3) & 7;
+                0x4a00_0000 | (8 | lane) << 21 | vt << 16 | to << 11 | vd << 6 | function
             };
-            // The high half, whose result is that of the lane before, or for
-            // single precision the one after this lane's low half.
-            let high = op(function & 4 | 0x32, lane, 3, 1);
-            let low = op(function, 8 | lane, 4, 2);
-            let pair = if function & 1 != 0 {
-                [high, low]
-            } else {
-                [low, high]
-            };
-            for (half, word) in (0..).zip(pair) {
-                let address = 0x0400_1000 + 4 * (2 * lane + half);
+            let high = op(function & 4 | 0x32, 3, 1);
+            let low = op(function, 4, 2);
+            // A second low word finds no pending input, or the first one
+            // drops what the high word leaves.
+            let words = if pending { [high, low] } else { [low, high] };
+            let again = op(function, 5, 2);
+            for (i, word) in (0..).zip([words[0], words[1], again]) {
+                let address = 0x0400_1000 + 4 * (3 * lane + i);
                 assert!(start.write_local_word(PhysicalAddress(address), word));
             }
         }
-        assert!(start.write_local_word(PhysicalAddress(0x0400_1040), 0x0800_0000)); // J 0
-        assert!(start.write_local_word(PhysicalAddress(0x0400_1044), 0));
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1060), 0x0800_0000)); // J 0
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1064), 0));
         let clocks = start.clone().try_block(&mut blocks, 64).unwrap();
         blocks.code.last_mut().unwrap().until_promotion = 1;
         let before = blocks.stats();

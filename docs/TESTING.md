@@ -3428,12 +3428,13 @@ during instruction-cache synchronization.
   `flushes` counts cache size resets. `promotions` counts successful
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
-- `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
-  in generated code. `sum_words` counts generated VADD, VSUB, VADDC
+- `product_words` counts VMUD, VMAD, VMULF, VMACF, VRCP, VRCPL, VRSQ and
+  VRSQL executed directly in generated code. `sum_words` counts generated VADD, VSUB, VADDC
   and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE, VCL, VCH,
   VCR and VMRG.
   `logic_words` counts generated VAND, VNAND, VOR, VNOR, VXOR and VNXOR.
-  `move_words` counts generated VSAR, VMOV, MFC2, MTC2 and CFC2.
+  `move_words` counts generated VSAR, VMOV, VRCPH, VRSQH, MFC2, MTC2
+  and CFC2.
   `transfer_words` counts generated LBV, LSV, LLV, LDV and LQV with
   their corresponding stores, plus LRV, LPV and LUV.
   These counters include discarded leads. A

@@ -963,16 +963,6 @@ fn arithmetic(word: u32) -> Option<Vector> {
         0x2b => VectorOp::Logic(Logic::Nor),
         0x2c => VectorOp::Logic(Logic::Xor),
         0x2d => VectorOp::Logic(Logic::Nxor),
-        0x30 | 0x31 | 0x34 | 0x35 => VectorOp::Reciprocal {
-            square_root: word & 4 != 0,
-            mantissas: if word & 4 != 0 {
-                &crate::rsp_divider::RECIPROCAL_SQUARE_ROOT
-            } else {
-                &crate::rsp_divider::RECIPROCAL
-            },
-            double: word & 1 != 0,
-        },
-        0x32 | 0x36 => VectorOp::ReciprocalHigh,
         0x33 => VectorOp::Move,
         _ => return None,
     };
@@ -983,6 +973,26 @@ fn arithmetic(word: u32) -> Option<Vector> {
         vt: ((word >> 16) & 31) as u8,
         element: ((word >> 21) & 15) as u8,
     })
+}
+
+/// The words that use the divider. They have the fields of a VMOV.
+fn division(word: u32) -> Option<Vector> {
+    let square_root = word & 4 != 0;
+    let op = match word & 63 {
+        0x30 | 0x31 | 0x34 | 0x35 => VectorOp::Reciprocal {
+            square_root,
+            double: word & 1 != 0,
+            mantissas: if square_root {
+                &crate::rsp_divider::RECIPROCAL_SQUARE_ROOT
+            } else {
+                &crate::rsp_divider::RECIPROCAL
+            },
+        },
+        0x32 | 0x36 => VectorOp::ReciprocalHigh,
+        _ => return None,
+    };
+    let fields = arithmetic(word & !63 | 0x33)?;
+    Some(Vector { op, ..fields })
 }
 
 /// LBV through LQV and their stores scale a signed seven-bit displacement
@@ -1100,7 +1110,10 @@ impl Plan {
                         end = index + 2;
                     }
                 }
-                Word::Interpreted if promote && let Some(vector) = arithmetic(word) => {
+                Word::Interpreted
+                    if promote
+                        && let Some(vector) = arithmetic(word).or_else(|| division(word)) =>
+                {
                     match vector.op {
                         VectorOp::Product { .. } => work.products += 1,
                         VectorOp::Add
