@@ -596,11 +596,9 @@ impl Rsp {
     }
 
     /// Run up to `words` words with no pipeline model, and stop before one that
-    /// the CPU or a device could notice. Returns how many ran. `arrived` says
-    /// whether the word at the PC starts something, for a block to begin there.
-    /// It changes no result.
+    /// the CPU or a device could notice. Returns how many ran.
     #[inline]
-    pub(crate) fn run_untimed(&mut self, words: u64, arrived: bool, blocks: &mut Blocks) -> u64 {
+    pub(crate) fn run_untimed(&mut self, words: u64, blocks: &mut Blocks) -> u64 {
         if self.halted || self.single_step {
             return 0;
         }
@@ -610,17 +608,15 @@ impl Rsp {
             self.empty_pipeline();
             return 0;
         }
-        self.run_local_words(words, arrived, blocks)
+        self.run_local_words(words, blocks)
     }
 
-    fn run_local_words(&mut self, words: u64, arrived: bool, blocks: &mut Blocks) -> u64 {
+    fn run_local_words(&mut self, words: u64, blocks: &mut Blocks) -> u64 {
         let mut done = 0;
-        // Short slices may never fit a full loop. Let their entry PCs
-        // earn a block too, while keeping long slices on natural starts.
+        // Try a block where the run begins, which is often inside a longer
+        // one that the last run couldn't finish, and after each jump.
         #[cfg(feature = "native-rsp")]
-        let mut arrived = arrived || self.pc == 0 || words < blocks::MAX_WORDS as u64;
-        #[cfg(not(feature = "native-rsp"))]
-        let _ = arrived;
+        let mut arrived = true;
         while done < words {
             let word = self.memory.instruction(self.pc);
             if !Self::local_word(word) {
@@ -665,7 +661,7 @@ impl Rsp {
         let mut reads = false;
         loop {
             let words = end.saturating_sub(reached) / cost;
-            reached += cost * self.run_untimed(words, false, blocks);
+            reached += cost * self.run_untimed(words, blocks);
             let read = self.next_poll().filter(|&(_, word)| {
                 current_read(word) && view.known() && !self.halted && !self.single_step
             });
