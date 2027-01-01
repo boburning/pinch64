@@ -45,7 +45,7 @@ result; they are not an obligation to ship every candidate.
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-| D29 | [Generalized whole-game execution](#d29-delivery-boundaries) | Approved long-term objective | Automatic preparation and mixed execution from original ROMs, without requiring symbols or per-game ports. A transfer claim needs a frozen test. Account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and outside beta gates. |
+| D29 | [Generalized whole-game execution](#d29-delivery-boundaries) | Approved long-term objective | Automatic preparation and mixed execution from original ROMs, without requiring symbols or per-game ports from players. Developer-maintained adaptations through shared machinery are [legitimate](#january-1-2027-maintained-adaptations). A transfer claim needs a frozen test. Account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and outside beta gates. |
 | D30 | [Native specialization, services and prepared runtimes](#d30-delivery-boundaries) | Experiments and adoption conditions | Retain E17/E18 findings. Shared-machine substitutions require ordinary guest continuation with substitutions disabled. A separate runtime must qualify its own contract. [E20](IMPLEMENTATION_PLAN.md#december-22-status) was superseded. [D34](#d34-delivery-boundaries) separately adopts the base runtime. |
 | D31 | Persistent machine snapshots in the core, bound to one core build or, for the player's own states and ordinary libretro loads, one layout | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)). Amended December 26, 2026 for states after an update ([#2082](https://github.com/boburning/pinch64/issues/2082)) and December 27 for libretro ([#2236](https://github.com/boburning/pinch64/issues/2236)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility. The standalone player, and libretro when the frontend reports an ordinary load, also load a state from another build when a second fingerprint, of the definitions that decide the layout, is the same: most updates change the core but not what a state holds. That is best effort for one person's own files and no promise ([boundaries](#d31-delivery-boundaries)). The derived layout is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from an encoder of the same layout. Revisit with a versioned schema when states must survive every update or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
@@ -352,6 +352,38 @@ The [delivery sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery) retai
 M0–M6 and current owners. Product input, saves, pacing, the Slint player and libretro
 advance alongside research. Optional analysis/cache/native outcomes do not change
 beta scope, D23 host qualification, D22 quality authority or offline operation.
+
+### January 1, 2027: maintained adaptations
+
+On January 1, 2027 the owner clarified, as [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8287105374):
+
+- **A hybrid is an acceptable successful end state.** Developer-maintained adaptations, including
+  title- and revision-specific ones, are legitimate ways to deliver useful capabilities through
+  shared machinery. Reusable understanding and the catalogue goal stay the aim. The player's side
+  is as stated above: supply the ROM and play, without managing annotations or separate ports.
+- **Publication follows the content.** When a proposed adaptation contains material that
+  [D33's publication rule](#d33-delivery-boundaries) restricts, its publication is resolved
+  before it ships. An adaptation is not automatically such an artifact. An authored shared fix,
+  scoped integration knowledge, information derived privately on the user's machine and a
+  distributed game-derived payload are different cases. Assess the actual content and
+  provenance. This gives no blanket approval to publish restricted material, and the publication
+  rule is not a general prohibition on maintained adaptations.
+- **No proof of impossibility first.** An agent may use an adaptation when justified without
+  proving that every general approach is impossible, and may later generalize or replace it.
+- **Claims stay precise.** A result that required new title-specific code does not meet
+  [G3](EXECUTION_STRATEGY.md#capability-levels). It can still be a useful product result and
+  evidence that shared machinery reduces the work needed for another game. Record what was
+  reused, what had to be added, and the material validation and maintenance work. The number
+  of adaptations is neither a success threshold nor a limit.
+- **Adoption.** Tradeoffs are addressed when there is a concrete candidate. If useful scoped
+  delivery is held up by an existing condition, bring the evidence and the proposed change to
+  the owner, and do not treat the condition as permanently unquestionable. A separate optimized
+  execution contract remains available when a specific benefit justifies it and the supported
+  behavior is understood.
+
+This adds no experiment approval, no arbitrary limit and no requirement to demonstrate broad
+transfer before a useful improvement. Unchanged: [D33](#d33-delivery-boundaries)'s publication
+rule, [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults.
 
 ## D30 delivery boundaries
 
