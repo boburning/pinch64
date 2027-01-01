@@ -92,7 +92,8 @@ pub struct RspBlockStats {
     pub compiled: u64,
     /// Successful replacements included in `compiled`.
     pub promotions: u64,
-    /// Generated VMUD, VMAD, VMULF and VMACF words, including discarded leads.
+    /// Generated VMUD, VMAD, VMULF, VMACF, VRCP(L) and VRSQ(L) words, including
+    /// discarded leads.
     pub product_words: u64,
     /// Generated VADD, VSUB, VADDC and VSUBC words, including discarded leads.
     pub sum_words: u64,
@@ -100,7 +101,8 @@ pub struct RspBlockStats {
     pub select_words: u64,
     /// Generated VAND through VNXOR words, including discarded leads.
     pub logic_words: u64,
-    /// Generated VMOV, VSAR, MFC2, MTC2 and CFC2 words, including discarded leads.
+    /// Generated VMOV, VSAR, VRCPH, VRSQH, MFC2, MTC2 and CFC2 words, including
+    /// discarded leads.
     pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
@@ -574,7 +576,7 @@ impl Code {
     /// Run this first plan from now on.
     fn start_with(&mut self, plan: Plan) {
         let improves = |call: &Call| match *call {
-            Call::Compute(_, word) => arithmetic(word).is_some(),
+            Call::Compute(_, word) => computation(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
             Call::Control(_) | Call::Camera(_) => false,
@@ -971,6 +973,33 @@ fn arithmetic(word: u32) -> Option<Vector> {
     })
 }
 
+/// Every vector word with a generated form.
+fn computation(word: u32) -> Option<Vector> {
+    arithmetic(word).or_else(|| division(word))
+}
+
+/// The words that use the divider. They have the fields of a VMOV. The
+/// hybrid's regions copy only `arithmetic`, because their frames have no
+/// divider.
+fn division(word: u32) -> Option<Vector> {
+    let square_root = word & 4 != 0;
+    let op = match word & 63 {
+        0x30 | 0x31 | 0x34 | 0x35 => VectorOp::Reciprocal {
+            square_root,
+            double: word & 1 != 0,
+            mantissas: if square_root {
+                &crate::rsp_divider::RECIPROCAL_SQUARE_ROOT
+            } else {
+                &crate::rsp_divider::RECIPROCAL
+            },
+        },
+        0x32 | 0x36 => VectorOp::ReciprocalHigh,
+        _ => return None,
+    };
+    let fields = arithmetic(word & !63 | 0x33)?;
+    Some(Vector { op, ..fields })
+}
+
 /// LBV through LQV and their stores scale a signed seven-bit displacement
 /// by their full width. LRV scales by sixteen, LPV and LUV by eight.
 fn transfer(word: u32) -> Option<Transfer> {
@@ -1082,7 +1111,7 @@ impl Plan {
                         end = index + 2;
                     }
                 }
-                Word::Interpreted if promote && let Some(vector) = arithmetic(word) => {
+                Word::Interpreted if promote && let Some(vector) = computation(word) => {
                     match vector.op {
                         VectorOp::Product { .. } => work.products += 1,
                         VectorOp::Add
@@ -1095,7 +1124,10 @@ impl Plan {
                         | VectorOp::ClipReverse
                         | VectorOp::Merge => work.selections += 1,
                         VectorOp::Logic(_) => work.logic += 1,
-                        VectorOp::Move | VectorOp::ReadAccumulator => work.moves += 1,
+                        VectorOp::Reciprocal { .. } => work.products += 1,
+                        VectorOp::Move | VectorOp::ReciprocalHigh | VectorOp::ReadAccumulator => {
+                            work.moves += 1;
+                        }
                     }
                     operations.push(Operation::Vector(vector));
                 }

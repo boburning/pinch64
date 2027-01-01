@@ -72,7 +72,7 @@ pub fn prepare() {
     let operations = items("pinch64-native/src/rsp.rs").filter_map(operation);
     fs::write(
         out.join("operations.rs"),
-        quote!(mod vectors; #(#operations)*).to_string(),
+        quote!(#[expect(dead_code, reason = "regions leave the divider to C")] mod vectors; #(#operations)*).to_string(),
     )
     .unwrap();
     fs::create_dir_all(out.join("vectors")).unwrap();

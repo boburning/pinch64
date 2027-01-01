@@ -73,6 +73,15 @@ pub enum VectorOp {
     Merge,
     /// Write the bitwise result to VD and the low accumulator.
     Logic(Logic),
+    /// VRCP, VRCPL, VRSQ and VRSQL write one lane of VD, the low accumulator
+    /// and the divider's output. VRCPL and VRSQL also use a pending input.
+    Reciprocal {
+        square_root: bool,
+        double: bool,
+        mantissas: &'static [u16; 512],
+    },
+    /// VRCPH and VRSQH read the last result's high half and leave an input.
+    ReciprocalHigh,
     /// VMOV writes one lane of VD and all eight lanes of the low accumulator.
     Move,
     /// VSAR reads one accumulator slice without changing the accumulator.
@@ -136,6 +145,90 @@ fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
     let pointer = b.func.dfg.value_type(frame);
     b.ins()
         .load(pointer, MemFlagsData::trusted(), frame, offset as i32)
+}
+
+/// Leave `operand` as the high half of the next input. Returns the high half
+/// of the last result.
+fn divide_high(b: &mut FunctionBuilder<'_>, frame: Value, operand: Value) -> Value {
+    let latches = bank(b, frame, offset_of!(Frame<()>, divider));
+    let high = b.ins().uextend(types::I32, operand);
+    let pending = b.ins().bor_imm_u(high, 1 << 16);
+    b.ins().store(MemFlagsData::trusted(), pending, latches, 0);
+    let output = b
+        .ins()
+        .load(types::I32, MemFlagsData::trusted(), latches, 4);
+    b.ins().ireduce(types::I16, output)
+}
+
+/// The low half of the reciprocal or reciprocal square root of `operand`. The
+/// high half goes to the divider's output, and a pending input is used up.
+fn divide(
+    b: &mut FunctionBuilder<'_>,
+    frame: Value,
+    operand: Value,
+    square_root: bool,
+    double: bool,
+    mantissas: &'static [u16; 512],
+) -> Value {
+    let latches = bank(b, frame, offset_of!(Frame<()>, divider));
+    let mut input = b.ins().sextend(types::I32, operand);
+    if double {
+        let pending = b
+            .ins()
+            .load(types::I32, MemFlagsData::trusted(), latches, 0);
+        let high = b.ins().ishl_imm_u(pending, 16);
+        let low = b.ins().uextend(types::I32, operand);
+        let both = b.ins().bor(high, low);
+        input = b.ins().select(pending, both, input);
+    }
+    let none = b.ins().iconst(types::I32, 0);
+    b.ins().store(MemFlagsData::trusted(), none, latches, 0);
+
+    // Large negative inputs use one's complement for normalization.
+    let negated = b.ins().ineg(input);
+    let inverted = b.ins().bnot(input);
+    let small = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, input, -0x8000);
+    let positive = b.ins().select(small, negated, inverted);
+    let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, input, 0);
+    let magnitude = b.ins().select(negative, positive, input);
+    // Zero gets its own result below. Shifts use their count modulo 32, so
+    // until then it reads a valid table entry too.
+    let leading = b.ins().clz(magnitude);
+    let normal = b.ins().ishl(magnitude, leading);
+    let index = b.ins().ushr_imm_u(normal, 22);
+    let mut index = b.ins().band_imm_u(index, 0x1ff);
+    let top = b.ins().iconst(types::I32, 31);
+    let scale = b.ins().isub(top, leading);
+    let scale = if square_root {
+        let even = b.ins().band_imm_u(index, 0x1fe);
+        let odd = b.ins().band_imm_u(leading, 1);
+        index = b.ins().bor(even, odd);
+        b.ins().ushr_imm_u(scale, 1)
+    } else {
+        scale
+    };
+    let pointer = b.func.dfg.value_type(frame);
+    let table = b.ins().iconst(pointer, mantissas.as_ptr().addr() as i64);
+    let index = b.ins().uextend(pointer, index);
+    let offset = b.ins().ishl_imm_u(index, 1);
+    let entry = b.ins().iadd(table, offset);
+    let mantissa = b
+        .ins()
+        .uload16(types::I32, MemFlagsData::trusted(), entry, 0);
+    let mantissa = b.ins().bor_imm_u(mantissa, 1 << 16);
+    let mantissa = b.ins().ishl_imm_u(mantissa, 14);
+    let result = b.ins().ushr(mantissa, scale);
+    let inverted = b.ins().bnot(result);
+    let result = b.ins().select(negative, inverted, result);
+    let largest = b.ins().iconst(types::I32, 0x7fff_ffff);
+    let result = b.ins().select(input, result, largest);
+    let lowest = b.ins().icmp_imm_s(IntCC::Equal, input, -0x8000);
+    let edge = b.ins().iconst(types::I32, 0xffff_0000);
+    let result = b.ins().select(lowest, edge, result);
+
+    let high = b.ins().ushr_imm_u(result, 16);
+    b.ins().store(MemFlagsData::trusted(), high, latches, 4);
+    b.ins().ireduce(types::I16, result)
 }
 
 impl Vectors {
@@ -391,8 +484,8 @@ impl Vectors {
         let (vectors, acc) = self.banks(b, frame);
         // Both sources precede the write, including VD == VT on a shuffle.
         let left = self.read(b, vectors, vector.vs);
-        let right = self.read(b, vectors, vector.vt);
-        let right = route(b, right, vector.element);
+        let source = self.read(b, vectors, vector.vt);
+        let right = route(b, source, vector.element);
         let vco_address = |b: &mut FunctionBuilder<'_>| bank(b, frame, offset_of!(Frame<()>, vco));
         let vcc_address = |b: &mut FunctionBuilder<'_>| bank(b, frame, offset_of!(Frame<()>, vcc));
         let output = match vector.op {
@@ -475,6 +568,22 @@ impl Vectors {
                 let destination = self.read(b, vectors, vector.vd);
                 let value = b.ins().extractlane(right, lane);
                 self.low = Some(right);
+                b.ins().insertlane(destination, value, lane)
+            }
+            VectorOp::Reciprocal { .. } | VectorOp::ReciprocalHigh => {
+                let lane = vector.vs & 7;
+                let destination = self.read(b, vectors, vector.vd);
+                // The operand takes the raw lane, the accumulator the routed ones.
+                let operand = b.ins().extractlane(source, vector.element & 7);
+                self.low = Some(right);
+                let value = match vector.op {
+                    VectorOp::Reciprocal {
+                        square_root,
+                        double,
+                        mantissas,
+                    } => divide(b, frame, operand, square_root, double, mantissas),
+                    _ => divide_high(b, frame, operand),
+                };
                 b.ins().insertlane(destination, value, lane)
             }
             VectorOp::ReadAccumulator => self.read_accumulator(b, acc, vector.element),

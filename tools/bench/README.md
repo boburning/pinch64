@@ -3571,6 +3571,8 @@ Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
 Before generated MFC2 and MTC2, `move_words` covers only VSAR and VMOV.
 Before generated clipping and CFC2, `select_words` excludes VCL, VCH
 and VCR and `move_words` excludes CFC2.
+Before generated reciprocals, neither `product_words` nor `move_words`
+covers the VRCP and VRSQ words.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host

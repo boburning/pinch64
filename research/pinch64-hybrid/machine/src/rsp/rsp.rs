@@ -43,8 +43,8 @@ impl Rsp {
             vco,
             vcc,
             vce,
-            pending_high: *pending,
-            output_high: *output,
+            pending_high: pending,
+            output_high: output,
             cop0,
         };
         let limit = u32::try_from(words).unwrap_or(u32::MAX);
@@ -59,8 +59,7 @@ impl Rsp {
         self.pc = burst.pc;
         self.resume_pc = burst.slot.map(|s| s.resume);
         self.taken_slot = burst.slot.is_some_and(|s| s.taken);
-        *pending = burst.pending_high;
-        *output = burst.output_high;
+        divider.set_interpreter_latches(burst.pending_high, burst.output_high);
         let (vco, vcc, vce) = (burst.vco, burst.vcc, burst.vce);
         self.vector.write_control(0, vco.into());
         self.vector.write_control(1, vcc.into());

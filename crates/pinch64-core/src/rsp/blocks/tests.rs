@@ -1636,7 +1636,7 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
             0x4b40_051d,                  // VSAR v20, ACC_LO
             op(0x31, 12, 1, 1),           // VRCPL consumes the pending input
             0x0800_0000,                  // J 0
-            op(0x1d, 21, 1, 2),           // VSAR after a core call
+            op(0x1d, 21, 1, 2),           // VSAR after the divider
         ]);
         for (i, word) in words.into_iter().enumerate() {
             assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
@@ -1653,8 +1653,87 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
         assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
         let after = blocks.stats();
         assert_eq!(after.logic_words - before.logic_words, 6);
-        assert_eq!(after.move_words - before.move_words, 10);
-        assert_eq!(after.interpreted - before.interpreted, 2);
+        assert_eq!(after.move_words - before.move_words, 11);
+        assert_eq!(after.product_words - before.product_words, 2);
+        assert_eq!(after.interpreted, before.interpreted);
+    }
+}
+
+/// Every 16-bit input, and 32-bit ones close to zero, around each power of two
+/// and at random. VRCPL and VRSQL also run without a pending input, and VRCP
+/// and VRSQ with one that they must drop.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
+#[test]
+fn hot_reciprocals_match_single_issues() {
+    let mut random = Random(0x7261_6469);
+    let mut doubles: Vec<i32> = (0..32)
+        .flat_map(|bit| [-2, -1, 0, 1, 2].map(|near| (1i32 << bit).wrapping_add(near)))
+        .flat_map(|input| [input, input.wrapping_neg(), !input])
+        .chain((-0x2_0000..0x2_0000).step_by(7))
+        .collect();
+    for _ in 0..0x4000 {
+        let bits = random.next() as i32;
+        doubles.push(bits >> (random.next() % 32));
+    }
+    let singles: Vec<i32> = (0..0x1_0000).collect();
+    for (function, pending, inputs) in [
+        (0x30, false, &singles),
+        (0x34, false, &singles),
+        (0x31, true, &doubles),
+        (0x35, true, &doubles),
+        (0x31, false, &singles),
+        (0x35, false, &singles),
+    ] {
+        let mut blocks = enabled();
+        let mut start = program(&mut random);
+        for lane in 0..8u32 {
+            // The operand comes from `lane`, the result goes to another one.
+            // Elements below 8 do not repeat the operand in every routed lane.
+            let op = |function: u32, vd: u32, vt: u32| {
+                let to = (lane + 3) & 7;
+                let element = if function & 3 == 2 { lane } else { 8 | lane };
+                0x4a00_0000 | element << 21 | vt << 16 | to << 11 | vd << 6 | function
+            };
+            let high = op(function & 4 | 0x32, 3, 1);
+            let low = op(function, 4, 2);
+            // A second low word finds no pending input, or the first one
+            // drops what the high word leaves.
+            let words = if pending { [high, low] } else { [low, high] };
+            let again = op(function, 5, 2);
+            for (i, word) in (0..).zip([words[0], words[1], again]) {
+                let address = 0x0400_1000 + 4 * (3 * lane + i);
+                assert!(start.write_local_word(PhysicalAddress(address), word));
+            }
+        }
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1060), 0x0800_0000)); // J 0
+        assert!(start.write_local_word(PhysicalAddress(0x0400_1064), 0));
+        let clocks = start.clone().try_block(&mut blocks, 64).unwrap();
+        let code = blocks.code.last_mut().unwrap();
+        assert_ne!(code.until_promotion, 0);
+        code.until_promotion = 1;
+        let before = blocks.stats();
+        for inputs in inputs.as_chunks::<8>().0 {
+            let mut hot = start.clone();
+            let banks = hot.vector.banks(hot.memory.dmem_mut());
+            for (lane, &input) in inputs.iter().enumerate() {
+                banks.vectors[1][lane] = (input >> 16) as u16;
+                banks.vectors[2][lane] = input as u16;
+            }
+            let mut ordinary = hot.clone();
+            assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+            for _ in 0..clocks {
+                ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            let [hot, ordinary] = [&mut hot, &mut ordinary].map(|rsp| {
+                let banks = rsp.vector.banks(rsp.memory.dmem_mut());
+                (*banks.vectors, *banks.accumulator, *banks.divider)
+            });
+            assert_eq!(hot, ordinary, "{function:x} {inputs:x?}");
+        }
+        assert_eq!(blocks.stats().interpreted, before.interpreted);
     }
 }
 
