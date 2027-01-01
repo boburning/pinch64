@@ -448,6 +448,16 @@ fn replay_trace(
     )
 }
 
+/// Workspace builds unify the player frontends' compilers into the host. This
+/// reference tool runs each only with its own feature, and compiles CPU
+/// functions only on request.
+fn only_own_compilers(session: &mut CartridgeSession) {
+    if !cfg!(feature = "native-rsp") {
+        session.set_native_rsp(false);
+    }
+    session.interpret_cpu();
+}
+
 /// Exercise the production codec without accepting external state bytes.
 /// Previous request outputs have already been drained by the caller.
 fn roundtrip(session: &mut CartridgeSession) -> Result<(usize, String), String> {
@@ -914,11 +924,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
-    // Workspace builds unify `native-rsp` into the host through the player
-    // frontends; this reference tool runs blocks only with its own feature.
-    if !cfg!(feature = "native-rsp") {
-        session.set_native_rsp(false);
-    }
+    only_own_compilers(&mut session);
     session.set_engine(requested_engine);
     #[cfg(feature = "compiled-cpu")]
     session.set_cpu_compilation(options.cpu_compilation);

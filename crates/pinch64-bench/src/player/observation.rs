@@ -101,7 +101,7 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
         "missing guest Vulkan observation"
     );
     ensure!(
-        session["cpu_engine"] == "reference",
+        matches!(text(session, "cpu_engine")?, "native" | "reference"),
         "unexpected CPU engine"
     );
     ensure!(
@@ -125,6 +125,7 @@ fn slint(identity: &mut Value, session: &Value, backend: &Value) -> Result<()> {
         None => session["timing_reason"] == "room",
     };
     identity["room"] = json!(room);
+    identity["cpu_engine"] = session["cpu_engine"].clone();
     identity["rsp_engine"] = session["rsp_engine"].clone();
     identity["render_scale"] = quality["scale"].clone();
     // Reports from before the setting have none.

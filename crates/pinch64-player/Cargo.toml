@@ -18,6 +18,11 @@ pinch64-sdl = { path = "../pinch64-sdl" }
 png.workspace = true
 sdl3.workspace = true
 
+# The Fast engine compiles busy CPU functions on the systems where that is
+# qualified for players (#2584).
+[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))'.dependencies]
+pinch64-host = { path = "../pinch64-host", features = ["compiled-cpu"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 

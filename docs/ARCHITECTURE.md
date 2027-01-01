@@ -7279,13 +7279,14 @@ a fast slice continues under the same profile.
 
 #### Compiled CPU functions
 
-The opt-in feature `compiled-cpu` lets the fast engine compile busy CPU
-functions while the guest runs, on its own and without per-game input
-([#2584](https://github.com/boburning/pinch64/issues/2584)). No default build,
-player, core option or release has it. A developer build of the headless tool
-turns it on with `--compile-cpu`. D33 names this the
-[current main route](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
-for developing native execution. Switching it on for players is a separate decision.
+The fast engine compiles busy CPU functions while the guest runs, on its own
+and without per-game input
+([#2584](https://github.com/boburning/pinch64/issues/2584)). The owner
+[switched it on](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+for players on Windows and Linux on January 1, 2027. The player and the
+libretro core enable the Cargo feature `compiled-cpu` on those systems with an
+x86-64 processor, without a setting. Other targets interpret the CPU. The
+headless tool does too, unless a build with the feature gets `--compile-cpu`.
 
 The guest does the same with or without it, and however late a function is
 ready. Compiled code works on the interpreter's own registers and memory. It
@@ -7311,8 +7312,9 @@ interpreter before that word has an effect.
   only in the line that was posted last, since any other has to be posted.
   Debug builds check the whole table before compiled code runs.
 - Lifetime: the functions belong to one `Machine` and are host state, outside
-  snapshots and digests. They survive a change of engine and a restore to the
-  same RDRAM size. All are freed when there is too much machine code.
+  snapshots and digests. They survive a handover between the engines and a
+  restore to the same RDRAM size. A session that asks for the exact engine has
+  none. All are freed when there is too much machine code.
 - [Boundary](../crates/pinch64-native/src/cpu.rs): `pinch64-native` owns the
   machine code and all unsafe steps. The core lends it registers through a
   safe trait, whose layout is checked.

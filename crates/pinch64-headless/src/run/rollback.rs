@@ -763,9 +763,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             );
         }
     }
-    if !cfg!(feature = "native-rsp") {
-        session.set_native_rsp(false);
-    }
+    super::only_own_compilers(&mut session);
     if options.fast {
         session.set_engine(Engine::Fast);
     }

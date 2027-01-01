@@ -18,7 +18,7 @@ const TRAINER: &[&str] = &[
     "-p",
     "pinch64-headless",
     "--features",
-    "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer",
+    "pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/compiled-cpu,pinch64-headless/trainer",
 ];
 const BINARY: &str = "pinch64-trainer";
 const SCENE: &str = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64";
@@ -279,6 +279,9 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
             .args(["cartridge", "run", "--format", "json", "--discard-draws"]);
         if engine == "fast" {
             cmd.arg("--fast");
+            if name == "training.z64" {
+                cmd.args(["--compile-cpu", "check"]);
+            }
         }
         let report = output(cmd.arg("--fields").arg(fields.to_string()).args([
             "--memory",
@@ -298,6 +301,11 @@ pub(crate) fn train(build: &mut Build<'_>, args: &[&str]) -> Result<Value> {
                         Some(value) => value == engine,
                     }),
                 "training scene did not run on the {engine} engine"
+            );
+            let compiled = data["cpu_compilation"]["instructions"].as_u64();
+            ensure!(
+                (engine == "fast") == (compiled > Some(0)),
+                "unexpected CPU compilation in training on the {engine} engine"
             );
         }
         profiles.push(profile);
@@ -350,7 +358,7 @@ mod tests {
             describe(&command),
             concat!(
                 "cargo build --locked --release -p pinch64-slint --no-default-features --features player ",
-                "-p pinch64-headless --features pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/trainer ",
+                "-p pinch64-headless --features pinch64-headless/rdp,pinch64-headless/native-rsp,pinch64-headless/compiled-cpu,pinch64-headless/trainer ",
                 "--bin pinch64-trainer"
             )
         );

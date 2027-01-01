@@ -346,7 +346,9 @@ fn worker(session: &mut Value, view: &Observation) {
         Some(EngineChoice::Forced(_)) => "developer",
         Some(EngineChoice::Default(_)) => "default",
     });
-    session["cpu_engine"] = json!("reference");
+    // The accurate engine interprets every instruction.
+    let compiles = running == Engine::Fast && pinch64_player::COMPILES_CPU;
+    session["cpu_engine"] = json!(if compiles { "native" } else { "reference" });
     session["rsp_engine"] = json!(match view.native_rsp {
         Some(true) => "native",
         Some(false) => "reference",
