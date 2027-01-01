@@ -212,7 +212,7 @@ impl State {
     fn hides_all(self, c: &[u32]) -> bool {
         let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
         let [top, bottom] = self.clip.map(|v| (v & 4095) as i32);
-        [(top, top + 4), (bottom - 4, bottom)]
+        [(top, top + 1), (bottom - 1, bottom)]
             .iter()
             .all(|&(a, b)| {
                 let (left, right) = triangle_extent(c, a, b);
@@ -658,14 +658,16 @@ struct Backdrop {
     // Only repeat split rows with the same vertical extent and width.
     row: Option<Strip>,
     split: bool,
-    split_rows: std::collections::BTreeSet<[u32; 2]>,
-    previous_rows: std::collections::BTreeSet<[u32; 2]>,
+    split_rows: std::collections::BTreeSet<(bool, [u32; 2])>,
+    previous_rows: std::collections::BTreeSet<(bool, [u32; 2])>,
     // Scenery may be laid column by column: shorter runs of this
     // picture, and the rows that pairs of them filled. Such a page
     // can scroll, so later pictures need not repeat the exact rows.
+    flat_row: bool,
+    last_tile: Option<Strip>,
     columns: Vec<Strip>,
-    column_rows: Option<[u32; 2]>,
-    previous_columns: Option<[u32; 2]>,
+    column_rows: Vec<Strip>,
+    previous_columns: Vec<Strip>,
     drew: bool,
     waiting: bool,
     strip: bool,
@@ -688,6 +690,12 @@ impl Coverage {
 }
 
 impl Backdrop {
+    fn break_run(&mut self) {
+        self.row = None;
+        self.columns.clear();
+        self.last_tile = None;
+    }
+
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
         if self.drew {
@@ -700,7 +708,7 @@ impl Backdrop {
                 } else {
                     Default::default()
                 },
-                previous_columns: self.column_rows.filter(|_| previous_width.is_some()),
+                previous_columns: std::mem::take(&mut self.column_rows),
                 ..Self::default()
             };
         }
@@ -762,21 +770,12 @@ fn backdrops(
             } else {
                 past.finish(state.width());
             }
-            past.row = None;
+            past.break_run();
         }
         if code == 0x2d && state.clip != c[..2] {
-            past.row = None;
+            past.break_run();
         }
         state.observe(c);
-        if past.waiting && matches!(code, 0x24 | 0x25) && past.camera.triangles == 0 {
-            past.finish(state.width());
-        }
-        past.drew |= state.artwork(c);
-        // Use the decision at this point in command order, even when
-        // the capture contains several pictures.
-        if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
-            unchanged[i] = true;
-        }
         // Two flat triangles can make a tile of the background.
         let flat = matches!(code, 8..=15)
             && !camera[i]
@@ -787,8 +786,17 @@ fn backdrops(
                 && state.mode[1] & 4 == 0
                 && state.mode[1] & 0x30 != 0
                 && c[c.len() - 3] | c[c.len() - 1] != 0);
+        if past.waiting && (flat || matches!(code, 0x24 | 0x25)) && past.camera.triangles == 0 {
+            past.finish(state.width());
+        }
+        past.drew |= state.artwork(c);
+        // Use the decision at this point in command order, even when
+        // the capture contains several pictures.
+        if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
+            unchanged[i] = true;
+        }
         if matches!(code, 8..=15) && !flat {
-            past.row = None;
+            past.break_run();
             if camera[i] && state.spans(x(state.clip[0]), x(state.clip[1])) {
                 past.camera.observe(state, c);
                 if past.camera.scene() {
@@ -807,7 +815,7 @@ fn backdrops(
                 past.depth.observe(state, c);
             }
         } else if code == 0x36 {
-            past.row = None;
+            past.break_run();
         } else if past.camera.triangles == 0 && (flat || matches!(code, 0x24 | 0x25)) {
             let tile = if flat {
                 Strip::triangle(state, c)
@@ -815,18 +823,23 @@ fn backdrops(
                 let right = x(c[0]) + if state.cycle() == 2 { 4 } else { 0 };
                 Strip::new(state, c, x(c[1]), right)
             };
+            if flat != past.flat_row {
+                past.break_run();
+                past.flat_row = flat;
+            }
             // A short remainder can follow an already spanning row.
             // Extend that candidate through either edge, but do not
             // include unrelated artwork laid on top of the row.
             if let Some(joined) = tile.join(past.row)
                 && let Some(prev) = past.row
                 // The second half of a triangle tile adds nothing.
-                && (flat || joined.left < prev.left || joined.right > prev.right)
+                && ((flat && past.last_tile == Some(tile)) || joined.left < prev.left || joined.right > prev.right)
             {
                 past.row = Some(joined);
                 past.split |= resumed;
             } else {
-                if let Some(row) = past.row
+                if !flat
+                    && let Some(row) = past.row
                     && !row.spans(state)
                     && past.columns.len() < 64
                 {
@@ -837,7 +850,9 @@ fn backdrops(
                 past.split = false;
             }
             resumed = false;
-            if let Some(row) = past.row
+            past.last_tile = Some(tile);
+            if !flat
+                && let Some(row) = past.row
                 && !row.spans(state)
                 && let Some(at) = past.columns.iter().position(|other| {
                     other
@@ -845,29 +860,31 @@ fn backdrops(
                         .is_some_and(|whole| whole.spans(state))
                 })
             {
-                past.columns.swap_remove(at);
-                let [top, bottom] = row.rows;
-                past.column_rows = Some(match past.column_rows {
-                    Some([a, b]) => [a.min(top), b.max(bottom)],
-                    None => row.rows,
-                });
+                let other = past.columns.swap_remove(at);
+                if past.column_rows.len() < 128 {
+                    past.column_rows.extend([other, row]);
+                }
                 past.strip = true;
             }
-            // A centered score may have exactly the sky's height.
-            // Only predict a split run growing from an active edge.
-            // Clipping cuts triangle tiles into pieces of a row in any order.
+            // A centered score can share the sky's height. Require either
+            // an edge-connected run of the same kind or a matching column.
             let [top, bottom] = tile.rows;
+            let edge = past
+                .row
+                .is_some_and(|row| row.left == x(state.clip[0]) || row.right == x(state.clip[1]));
             let known = if flat {
-                past.previous_rows
+                edge && past
+                    .previous_rows
                     .iter()
-                    .any(|&[t, b]| t <= top && bottom <= b)
+                    .any(|&(triangle, [t, b])| triangle && t <= top && bottom <= b)
             } else {
-                past.previous_columns
-                    .is_some_and(|[a, b]| a <= top + 32 && bottom <= b + 32)
-                    || past.previous_rows.contains(&tile.rows)
-                        && past.row.is_some_and(|row| {
-                            row.left == x(state.clip[0]) || row.right == x(state.clip[1])
-                        })
+                edge && past.previous_rows.contains(&(false, tile.rows))
+                    || past.previous_columns.iter().any(|col| {
+                        col.left == tile.left
+                            && col.right == tile.right
+                            && col.rows[0].abs_diff(top) <= 32
+                            && col.rows[1].abs_diff(bottom) <= 32
+                    })
             };
             if past.previous_width == Some(state.width()) && known {
                 unchanged[i] = true;
@@ -877,7 +894,7 @@ fn backdrops(
             {
                 past.strip = true;
                 if past.split && past.split_rows.len() < 1024 {
-                    past.split_rows.insert(strip.rows);
+                    past.split_rows.insert((flat, strip.rows));
                 }
                 // Repeated triangles can share a bounding box. Only
                 // visit the new suffix when extending a spanning row.
@@ -953,7 +970,7 @@ fn draw_cutout(s: State, [left, right]: [[u32; 4]; 2], out: &mut RdpCommands) {
     out.push(&s.mode);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Strip {
     rows: [u32; 2],
     left: u32,
@@ -979,7 +996,7 @@ impl Strip {
             triangle_extent(c, (s.clip[0] & 4095) as i32, (s.clip[1] & 4095) as i32);
         let side = |v: i64| v.clamp(0, 1023) as u32;
         let rows = [0x24000000 | y(c[0]), y(c[1])];
-        Self::new(s, &rows, 4 * side(left), 4 * side(right.saturating_add(1)))
+        Self::new(s, &rows, 4 * side(left), 4 * side(right))
     }
 
     fn join(self, previous: Option<Self>) -> Option<Self> {
@@ -1414,6 +1431,8 @@ mod tests {
         }
         let empty = [0x0f800000, 0, 0, 0, 0, 0, 0, 0];
         assert!(!state.oversized(&empty));
+        let near = [0x0f800491, 0, 1754 << 16, (-6_i32 << 16) as u32, 0, 0, 0, 0];
+        assert!(!textured.hides_all(&near));
         assert!(!textured.screen_overlay(&wipe, false), "part of a wipe");
         // 512 pixels a row and still 240 lines.
         let wide = State {
@@ -1709,10 +1728,27 @@ mod tests {
         };
         assert_eq!(picture(0x100000, 0, &columns(64)), [false; 4]);
         assert_eq!(picture(0x200000, 0, &columns(80)), [true; 4]);
+        assert_eq!(
+            picture(0x100000, 0, &[tile(152, 168, 100).to_vec()]),
+            [false]
+        );
+        picture(0x200000, 0, &columns(80));
         // A lone half is a panel, also where the page was before.
         assert_eq!(picture(0x100000, 0, &columns(64)[..1]), [true]);
         assert_eq!(picture(0x200000, 0, &columns(64)[..1]), [false]);
 
+        let mut interrupted = columns(64).to_vec();
+        interrupted.insert(2, vec![0x365003c0, 0]);
+        picture(0x100000, 0, &interrupted);
+        assert_eq!(picture(0x200000, 0, &columns(64)[..1]), [false]);
+        let gap = [half(0, 159, 0).to_vec(), half(160, 320, 0).to_vec()];
+        assert_eq!(picture(0x100000, 0, &gap), [false; 2]);
+        let centered = [
+            half(0, 160, 0).to_vec(),
+            half(160, 320, 0).to_vec(),
+            half(152, 168, 0).to_vec(),
+        ];
+        assert_eq!(picture(0x200000, 0, &centered), [true, true, false]);
         // Flat triangles count unless they blend with the image.
         let sky = [half(0, 160, 0).to_vec(), half(160, 320, 0).to_vec()];
         for (mode, expected) in [(0x0f0a4000, true), (0x00504240, false)] {
