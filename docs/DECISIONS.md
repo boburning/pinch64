@@ -1021,9 +1021,10 @@ as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8
   distribution of substantial translated game code. Each can be considered separately when a
   concrete proposal warrants it. The exclusions below remain in place.
 
-Not recorded as an owner decision. These say how the direction meets rules that already exist,
-and ordinary review can tighten them. This is project policy and no legal clearance for any
-artifact. It adds no format, byte count, fingerprint rule or approval process.
+The project's wording, approved by the owner with this amendment. It says how the direction
+meets rules that already exist. Ordinary review can clarify it, and loosening an exclusion
+returns to the owner. This is project policy and no legal clearance for any artifact. It adds
+no format, byte count, fingerprint rule or approval process.
 
 - **Assess the contents.** Publication depends on what the proposed contribution and the
   distributed artifact actually contain, on their provenance and on the terms that apply. An
