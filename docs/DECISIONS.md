@@ -1021,7 +1021,8 @@ artifact. It adds no format, byte count, fingerprint rule or approval process.
   validation method is selected here. Carrying an address and a hash in place of a function's
   words is one way to check applicability without embedding them.
 - **Not permitted by this rule:** copied assets, recovered game implementation such as
-  instruction dumps, disassembly and decompiled source, and substantial translated game code.
+  instruction words and dumps, disassembly and decompiled source, and substantial translated
+  game code. A file called a map is no exception when it embeds a game's words.
   Distributing translated game code needs the owner's decision on the proposed package. The
   exclusion is scoped to this permission. It does not rescind the handling of first-party or
   appropriately licensed fixtures, or redistribution rights established separately.
@@ -1030,7 +1031,8 @@ artifact. It adds no format, byte count, fingerprint rule or approval process.
   their terms and notices allow it. A public repository alone does not show that.
 - **Adapters and patches.** Where an adapter executes and how a change is applied do not decide
   the publication question. An independently authored guest-side hook and a copied decompiled
-  game function are different content. Original-input, behavioral qualification under
+  game function are different content. A hook that is a guarded patch waits for the decision
+  below. Original-input, behavioral qualification under
   [D30](#d30-delivery-boundaries) and the enhancement rules, and product adoption keep their
   requirements.
 - **Guarded patches** remain the specific owner decision that December 23 left unanswered. That
@@ -1047,10 +1049,10 @@ artifact. It adds no format, byte count, fingerprint rule or approval process.
   stay private, under the [private-input rules](../tools/bench/README.md#private-test-inputs).
   Public applicability may identify a game revision, without publishing or claiming the owner's
   collection or acquisition history. The testing guide's existing permission for reviewed
-  canonical content identities and scoped compatibility observations is preserved. What stays
-  private is the private and raw run records. The rules that keep working files and outputs of
-  private inputs private or local are unchanged: only a separately reviewed contribution is
-  published.
+  canonical content identities and scoped compatibility observations is preserved. Of those
+  observations, the private and raw run records stay private. The rules that keep working files
+  and outputs of private inputs private or local are unchanged: only a separately reviewed
+  contribution is published.
 - **An unresolved artifact waits** until its concern is resolved.
 - **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
   per-game fact, as [D29](#d29-delivery-boundaries) asks.
