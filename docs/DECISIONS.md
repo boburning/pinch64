@@ -875,7 +875,7 @@ results stay as the record of that date.
   power tradeoffs are reported explicitly. A lower instruction count alone does not establish
   player benefit, and an inconclusive comparison does not establish harmlessness. The
   [known pacing regression](https://github.com/boburning/pinch64/issues/2584#issuecomment-8260275560)
-  is addressed first, or the shipping scope is limited accordingly. No universal "never worse" rule
+  is addressed, or the shipping scope is limited accordingly. No universal "never worse" rule
   applies: measurement noise or a single resource tradeoff must not become an indefinite
   blocker. This rests on the existing measurement policy, with no new approval framework and no
   arbitrary threshold. Enabling it remains the owner's decision.
@@ -883,17 +883,17 @@ results stay as the record of that date.
 Not recorded as an owner decision. Ordinary review can tighten these.
 
 - **How qualification is run.** It includes a claim verified as the
-  [research rules](WORK_SELECTION.md#exploration-verification-and-adoption) describe: the
-  candidate frozen, and the comparison, inputs, correctness conditions and measures declared
-  before the run. The declaration says how each measure is read, as the
-  [finished-player check](https://github.com/boburning/pinch64/issues/2584#issuecomment-8253218971)
-  set its sizes beforehand. A difference that the runs cannot resolve is recorded as
-  inconclusive, as [those rules](WORK_SELECTION.md#stopping-or-parking-research) say.
+  [research rules](WORK_SELECTION.md#exploration-verification-and-adoption) already describe.
+  Those rules say what is declared before a run and
+  [when a result is inconclusive](WORK_SELECTION.md#stopping-or-parking-research). This
+  note adds nothing to them. Within the adoption rule above, the runner chooses the scenes,
+  measures and method.
   [D30](#d30-delivery-boundaries)'s and [D34](#d34-delivery-boundaries)'s conditions for what is
   switched on still apply.
 - **Revisiting.** Take this up again under [reconsidering a choice](#reconsidering-a-choice)
-  when prepared code is shown to be worth more than what the engine compiles by itself on a
-  workload or host, or when another route to native execution shows more.
+  whenever the evidence warrants. Prepared code shown to be worth more than what the engine
+  compiles by itself on a workload or host, or another route to native execution showing more,
+  are examples and not the only reasons.
 
 Unchanged: [D29](#d29-delivery-boundaries)'s goal statement, publication, review, beta scope and
 [D34](#d34-delivery-boundaries)'s defaults.
@@ -909,9 +909,9 @@ games, device and measure it names and no more.
   32 to 123 seconds of play
   ([#2558](https://github.com/boburning/pinch64/issues/2558#issuecomment-8235797766)).
 - **What compiling more functions can reach.** In four heavy games on the Steam Deck, 7 to 11%
-  of the emulation thread's cycles in play were game code still interpreted. That bounds what
-  compiling more functions can reach directly. It does not bound the 14 to 32% spent around
-  compiled functions in memory helpers, other helpers and entry
+  of the emulation thread's cycles in play were game code still interpreted. In those games
+  that is what compiling more functions could reach directly. The 14 to 32% spent around
+  compiled functions in memory helpers, other helpers and entry is separate from it
   ([#2584](https://github.com/boburning/pinch64/issues/2584#issuecomment-8265207122)).
 - **Heavy games with compiled code.** In six heavy games in the finished player on the Steam
   Deck the process used 2 to 13% less time a field in play, and power fell by about 30% and 20%
@@ -934,8 +934,8 @@ games, device and measure it names and no more.
   execution. A [cost split](https://github.com/boburning/pinch64/issues/4#issuecomment-8267048154)
   of the same three games puts most of the difference in the cost of each CPU instruction: about
   2 to 4 ns in the other core, which compiles them with memory access inline, against about 10
-  to 13 ns interpreted here. Compiled CPU code as it is on `main` cannot close that gap: turned
-  on, it saved 5, 6 and 3% of the thread in those games, because loads, stores and other
+  to 13 ns interpreted here. Compiled CPU code as it is on `main` did not close that gap in
+  those games: turned on, it saved 5, 6 and 3% of the thread, because loads, stores and other
   operations still call helpers. Trials that gave up timing accuracy saved 7 to 22% of the
   thread and left most of the gap, and the RSP cost about the same on both sides. That split is
   one timing run a side on a cloud host, without input.
