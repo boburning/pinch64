@@ -6279,7 +6279,8 @@ fn run(
             let received = if awake {
                 awake::receive(requests, deadline)
             } else {
-                requests.recv_timeout(wait)
+                // A look at the power source took some of the wait.
+                requests.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             };
             // Account the wait by the mode that set its deadline. Paced
             // health describes 1x play only.
