@@ -3646,8 +3646,10 @@ Keep collection inventories, local availability and paths, personal information,
 credentials, unpublished reproduction artifacts (including recipes and input
 recordings), saves and proprietary captures private. This permission does
 not cover distributing games, firmware or patches.
-Technical knowledge about a game's code follows
-[D33's publication rule](DECISIONS.md#january-1-2027-publishing-technical-knowledge).
+Technical knowledge about a game follows
+[D33's publication rule](DECISIONS.md#january-1-2027-publishing-technical-knowledge): metadata, code
+maps, original adapters and preparation recipes. That rule says how a preparation recipe
+differs from a reproduction recipe and an original adapter from a patch.
 An [automated retail survey](../tools/bench/README.md#survey-a-private-collection)
 establishes Boots at most. Use the inventory to explain
 compatibility. Unknown images retain generic launch.

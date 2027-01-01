@@ -386,8 +386,8 @@ applicability, a useful ordinary execution path, and visible counts of manual wo
 maintenance.
 
 This adds no experiment approval, no arbitrary limit and no requirement to demonstrate broad
-transfer before every useful improvement. Unchanged: [D33](#d33-delivery-boundaries)'s publication
-rule, [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults. The
+transfer before every useful improvement. Unchanged by this note: [D33](#d33-delivery-boundaries)'s
+publication rule, which has its [own amendment](#january-1-2027-publishing-technical-knowledge), [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults. The
 [product roadmap](PRODUCT_ROADMAP.md)'s row that leaves per-title default fidelity workarounds
 unsupported is unchanged too: a fault in ordinary execution is still diagnosed as a defect.
 
@@ -991,9 +991,7 @@ games, device and measure it names and no more.
 ### January 1, 2027: publishing technical knowledge
 
 On January 1, 2027 the owner revisited the [December 23 publication rule](#phase-a-and-the-parallel-runtime-gate),
-as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691). That rule was a project
-choice with its own conditions for being looked at again, and no finding that such material
-cannot be published.
+as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691).
 
 - **What may be published.** Technical metadata, code maps, original adapters and preparation
   recipes, with appropriate provenance and compatible terms. Useful technical knowledge is not
@@ -1002,8 +1000,8 @@ cannot be published.
   with no separate owner decision for each map or adaptation.
 - **What stays apart.** Factual and functional information is distinguished from copied assets,
   proprietary code and substantial translated game code. Those three are not covered here.
-- **The player's ROM** remains part of the product model. It does not by itself resolve every
-  distribution question.
+- **The player's ROM.** Requiring the player's ROM remains part of the product model. It does
+  not by itself resolve every distribution question.
 - **An unresolved case** is described by the artifact's actual contents and the specific
   concern. "Game-derived" is no blanket reason to keep knowledge private or to make every player
   rediscover it.
@@ -1015,19 +1013,34 @@ and ordinary review can tighten them.
   found, and for anything imported its source and terms. Names, headers or maps from another
   project are taken only where those terms allow it. A public repository alone does not show
   that.
-- **Form.** Where a check needs a game's instruction words, a published file carries an address
-  and a hash of the words and leaves the words out. Records that hold the words themselves stay
-  private.
-- **Substantial translated game code** gets a specific decision about the proposed package
-  before it is distributed.
+- **What a code map is here.** The project's format: sections, and functions by name, address
+  and size, with relocations. It holds none of the game's words.
+- **A game's own code stays out, whatever it is called.** Instruction words, disassembly and
+  decompiled source are the game's code, and a description such as "functional information"
+  does not change that. Where a check needs a function's words, a published file carries its
+  address and a hash over the whole function. Records that hold the words stay private.
+- **Substantial translated game code** is not permitted by this rule. Distributing it needs the
+  owner's decision on the proposed package.
+- **An unresolved artifact waits** until its concern is resolved.
+- **Adapters and patches.** An original adapter is code or data written for Pinch64's side. A
+  patch that carries game content or rewrites a game image is not one, and the testing guide's
+  exclusion of patches stands. A behavioral change to a game still needs its own evidence under
+  [D30](#d30-delivery-boundaries) and the enhancement rules.
+- **Recipes.** A preparation recipe says how Pinch64 prepares a game. A recipe that reproduces a
+  private run stays with the unpublished reproduction artifacts the testing guide keeps private.
 - **Not decided here.** Input routes and recordings: December 23 left them unanswered, and the
   [testing guide](TESTING.md#compatibility-evidence-levels) keeps input recordings private.
-- **Unchanged.** The [private-input rules](../tools/bench/README.md#private-test-inputs) for the
-  test library: its inventory, paths, saves, raw runs and per-game figures stay private, and a
-  contribution names a game only by the identity the testing guide already allows. A behavioral
-  change to a game still needs its own evidence under [D30](#d30-delivery-boundaries) and the
-  enhancement rules. A published fact that a withheld test uses is counted as an allowed
-  per-game fact, as [D29](#d29-delivery-boundaries) asks. No metadata service is added.
+- **Knowledge derived from the private test library.** December 23 kept such maps in private
+  sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs), and
+  the agents' instructions keep catalog results private. This amendment is read as letting
+  reviewed technical knowledge about an image be published even when the project learned it
+  from that library, named only by the identity the testing guide already allows. The
+  library's listings, paths, hashes of its own files, saves, raw runs and per-game figures stay
+  private. Many published maps can show which images the project holds, as the compatibility
+  inventory already does. **This reading is the owner's to confirm.**
+- **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
+  per-game fact, as [D29](#d29-delivery-boundaries) asks.
+- **No metadata service** is added.
 - **Local derivation** stays available for whatever the project chooses not to distribute.
 
 ## D34 delivery boundaries
