@@ -3646,6 +3646,8 @@ Keep collection inventories, local availability and paths, personal information,
 credentials, unpublished reproduction artifacts (including recipes and input
 recordings), saves and proprietary captures private. This permission does
 not cover distributing games, firmware or patches.
+Technical knowledge about a game's code follows
+[D33's publication rule](DECISIONS.md#january-1-2027-publishing-technical-knowledge).
 An [automated retail survey](../tools/bench/README.md#survey-a-private-collection)
 establishes Boots at most. Use the inventory to explain
 compatibility. Unknown images retain generic launch.

@@ -581,6 +581,7 @@ Unchanged:
   Revisit if deriving the map on the player's device proves too slow, or if phase A shows that
   [curated entries](audits/2026-12-22-native-builds-proposal.md#curated-data-and-a-finite-catalogue) improve builds enough to be worth
   shipping. Whether a kit may carry guarded patches and routes is not answered.
+  The [January 1, 2027 amendment](#january-1-2027-publishing-technical-knowledge) replaces this rule for technical knowledge.
 - **Review.** A change that adds only a kit takes the same [independent review](DEVELOPMENT.md#independent-review)
   as any substantive change. Revisit when several kits exist.
 - **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
@@ -986,6 +987,48 @@ games, device and measure it names and no more.
   ([#3](https://github.com/boburning/pinch64/issues/3#issuecomment-8264802676)). That is coverage
   by preparation within a game. It is not the Fast engine's own coverage, a speed result or
   transfer between games.
+
+### January 1, 2027: publishing technical knowledge
+
+On January 1, 2027 the owner revisited the [December 23 publication rule](#phase-a-and-the-parallel-runtime-gate),
+as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691). That rule was a project
+choice with its own conditions for being looked at again, and no finding that such material
+cannot be published.
+
+- **What may be published.** Technical metadata, code maps, original adapters and preparation
+  recipes, with appropriate provenance and compatible terms. Useful technical knowledge is not
+  withheld solely because it was learned from a commercial game.
+- **How.** Through normal [contribution review](../CONTRIBUTING.md#files-privacy-costs-and-license),
+  with no separate owner decision for each map or adaptation.
+- **What stays apart.** Factual and functional information is distinguished from copied assets,
+  proprietary code and substantial translated game code. Those three are not covered here.
+- **The player's ROM** remains part of the product model. It does not by itself resolve every
+  distribution question.
+- **An unresolved case** is described by the artifact's actual contents and the specific
+  concern. "Game-derived" is no blanket reason to keep knowledge private or to make every player
+  rediscover it.
+
+Not recorded as an owner decision. These say how the direction meets rules that already exist,
+and ordinary review can tighten them.
+
+- **Provenance on each contribution.** The exact image it applies to, how the knowledge was
+  found, and for anything imported its source and terms. Names, headers or maps from another
+  project are taken only where those terms allow it. A public repository alone does not show
+  that.
+- **Form.** Where a check needs a game's instruction words, a published file carries an address
+  and a hash of the words and leaves the words out. Records that hold the words themselves stay
+  private.
+- **Substantial translated game code** gets a specific decision about the proposed package
+  before it is distributed.
+- **Not decided here.** Input routes and recordings: December 23 left them unanswered, and the
+  [testing guide](TESTING.md#compatibility-evidence-levels) keeps input recordings private.
+- **Unchanged.** The [private-input rules](../tools/bench/README.md#private-test-inputs) for the
+  test library: its inventory, paths, saves, raw runs and per-game figures stay private, and a
+  contribution names a game only by the identity the testing guide already allows. A behavioral
+  change to a game still needs its own evidence under [D30](#d30-delivery-boundaries) and the
+  enhancement rules. A published fact that a withheld test uses is counted as an allowed
+  per-game fact, as [D29](#d29-delivery-boundaries) asks. No metadata service is added.
+- **Local derivation** stays available for whatever the project chooses not to distribute.
 
 ## D34 delivery boundaries
 
