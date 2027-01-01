@@ -99,6 +99,15 @@ impl State {
         [left <= l.max(w / 20), right >= r.min(w - w / 20)]
     }
 
+    // A partial color fill can itself be the artwork. Depth clears
+    // and screen-wide clears between two pictures carry no evidence.
+    fn artwork(self, c: &[u32]) -> bool {
+        matches!(op(c), 8..=15 | 0x24 | 0x25)
+            || (op(c) == 0x36
+                && self.color[1] & 0xffffff != self.depth
+                && !self.spans(x(c[1]), x(c[0]) + if self.cycle() >= 2 { 4 } else { 0 }))
+    }
+
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
@@ -364,7 +373,7 @@ impl Layer {
             state.observe(c);
             let w = state.width();
             let tri = matches!(op(c), 8..=15);
-            self.pages.drew |= tri || matches!(op(c), 0x24 | 0x25);
+            self.pages.drew |= state.artwork(c);
             if tri && camera[index] {
                 menu = Menu::default();
                 self.pages = Pages::default();
@@ -606,7 +615,7 @@ fn backdrops(
         if past.waiting && matches!(code, 0x24 | 0x25) && past.camera.triangles == 0 {
             past.finish(state.width());
         }
-        past.drew |= matches!(code, 8..=15 | 0x24 | 0x25);
+        past.drew |= state.artwork(c);
         // Use the decision at this point in command order, even when
         // the capture contains several pictures.
         if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
@@ -1602,6 +1611,35 @@ mod tests {
                 [expected, expected, false]
             );
         }
+    }
+
+    #[test]
+    fn a_partial_color_fill_consumes_the_hint_but_a_depth_clear_does_not() {
+        let s = State {
+            color: [0x3f10013f, 0x100000],
+            depth: 0x100000,
+            clip: [0x2d000000, 0x5003c0],
+            ..Default::default()
+        };
+        let mut past = Backdrop {
+            uncorrected: Some(320),
+            ..Default::default()
+        };
+        let mut capture = RdpCapture::default();
+        let fill = [0x360c8080, 0x00028020];
+        for c in [
+            fill,
+            [0x29000000, 0],
+            [0x3f10013f, 0x200000],
+            fill,
+            [0x29000000, 0],
+            fill,
+        ] {
+            capture.commands.push(&c);
+        }
+        let keep = backdrops(&capture, &[false; 6], s, &mut past);
+        assert!(keep[3]);
+        assert!(!keep[5]);
     }
 
     #[test]
