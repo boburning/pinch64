@@ -141,30 +141,30 @@ impl State {
             && (x(c[0]) <= x(self.clip[0]) + w / 4 || x(c[1]) + w / 4 >= x(self.clip[1]))
     }
 
-    // The RSP can clip one oversized shade into a fan. Only look
-    // within this submission, through adjacent unmarked shade pieces.
-    fn shade_part(
-        self,
-        list: &RdpCommands,
-        camera: &[bool],
-        i: usize,
-        submission: std::ops::Range<usize>,
-    ) -> bool {
-        let piece = |j: &usize| !camera[*j] && matches!(op(&list[*j]), 8 | 9 | 12 | 13);
-        if self.mode[1] & 0x4000 == 0 || !piece(&i) {
+    // An oversized translucent shade can be clipped into a fan and
+    // published one triangle at a time. Recognize each broad corner
+    // piece independently, even before the central triangle arrives.
+    fn shade_corner(self, c: &[u32]) -> bool {
+        if self.mode[1] & 0x4040 != 0x4040 || !matches!(op(c), 8 | 9 | 12 | 13) {
             return false;
         }
-        let (left, right) = triangle_extent(&list[i], i32::MIN, i32::MAX);
-        if left > i64::from(x(self.clip[0]) / 4) && right < i64::from(x(self.clip[1]) / 4) {
+        let [l, r] = self.clip.map(|v| i64::from(x(v) / 4));
+        let [top, bottom] = self.clip.map(|v| (v & 4095) as i32);
+        if !self.spans(x(self.clip[0]), x(self.clip[1])) || bottom - top < 2 * self.width() as i32 {
             return false;
         }
-        let whole = |j: usize| self.screen_overlay(&list[j], true);
-        (submission.start..i)
-            .rev()
-            .take(7)
-            .take_while(piece)
-            .any(whole)
-            || (i + 1..submission.end).take(7).take_while(piece).any(whole)
+        let (left, right) = triangle_extent(c, i32::MIN, i32::MAX);
+        let y = |word: u32| (word as i32) << 18 >> 18;
+        let (first, last) = (y(c[1]), y(c[0]));
+        let wide = right.min(r) - left.max(l);
+        let tall = last.min(bottom) - first.max(top);
+        wide > 0
+            && tall > 0
+            && (left <= l || right >= r)
+            && (first <= top || last >= bottom)
+            && (wide >= r - l
+                || tall >= bottom - top
+                || (2 * wide >= r - l && 2 * tall >= bottom - top))
     }
 
     /// A game may draw 240 lines but scan just the middle 237.
@@ -373,7 +373,6 @@ impl Layer {
             runs: std::mem::take(&mut self.pending),
             barred: None,
         };
-        let mut start = 0;
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         for (index, c) in capture.commands.iter().enumerate() {
             while let Some(b) = boundaries.next_if(|b| **b == index) {
@@ -381,7 +380,6 @@ impl Layer {
                 // to RdpFootprint::draw. Carry only the adjoining strip,
                 // never earlier side fills or any commands across passes.
                 menu.barred = None;
-                start = index;
                 *b = out.len();
             }
             let state = &mut self.state;
@@ -427,11 +425,8 @@ impl Layer {
                 out.push(c);
                 continue;
             }
-            let end = boundaries.peek().map_or(camera.len(), |b| **b);
             let overlay = visible.screen_overlay(c, self.scene || self.synced_scene)
-                || (self.scene
-                    && tri
-                    && visible.shade_part(&capture.commands, &camera, index, start..end));
+                || (self.scene && visible.shade_corner(c));
             if (overlay || op(c) == 0x36 && visible.spans(x(c[1]), x(c[0])))
                 && state.mode[1] & 0x4000 != 0
                 && state.cycle() < 2
@@ -1617,22 +1612,67 @@ mod tests {
     }
 
     #[test]
-    fn shade_fan_stops_at_a_submission_or_camera_piece() {
-        let s = State {
+    fn menu_triangle_only_blacks_whole_rows_inside_its_vertical_extent() {
+        let mut layer = Layer::default();
+        layer.screens.push_front(Screen {
+            origin: 0x100000,
+            width: 320,
+            columns: 320,
+            size: 2,
+            rows: 240,
+            changes: 0,
+            idle: 0,
+        });
+        let mut capture = RdpCapture::default();
+        for c in [
+            [0x3f10013f, 0x100000],
+            [0x2d000000, 0x5003c0],
+            [0x37000000, 0],
+            [0x2f000000, 0],
+        ] {
+            capture.commands.push(&c);
+        }
+        capture
+            .commands
+            .push(&[0x08800201, 0x02010101, 0, 0, 0, 0, 320 << 16, 0]);
+        layer.camera = vec![false; 5];
+        layer.reshape(&mut capture, &Default::default());
+        let rows: Vec<_> = capture
+            .commands
+            .iter()
+            .filter(|c| op(c) == 0x36)
+            .map(|c| (c[1] & 4095, (c[0] & 4095) + 4))
+            .collect();
+        assert_eq!(rows, [(260, 512); 2]);
+    }
+
+    #[test]
+    fn clipped_shade_pieces_need_no_other_submission() {
+        let mut s = State {
             color: [0x3f10013f, 0x100000],
             clip: [0x2d000000, 0x5003c0],
-            mode: [0x2f000000, 0x4000],
+            mode: [0x2f000000, 0x4040],
             ..Default::default()
         };
-        let mut list = RdpCommands::default();
-        let edge = [0x08800080, 0, 30 << 16, 0, 0, 0, 0, 0];
-        for c in [edge, edge, [0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0], edge] {
-            list.push(&c);
-        }
-        assert!(s.shade_part(&list, &[false; 4], 0, 0..4));
-        assert!(s.shade_part(&list, &[false; 4], 3, 0..4));
-        assert!(!s.shade_part(&list, &[false; 4], 0, 0..2));
-        assert!(!s.shade_part(&list, &[false, true, false, false], 0, 0..4));
+        let part = |left: u32, right: u32, top: u32, bottom: u32| {
+            [
+                0x08800000 | bottom,
+                top,
+                right << 16,
+                0,
+                left << 16,
+                0,
+                0,
+                0,
+            ]
+        };
+        assert!(s.shade_corner(&part(0, 320, 0, 16)));
+        assert!(s.shade_corner(&part(0, 40, 0, 960)));
+        assert!(s.shade_corner(&part(100, 320, 80, 960)));
+        assert!(!s.shade_corner(&part(40, 320, 80, 896)));
+        assert!(!s.shade_corner(&part(0, 40, 0, 32)));
+        s.mode[1] = 0x4000;
+        assert!(!s.shade_corner(&part(0, 320, 0, 16)));
     }
 
     #[test]
