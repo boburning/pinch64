@@ -359,7 +359,7 @@ enum Call {
     Move(u32),
     /// A local COP0 move with RT's value.
     Control(u32),
-    /// A group of shadow operations with at most one address, at the start.
+    /// A group of shadow operations with up to two DMEM bases in transfer order.
     Camera(Box<[u32]>),
 }
 

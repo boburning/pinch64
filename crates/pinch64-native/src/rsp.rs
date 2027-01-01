@@ -1295,6 +1295,40 @@ mod tests {
         block.run(&mut regs, &mut bank, &(), 0, u32::MAX);
         assert_eq!(bank.calls, [(1, 0x2345_ffff), (2, 0x0000_ffff)]);
         assert_eq!(regs[1], 0x2346_0000);
+        regs[1] = 0x1234_5678;
+        block.run(&mut regs, &mut bank, &(), 0, u32::MAX);
+        assert_eq!(bank.calls[3], (2, 0x5679_5678));
+    }
+
+    #[test]
+    fn paired_call_refreshes_the_host_banks() {
+        for same_block in [true, false] {
+            let mut host = Swap {
+                banks: [Bank::new(), Bank::new()],
+                active: 0,
+            };
+            host.banks[1].vce = 0x80;
+            let read = Operation::ReadControl {
+                output: 1,
+                source: Control::Vce,
+            };
+            let mut ops = vec![
+                Operation::SaveBase(0),
+                Operation::CallPair { index: 0, input: 0 },
+            ];
+            if same_block {
+                ops.push(read);
+            }
+            let block = CompiledBlock::compile(&ops).unwrap();
+            let mut regs = [0; 32];
+            let mut runner = Runner::new(&mut regs, &mut host, 0);
+            runner.run(&block, &(), u32::MAX);
+            if !same_block {
+                let second = CompiledBlock::compile(&[read]).unwrap();
+                runner.run(&second, &(), u32::MAX);
+            }
+            assert_eq!(regs[1], 0x80);
+        }
     }
 
     struct Swap {
