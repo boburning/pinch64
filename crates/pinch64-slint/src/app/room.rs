@@ -4316,6 +4316,7 @@ mod tests {
                 .any(|name| name.starts_with("Soften flashing"))
         );
         assert!(!labels.iter().any(|name| name.starts_with("Wider 3D view")));
+        assert!(!labels.iter().any(|name| name.starts_with("Keep scores")));
         // The first row has the focus, and keeps it.
         guest.tap(Key::Return);
         pair.until(&|| guest.find("Picture settings · This game").is_some());

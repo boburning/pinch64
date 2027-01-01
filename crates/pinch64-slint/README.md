@@ -720,7 +720,7 @@ trigger that changes speed stays out of the game until you release it.
 
 **Picture…** in the pause menu holds the choices for how the player draws the
 picture. Leave the page in the same way.
-You can see the effect of all but **Game resolution** and **Wider 3D view**
+You can see the effect of all but **Game resolution** and the two wider view choices
 behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
@@ -803,7 +803,19 @@ and stays on when you open the game again. The first few pictures after a change
 can have the wrong shape, because the game drew them before. So can those that you
 see while you go back with rewind to before the change.
 
-It works without knowing the game, so check it in yours:
+With **Wider 3D view** on, **Keep scores and menus in shape for this game**
+appears below it. This second choice starts **Off**. Try it if scores, menus
+or title pictures look stretched. Some games look worse or run slower. Small
+letters can lose strokes and parts of a picture can move apart. Games can
+read their own pictures back, so turn it off if play changes. Some pictures
+stay wide, especially just after loading a state.
+
+Turning off **Wider 3D view** also stops the correction. The game remembers
+your choice for next time. Both choices apply from the next field, including
+after loading a state or using **Continue**. Neither applies in rooms or
+replays. Turn off **Wider 3D view** to record.
+
+Here is what to expect with **Wider 3D view** alone.
 
 - Scores, menus, text and painted backgrounds look a third too wide, because the
   game still draws them for 4:3. In about one game in four, some pieces move

@@ -261,6 +261,7 @@ impl Progress {
             | Intent::PictureFlashing
             | Intent::PictureResolution
             | Intent::PictureWider
+            | Intent::PictureFlat
             | Intent::PictureDelete => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
@@ -931,7 +932,10 @@ mod tests {
             let mut view = paused();
             view.own_display = None;
             view.display_problem = Some(Unusable::Unread);
-            view.wider_view = saved.map(pinch64_player::WiderView);
+            view.wider_view = saved.map(|enabled| pinch64_player::WiderView {
+                enabled,
+                flat_shape: false,
+            });
             view.wider_view_problem = problem;
             let mut progress = Progress::default();
             assert!(progress.open_settings(&view, true, true, Intent::Picture));

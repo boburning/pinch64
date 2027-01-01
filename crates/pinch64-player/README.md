@@ -352,7 +352,7 @@ select the same hardware.
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `delete_own_display` deletes it. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
-| `wider-view-<digest>.bin` | Whether one game shows more of its 3D scenes at both sides. `change_wider_view` turns it on or off, or returns it to off if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
+| `wider-view-<digest>.bin` | The game’s wider view and its optional correction for flat pictures. `change_flat_shape` toggles the correction only while the wider view is on. The file uses version 2 while the correction is selected, otherwise version 1. Both versions use the same lock. `change_wider_view` turns it on or off, or returns it to off if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Game and add-on paths, Transfer Pak selections and Game Boy ROM identities, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
@@ -950,7 +950,8 @@ above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
 
 `wider_view` says whether the open game shows more of its 3D scenes at both sides.
-It is null in a game with another player, and if the game's choice can't be used,
+`flat_shape` says whether it also keeps scores and menus in proportion.
+Both are null in a game with another player, and if the game's choice can't be used,
 which leaves it off.
 
 `input_sampling` counts changes to the mapped keyboard and gamepad states

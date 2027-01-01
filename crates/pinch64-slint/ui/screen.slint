@@ -3,7 +3,7 @@
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, undo-save, rename, protect, restart, movie, watch, play-movie, next-movie, practice, return-to-movie, stop-movie, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background, resume-games, reopen-last, game-start, starting, switch-games, settings,
-    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution, picture-wider, picture-delete,
+    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution, picture-wider, picture-flat, picture-delete,
     quick-save, quick-load, continue-game, next-slot, previous-slot, previous-game, screenshot,
     mute, quieter, louder, volume, text-size, appearance }
 // Whether play goes back while that is held, and why it goes no further.
@@ -270,6 +270,7 @@ export struct Screen {
     display-editable: bool,
     // Only for a paused game that is played alone.
     wider-view: WiderView,
+    flat-shape: bool,
     wider-view-editable: bool,
     status: string,
     // Each setting that could not be saved or confirmed flips it, so one that

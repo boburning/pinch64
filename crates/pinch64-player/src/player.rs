@@ -4967,7 +4967,7 @@ impl GameView {
     }
 
     fn wider(self) -> bool {
-        self.saved.is_some_and(|WiderView(wider)| wider)
+        self.saved.is_some_and(|view| view.enabled)
     }
 }
 
@@ -5866,11 +5866,19 @@ impl Active {
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
-        let wider = exchange.output.lock().unwrap().wider_view.wider();
+        let view = exchange
+            .output
+            .lock()
+            .unwrap()
+            .wider_view
+            .saved
+            .unwrap_or_default();
+        let wider = view.enabled;
         if wider && self.movie.is_some() {
             self.stop_movie(exchange);
         }
         self.session.set_wider_view(wider);
+        self.session.set_flat_shape(wider && view.flat_shape);
         let mouse = exchange.apply_mouse(&mut self.session, &mut ports, self.movie.is_some());
         let said = self.session.machine().voice_unit_port().and_then(|port| {
             ports[port] = None;

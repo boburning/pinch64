@@ -1408,6 +1408,10 @@ impl Desktop {
                 let accepted = self.player.change_display(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::PictureFlat if self.row_saving.is_none() => {
+                let accepted = self.player.change_flat_shape(&self.profile);
+                self.save_row(intent, accepted)
+            }
             Intent::PictureWider if self.row_saving.is_none() => {
                 let accepted = self.player.change_wider_view(&self.profile);
                 self.save_row(intent, accepted)
@@ -1881,6 +1885,7 @@ impl Desktop {
                     | Intent::PictureFlashing
                     | Intent::PictureResolution
                     | Intent::PictureWider
+                    | Intent::PictureFlat
                     | Intent::PictureDelete
             );
             match next.edit_result {
@@ -2322,9 +2327,10 @@ impl Desktop {
             soften_flashing: display.soften_flashing,
             resolution: game_resolution(view),
             display_editable: self.display_editable(),
-            wider_view: match (view.wider_view, view.wider_view_problem) {
-                (Some(pinch64_player::WiderView(false)), _) => WiderView::Off,
-                (Some(pinch64_player::WiderView(true)), _) => WiderView::On,
+            flat_shape: view.wider_view.is_some_and(|v| v.enabled && v.flat_shape),
+            wider_view: match (view.wider_view.map(|v| v.enabled), view.wider_view_problem) {
+                (Some(false), _) => WiderView::Off,
+                (Some(true), _) => WiderView::On,
                 (None, Some(Unusable::Damaged)) => WiderView::Damaged,
                 (None, Some(Unusable::Newer)) => WiderView::Newer,
                 (None, Some(Unusable::Unread) | None) => WiderView::Unreadable,
