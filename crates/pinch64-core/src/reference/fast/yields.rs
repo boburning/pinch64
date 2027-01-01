@@ -269,6 +269,14 @@ impl Machine {
         let same = !yields.broken
             && yields.gpr == self.cpu.gpr
             && self.fast.as_ref().is_some_and(|fast| fast.traffic == 0);
+        // Comparing costs far more than asking for room, and most rounds that
+        // repeat have none. What is kept stays, and what this round did counts
+        // as part of the next one. Several rounds make one longer round.
+        let round = self.yields.kept.as_ref().and_then(|kept| kept.round);
+        if same && round.is_some_and(|round| self.rounds_with_room(request, retired, round) == 0) {
+            self.count_idle_try();
+            return 0;
+        }
         if !same || !self.compare_round(retired) {
             let yields = &mut self.yields;
             yields.tries -= 1;
@@ -286,14 +294,20 @@ impl Machine {
         }
         self.start_round();
         let passed = self.pass_rounds(request, retired);
-        if passed == 0 && !self.rsp_runs() {
-            // Rounds too long for the time between two edges never pass.
+        if passed == 0 {
+            self.count_idle_try();
+        }
+        passed
+    }
+
+    /// No round passed. Rounds too long for the time between two edges never do.
+    fn count_idle_try(&mut self) {
+        if !self.rsp_runs() {
             self.yields.tries -= 1;
             if self.yields.tries == 0 {
                 self.give_up_yields();
             }
         }
-        passed
     }
 
     /// Forget the rounds followed, at the end of a request.
@@ -389,11 +403,16 @@ impl Machine {
         }
         let fast = self.fast.as_ref().expect("the fast engine runs");
         let mut held = vec![0; written.len()];
+        let mut last = usize::MAX;
         fast.lines_held().for_each(|line| {
             let page = line.start / WRITTEN_PAGE_BYTES;
-            if let Some(word) = held.get_mut(page / 64) {
+            // Most lines are in the same page as the one before.
+            if page != last
+                && let Some(word) = held.get_mut(page / 64)
+            {
                 *word |= 1 << (page % 64);
             }
+            last = page;
         });
         self.yields.kept = Some(Box::new(Kept {
             time: self.cpu.time.ticks(),
@@ -447,12 +466,13 @@ impl Machine {
         true
     }
 
-    fn pass_rounds(&mut self, request: &RunRequest, retired: u64) -> u64 {
-        let kept = self.yields.kept.as_ref().expect("compared");
-        let Some(round) = kept.round else {
-            return 0;
-        };
-        let (ticks, instructions) = (round.ticks, round.instructions);
+    /// How many rounds like this one can pass now, if it repeats.
+    fn rounds_with_room(&mut self, request: &RunRequest, retired: u64, round: Round) -> u64 {
+        let Round {
+            ticks,
+            instructions,
+            ..
+        } = round;
         // The slice goes on past AI samples. Between the rounds they find what
         // they would within one, unless a round writes what the AI plays.
         let playing = self
@@ -462,6 +482,7 @@ impl Machine {
         let playing = playing.map_or(0..0, |(start, bytes, _)| {
             start as usize..start as usize + bytes as usize
         });
+        let kept = self.yields.kept.as_ref().expect("a round");
         let passes_samples = round.synced <= round.syncs.len()
             && pages(&kept.written)
                 .all(|page| page.end <= playing.start || playing.end <= page.start);
@@ -484,10 +505,20 @@ impl Machine {
         // from. VI reads can open one there again as they pass. So the last
         // round before the edge runs, and closes it before anything looks.
         let rounds = (edge.saturating_sub(now + 1) / ticks).min(budget / instructions);
-        let rounds = rounds.saturating_sub(1);
+        rounds.saturating_sub(1)
+    }
+
+    /// Pass the rounds that have room, after one that repeats.
+    fn pass_rounds(&mut self, request: &RunRequest, retired: u64) -> u64 {
+        let kept = self.yields.kept.as_ref().expect("compared");
+        let Some(round) = kept.round else {
+            return 0;
+        };
+        let rounds = self.rounds_with_room(request, retired, round);
         if rounds == 0 {
             return 0;
         }
+        let (now, ticks, instructions) = (self.cpu.time.ticks(), round.ticks, round.instructions);
         let (passed, count) = (rounds * ticks, rounds * instructions);
         // The devices last caught up as the round did it, after a store to MI.
         let slice = self.yields.slice + passed;
