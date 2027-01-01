@@ -126,6 +126,25 @@ impl State {
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
+    // Preserve the scene for narrow letterbox borders and standard
+    // pixel-alpha fades. FORCE_BL and IM_RD alone also allow replacement.
+    fn frames_scene(self, c: &[u32]) -> bool {
+        let [top, bottom] = self.clip.map(|v| v & 4095);
+        let first = (c[1] & 4095).max(top);
+        let last = ((c[0] & 4095) + if self.cycle() >= 2 { 4 } else { 0 }).min(bottom);
+        let margin = bottom.saturating_sub(top) / 10;
+        if last <= top + margin || first >= bottom - margin {
+            return true;
+        }
+        let mode = self.mode[1];
+        mode & 0x4040 == 0x4040
+            && match self.cycle() {
+                0 => mode & 0xcccc0000 == 0x00400000,
+                1 => mode & 0x33330000 == 0x00100000,
+                _ => false,
+            }
+    }
+
     /// A fade is often two blended, untextured triangles, each reaching
     /// all four edges. Moving them leaves the previous scene at the sides.
     /// A thin vertical mask over a scene must stay on its original edge too.
@@ -530,7 +549,10 @@ impl Layer {
             }
             // A late picture is a slow one. Its panels may follow the
             // scene's fence, and other buffers are shown in between.
+            // A clear starts something else. A fade or the thin border
+            // of a letterboxed scene does not.
             if op(c) == 0x36
+                && !state.frames_scene(c)
                 && state.spans(x(c[1]), x(c[0]) + if state.cycle() >= 2 { 4 } else { 0 })
             {
                 self.late_scans = 0;
@@ -1475,6 +1497,31 @@ mod tests {
             let full = draw(&mut candidate, &[0x244fc3bc, 0, 0, 0x10000400], false);
             assert!(!full.iter().any(|c| op(c) == 0x36));
         }
+        // Before its fence a scene may be framed by thin lines or fade.
+        for (mode, fill, expected) in [
+            ([0x2f300000, 0], [0x365003c0, 0], false),
+            ([0x2f000000, 0], [0x365003c0, 0], false),
+            ([0x2f300000, 0], [0x36500004, 0], true),
+            ([0x2f300000, 0], [0x364fc1dc, 0], false),
+            ([0x2f300000, 0], [0x364fc3bc, 0x1e0], false),
+            ([0x2f000000, 0x0c084240], [0x365003c0, 0], false),
+            ([0x2f100000, 0x504340], [0x365003c0, 0], true),
+            ([0x2f000000, 0x504340], [0x365003c0, 0], true),
+        ] {
+            let mut candidate = layer.clone();
+            candidate.state = state;
+            let mut capture = RdpCapture::default();
+            let score = [0x24200100, 0x00100080, 0, 0x10000400];
+            let list = &mut capture.commands;
+            list.push(&[0x088003c0, 0x03c00000, 0, 0, 0, 0, 320 << 16, 0]);
+            list.push(&mode);
+            list.push(&fill);
+            list.push(&state.mode);
+            list.push(&score);
+            candidate.camera = (0..list.len()).map(|i| i == 0).collect();
+            candidate.reshape(&mut capture, &Default::default());
+            assert_eq!(capture.commands.iter().all(|c| c != score), expected);
+        }
         layer.shown([0; 14], 8 << 20);
         assert!(state.visible(&layer.screens, true).is_none());
     }
@@ -2271,6 +2318,16 @@ mod tests {
         let mut layer = Layer::default();
         show(&mut layer, a, 514);
         show(&mut layer, a + stride, 514);
+        // A shifted pair shares one field with a dormant image. Its
+        // last row no longer covers the old image's last row.
+        let mut shifted = layer.clone();
+        for _ in 0..300 {
+            show(&mut shifted, 2 * a, 514);
+        }
+        show(&mut shifted, a - stride, 514);
+        show(&mut shifted, a, 514);
+        assert!(state.visible(&shifted.screens, false).is_none());
+
         for buffer in 2..=7 {
             show(&mut layer, buffer * a, 514);
             show(&mut layer, buffer * a + stride, 514);
