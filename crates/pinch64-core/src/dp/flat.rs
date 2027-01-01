@@ -41,7 +41,7 @@ struct State {
     depth: u32,
     clip: [u32; 2],
     mode: [u32; 2],
-    fill: [u32; 2],
+    fill: u32,
     combine: [u32; 2],
     blend: [u32; 2],
     fog: u32,
@@ -77,7 +77,7 @@ impl State {
             0x3e => self.depth = c[1] & 0xffffff,
             0x2d => self.clip = pair,
             0x2f => self.mode = pair,
-            0x37 => self.fill = pair,
+            0x37 => self.fill = pair[1],
             0x38 => self.fog = pair[1],
             0x39 => self.blend = pair,
             0x3c => self.combine = pair,
@@ -1183,8 +1183,7 @@ impl Menu {
     fn tile(&mut self, s: State, tile: Strip, pages: &mut Pages, out: &mut RdpCommands) {
         let rows @ [top, bottom] = tile.rows;
         let w = s.width();
-        if s.fill[0] == 0
-            || bottom <= top
+        if bottom <= top
             || x(s.clip[0]) > w / 2
             || x(s.clip[1]) < 7 * w / 2
             || tile.left >= tile.right
@@ -1253,7 +1252,8 @@ fn bars(s: State, top: u32, bottom: u32, out: &mut RdpCommands) {
         }
     }
     out.push(&[0x27000000, 0]);
-    out.push(&s.fill);
+    // The renderer starts with zero even if the guest never set this register.
+    out.push(&[0x37000000, s.fill]);
     out.push(&s.mode);
 }
 
@@ -1863,13 +1863,11 @@ mod tests {
                 idle: 0,
             });
             let mut capture = RdpCapture::default();
-            for c in [
-                [0x3f10013f, 0x100000],
-                clip,
-                [0x37000000, 0],
-                [0x2f000000, 0],
-            ] {
+            for c in [[0x3f10013f, 0x100000], clip, [0x2f000000, 0]] {
                 capture.commands.push(&c);
+            }
+            if split {
+                capture.commands.push(&[0xf7000000, 0x12341234]);
             }
             capture.commands.push(&[0x24280380, 32, 0, 0x04000400]);
             if split {
@@ -1897,6 +1895,8 @@ mod tests {
                 assert_eq!(list[boundary..].iter().filter(|c| op(c) == 0x24).count(), 1);
             }
             if expected {
+                let restored = list.iter().rfind(|c| op(c) == 0x37).unwrap();
+                assert_eq!(restored[1], if split { 0x12341234 } else { 0 });
                 for c in fills {
                     assert_eq!((c[1] & 4095, (c[0] & 4095) + 4), (32, 896));
                     assert!(x(c[0]) + 4 <= 319 * 4);
