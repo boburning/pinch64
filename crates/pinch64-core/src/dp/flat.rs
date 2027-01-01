@@ -672,7 +672,7 @@ struct Backdrop {
     run_tile: u32,
     tile: [u32; 2],
     previous_tile: [u32; 2],
-    columns: Vec<Strip>,
+    columns: Vec<(Strip, u32)>,
     column_rows: Option<[u32; 2]>,
     previous_columns: Option<[u32; 2]>,
     drew: bool,
@@ -859,7 +859,7 @@ fn backdrops(
                     && !row.spans(state)
                     && past.columns.len() < 64
                 {
-                    past.columns.push(row);
+                    past.columns.push((row, past.run_tile));
                 }
                 first = i;
                 past.row = Some(tile);
@@ -871,19 +871,21 @@ fn backdrops(
             if !flat
                 && let Some(row) = past.row
                 && !row.spans(state)
-                && let Some(at) = past.columns.iter().position(|other| {
+                && let Some(at) = past.columns.iter().position(|(other, _)| {
                     other
                         .join(Some(row))
                         .is_some_and(|whole| whole.spans(state))
                 })
             {
-                past.columns.swap_remove(at);
+                // Either half may finish with a clipped tile. Keep the
+                // widest tile across both runs in either drawing order.
+                let (_, earlier) = past.columns.swap_remove(at);
                 let [top, bottom] = row.rows;
                 past.column_rows = Some(match past.column_rows {
                     Some([a, b]) => [a.min(top), b.max(bottom)],
                     None => row.rows,
                 });
-                past.tile[0] = past.tile[0].max(past.run_tile);
+                past.tile[0] = past.tile[0].max(past.run_tile).max(earlier);
                 past.strip = true;
             }
             // A centered score can share the sky's height. Require a run
@@ -910,7 +912,10 @@ fn backdrops(
                             .previous_columns
                             .is_some_and(|[a, b]| a <= top + 32 && bottom <= b + 32)
             };
-            if past.previous_width == Some(state.width()) && known {
+            if past.previous_width == Some(state.width())
+                && known
+                && state.spans(x(state.clip[0]), x(state.clip[1]))
+            {
                 unchanged[i] = true;
             }
             if let Some(strip) = past.row
@@ -1831,6 +1836,22 @@ mod tests {
         assert_eq!(keep, vec![true; scrolled.len()]);
         let score = [tile(152, 168, 100).to_vec()];
         assert_eq!(picture(0x100000, &score), [false]);
+        // A narrow final column must not reduce the width threshold.
+        for sides in [[(0, 300), (300, 320)], [(300, 320), (0, 300)]] {
+            let asymmetric = sides
+                .into_iter()
+                .flat_map(|(l, r)| [64, 320].map(|y| tile(l, r, y).to_vec()))
+                .collect::<Vec<_>>();
+            picture(0x200000, &asymmetric);
+            assert_eq!(picture(0x100000, &score), [false]);
+        }
+        // The sides of a small score window are not scenery edges.
+        let narrow = vec![0x2d260000, 0x2a03c0];
+        picture(0x200000, &columns(64));
+        assert_eq!(
+            picture(0x100000, &[narrow.clone(), score[0].clone()]),
+            [false; 2]
+        );
         // Clipping leaves pieces of a tile in any order, the first of
         // them away from the edge and some inside the row so far.
         let clipped = [
@@ -1854,6 +1875,11 @@ mod tests {
             assert_eq!(picture(0x300000, &pieces), [true; 10]);
         }
         assert_eq!(picture(0x100000, &centered[2..]), [false]);
+        picture(0x200000, &sky);
+        assert_eq!(
+            picture(0x100000, &[narrow, centered[2].clone()]),
+            [false; 2]
+        );
     }
 
     #[test]
