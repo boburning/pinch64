@@ -11,6 +11,8 @@ mod ahead;
 #[cfg(feature = "compiled-cpu")]
 mod changed_code;
 #[cfg(feature = "compiled-cpu")]
+mod compiled_accesses;
+#[cfg(feature = "compiled-cpu")]
 mod compiled_boundaries;
 mod interrupts;
 mod shortcuts;
@@ -371,6 +373,13 @@ struct Bench {
     cached: bool,
     #[cfg(feature = "compiled-cpu")]
     compiled: Option<Box<(compiled::Compiled, pinch64_native::cpu::Code)>>,
+    #[cfg(feature = "compiled-cpu")]
+    hits: pinch64_native::cpu::Hits,
+    #[cfg(feature = "compiled-cpu")]
+    hits_posted: burst::Posted,
+    /// The next burst goes on from the last, but for the RSP.
+    #[cfg(feature = "compiled-cpu")]
+    keeps_hits: bool,
 }
 
 /// The guest's caches, and what the RSP has not reached.
@@ -401,6 +410,12 @@ impl Bench {
             cached: true,
             #[cfg(feature = "compiled-cpu")]
             compiled: None,
+            #[cfg(feature = "compiled-cpu")]
+            hits: pinch64_native::cpu::Hits::new(RAM),
+            #[cfg(feature = "compiled-cpu")]
+            hits_posted: burst::Posted::Any,
+            #[cfg(feature = "compiled-cpu")]
+            keeps_hits: false,
         }
     }
 
@@ -453,6 +468,11 @@ impl Bench {
 
     /// Returns the instructions run and the time left after them.
     fn burst(&mut self, probe: &mut Probe, left: i64) -> (End, i64, i64) {
+        // A test may have changed the map or the records since the last one.
+        #[cfg(feature = "compiled-cpu")]
+        if !std::mem::take(&mut self.keeps_hits) {
+            self.hits = pinch64_native::cpu::Hits::new(probe.ram.len());
+        }
         let fast_fp = has_fast_fp(probe.fcsr);
         let mut burst = Burst {
             gpr: &mut probe.gpr,
@@ -502,6 +522,8 @@ impl Bench {
                 self.compiled
                     .as_deref_mut()
                     .map(|(compiled, code)| (compiled, &*code)),
+                &mut self.hits,
+                &mut self.hits_posted,
             ),
         };
         let end = burst.run();

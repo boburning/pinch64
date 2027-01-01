@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One guest function in Cranelift's IR. Guest registers stay in memory, and
-//! memory accesses, CACHE operations, floating point, divisions and line fills
+//! [memory accesses](super::access), CACHE operations, floating point, divisions and line fills
 //! are calls, so that the code stays small.
 
 use super::function::{
     Function, Kind, accesses, caches, clocks, extended, immediate, kind, most_float_clocks,
     moves_status, opcode, rd, rs, rt, waits,
 };
-use super::{Helper, Layout, helper};
+use super::{Access, Helper, Layout, access, helper};
 use cranelift_codegen::ir::{
     self, AbiParam, AliasRegion, AliasRegionData, Block, BlockArg, InstBuilder, JumpTableData,
     MemFlagsData, SigRef, Signature, Type, Value,
@@ -117,6 +117,9 @@ struct Emitter<'a, 'b> {
     constant: AliasRegion,
     helpers: Value,
     signature: SigRef,
+    /// The table of shared loads and stores, and their signature.
+    accesses: Value,
+    access: SigRef,
     /// Leaves with an address where the caller goes on.
     next: Block,
     /// Blocks that leave before a word, by their packed constant.
@@ -228,6 +231,17 @@ impl Emitter<'_, '_> {
         self.b.inst_results(call)[0]
     }
 
+    /// The same for a load or store that functions share.
+    fn access(&mut self, opcode: u32, address: Value, value: Value) -> Value {
+        let offset = (helper::access(opcode) * size_of::<Access>()) as i32;
+        let trusted = MemFlagsData::trusted();
+        let callee = self.b.ins().load(I64, trusted, self.accesses, offset);
+        let arguments = [self.state, address, value, self.helpers];
+        let i = self.b.ins();
+        let call = i.call_indirect(self.access, callee, &arguments);
+        self.b.inst_results(call)[0]
+    }
+
     /// Leave before the word at `index`. Its block took this much time and
     /// counted these waits in advance for the words from there on.
     fn exit(&mut self, index: usize, left: u32, stalls: u32) -> Block {
@@ -324,7 +338,12 @@ impl Emitter<'_, '_> {
                 0x22 | 0x26 | 0x2a | 0x2e => self.constant(i64::from(word)),
                 _ => self.constant(i64::from(t)),
             };
-            let done = self.call(helper::access(op), address, value);
+            // Loads to register 0 have no effect there.
+            let done = if access::shares(op) && !(t == 0 && matches!(op, 0x20..0x28 | 0x37)) {
+                self.access(op, address, value)
+            } else {
+                self.call(helper::access(op), address, value)
+            };
             return self.require(done, exit);
         }
         if caches(word) {
@@ -718,13 +737,14 @@ pub(super) fn build(
         returns: vec![AbiParam::new(I32)],
         call_conv: convention,
     };
-    into.signature = signature(&[I64, I64]);
+    into.signature = signature(&[I64, I64, I64]);
     let mut b = FunctionBuilder::new(into, builder);
+    let access = b.import_signature(signature(&[I64, I64, I64, I64]));
     let signature = b.import_signature(signature(&[I64, I64, I64]));
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
-    let [state, helpers] = *b.block_params(entry) else {
+    let [state, helpers, accesses] = *b.block_params(entry) else {
         unreachable!()
     };
     let trusted = MemFlagsData::trusted();
@@ -773,6 +793,8 @@ pub(super) fn build(
         constant,
         helpers,
         signature,
+        accesses,
+        access,
         next,
         exits: BTreeMap::new(),
         fills: Vec::new(),

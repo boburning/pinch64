@@ -12,7 +12,7 @@ use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
 use crate::cpu_stall;
 #[cfg(feature = "compiled-cpu")]
-pub(super) use compiled::{LAYOUT, Use};
+pub(super) use compiled::{LAYOUT, Posted, Use};
 
 #[cfg(feature = "compiled-cpu")]
 use super::compiled::Compiled;
@@ -793,6 +793,8 @@ impl Burst<'_> {
             *held |= changed;
         } else {
             let replaced = std::mem::replace(held, line | changed);
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_hit((address >> 4) as usize % DATA_LINES);
             if replaced & UNWRITTEN != 0 && self.rsp_runs {
                 self.evict((address >> 4) as usize % DATA_LINES, replaced & LINE);
             }
@@ -880,6 +882,8 @@ impl Burst<'_> {
             *held |= UNWRITTEN;
             let start = (at & !15) as usize;
             self.unwritten[index] = self.ram[start..start + 16].try_into().expect("a line");
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_stores(at >> 4);
         }
     }
 
@@ -904,6 +908,8 @@ impl Burst<'_> {
         }
         if kept {
             self.data[index] &= !UNWRITTEN;
+            #[cfg(feature = "compiled-cpu")]
+            self.forget_hit(index);
         }
         Ok(())
     }
@@ -916,6 +922,8 @@ impl Burst<'_> {
         *self.posted.get_mut(next).ok_or(Refused)? = line;
         self.posted_old[next] = old;
         *self.posts += 1;
+        #[cfg(feature = "compiled-cpu")]
+        self.follow_posts();
         Ok(())
     }
 
@@ -925,6 +933,8 @@ impl Burst<'_> {
     fn evict(&mut self, index: usize, line: u32) {
         if self.post(line - 1, self.unwritten[index]).is_err() {
             *self.posts = 0;
+            #[cfg(feature = "compiled-cpu")]
+            self.follow_posts();
         }
     }
 
@@ -1546,6 +1556,8 @@ impl Burst<'_> {
     #[inline(always)]
     fn cache_line(&mut self, operation: usize, address: u64, physical: u32) -> Done {
         self.rounds.changed = true;
+        #[cfg(feature = "compiled-cpu")]
+        self.forget_hit((address >> 4) as usize % DATA_LINES);
         let data = &self.data[(address >> 4) as usize % DATA_LINES];
         let changed = *data & CHANGED != 0;
         let (code_line, data_line) = ((physical >> 5) + 1, (physical >> 4) + 1);

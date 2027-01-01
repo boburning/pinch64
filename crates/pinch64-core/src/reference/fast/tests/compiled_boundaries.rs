@@ -7,21 +7,22 @@
 
 use super::*;
 
-struct Pair {
-    plain: Bench,
-    native: Bench,
+pub(super) struct Pair {
+    pub plain: Bench,
+    pub native: Bench,
 }
 
 impl Pair {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             plain: Bench::new(),
             native: Bench::new(),
         }
     }
 
+    /// Returns what compiled code left and how many instructions it ran.
     #[track_caller]
-    fn run(&mut self, first: &Probe, time: i64) -> (Probe, u64) {
+    pub fn run(&mut self, first: &Probe, time: i64) -> (Probe, u64) {
         let mut expected = first.clone();
         let mut actual = first.clone();
         let before = self.native.load(&actual.ram);
@@ -44,7 +45,7 @@ impl Pair {
     }
 }
 
-fn idle(pc: u32) -> u32 {
+pub(super) fn idle(pc: u32) -> u32 {
     2 << 26 | (pc >> 2) & 0x03ff_ffff
 }
 

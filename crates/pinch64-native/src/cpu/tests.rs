@@ -22,6 +22,13 @@ struct Simple<'a> {
     stalls: u64,
     code_page: u32,
     cop1: bool,
+    full_fpr: bool,
+    changed: bool,
+    fpr: &'a mut [u64; 32],
+    hits: &'a mut Hits,
+    ram: &'a mut [u8],
+    hidden: &'a mut [u8],
+    written: &'a mut [u64],
     lines: Vec<u32>,
     accesses: Vec<(u32, u64, u64)>,
     floats: Vec<(u32, u32, u32)>,
@@ -42,6 +49,13 @@ macro_rules! layout {
             stalls: offset_of!(Simple<'static>, stalls),
             code_page: offset_of!(Simple<'static>, code_page),
             cop1: offset_of!(Simple<'static>, cop1),
+            full_fpr: offset_of!(Simple<'static>, full_fpr),
+            changed: offset_of!(Simple<'static>, changed),
+            fpr: offset_of!(Simple<'static>, fpr),
+            hits: offset_of!(Simple<'static>, hits),
+            ram: offset_of!(Simple<'static>, ram),
+            hidden: offset_of!(Simple<'static>, hidden),
+            written: offset_of!(Simple<'static>, written),
         }
     }};
 }
@@ -64,6 +78,13 @@ impl<'a> Host<'a> for Simple<'a> {
             stalls: &mut self.stalls,
             code_page: &mut self.code_page,
             cop1: &mut self.cop1,
+            full_fpr: &mut self.full_fpr,
+            changed: &mut self.changed,
+            fpr: &mut self.fpr,
+            hits: &mut self.hits,
+            ram: &mut self.ram,
+            hidden: &mut self.hidden,
+            written: &mut self.written,
         }
     }
 
@@ -103,7 +124,15 @@ struct Registers {
     halves: [u64; 2],
     fcsr: u32,
     fetched: [u32; 512],
+    fpr: [u64; 32],
+    hits: Hits,
+    ram: [u8; RAM],
+    hidden: [u8; RAM / 2],
+    written: [u64; 1],
 }
+
+/// Two pages.
+const RAM: usize = 0x2000;
 
 impl Registers {
     fn new(set: &[(usize, u64)]) -> Self {
@@ -116,6 +145,11 @@ impl Registers {
             halves: [0; 2],
             fcsr: 0,
             fetched: [0; 512],
+            fpr: [0; 32],
+            hits: Hits::new(RAM),
+            ram: [0; RAM],
+            hidden: [0; RAM / 2],
+            written: [0],
         }
     }
 
@@ -132,6 +166,13 @@ impl Registers {
             stalls: 0,
             code_page: 0,
             cop1: false,
+            full_fpr: true,
+            changed: true,
+            fpr: &mut self.fpr,
+            hits: &mut self.hits,
+            ram: &mut self.ram,
+            hidden: &mut self.hidden,
+            written: &mut self.written,
             lines: Vec::new(),
             accesses: Vec::new(),
             floats: Vec::new(),
@@ -177,6 +218,55 @@ fn a_function_runs_to_its_return_and_takes_its_time() {
     // Four instructions and the line.
     assert_eq!((host.left, host.stalls), (100 - 4 - 10, 0));
     assert_eq!(registers.gpr[5], 77);
+}
+
+#[test]
+fn the_host_hears_nothing_of_a_hit() {
+    // Each opcode, and what the line at 0x100 holds for it afterwards.
+    let bytes: [u8; 16] = std::array::from_fn(|at| 0x81 + 3 * at as u8);
+    let double = u64::from_be_bytes(bytes[8..].try_into().unwrap());
+    let word = (double >> 32) as u32;
+    let new = 0x1234_5678_9abc_def1_u64;
+    for (op, expected) in [
+        (0x20, (word >> 24) as i8 as u64),
+        (0x24, word as u64 >> 24),
+        (0x21, (word >> 16) as i16 as u64),
+        (0x25, word as u64 >> 16),
+        (0x23, word as i32 as u64),
+        (0x27, word.into()),
+        (0x37, double),
+        (0x31, u64::from(word)),
+        (0x35, double),
+        (0x28, 0xf1 << 56 | double << 8 >> 8),
+        (0x29, 0xdef1 << 48 | double << 16 >> 16),
+        (0x2b, 0x9abc_def1 << 32 | double << 32 >> 32),
+        (0x39, 0x9abc_def1 << 32 | double << 32 >> 32),
+        (0x3f, new),
+        (0x3d, new),
+    ] {
+        let code = code(&[immediate(op, 29, 5, 8), RETURN, 0]);
+        let mut registers = Registers::new(&[(5, 0), (29, 0x8000_0100_u32 as i32 as u64)]);
+        let float = matches!(op, 0x31 | 0x35 | 0x39 | 0x3d);
+        if op & 8 != 0 {
+            registers.gpr[5] = new;
+            registers.fpr[5] = new;
+        }
+        registers.ram[0x100..0x110].copy_from_slice(&bytes);
+        registers.hits.allow(0x8000_0100, 0x100, op & 8 != 0);
+        let mut host = registers.host(100);
+        (host.cop1, host.full_fpr, host.changed) = (true, true, true);
+        assert!(code.run(0, &mut host));
+        assert_eq!(host.accesses, [], "{op:x}");
+        let found = if op & 8 != 0 {
+            assert_eq!(registers.written, [1], "{op:x}");
+            u64::from_be_bytes(registers.ram[0x108..0x110].try_into().unwrap())
+        } else if float {
+            registers.fpr[5]
+        } else {
+            registers.gpr[5]
+        };
+        assert_eq!(found, expected, "{op:x}");
+    }
 }
 
 #[test]
