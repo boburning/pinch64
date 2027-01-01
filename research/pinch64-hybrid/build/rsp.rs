@@ -27,7 +27,7 @@ fn operation(mut item: Item) -> Option<Item> {
             // The ordinary emitter matches these variants. Regions reject
             // ordinary host calls, have a separate vector helper ABI and
             // leave through their own exits.
-            for name in ["Call", "Boundary"] {
+            for name in ["Call", "SaveBase", "CallPair", "Boundary"] {
                 let variant = e.variants.iter_mut().find(|v| v.ident == name).unwrap();
                 variant.attrs.push(
                     syn::parse_quote!(#[expect(dead_code, reason = "no ordinary host in a region")]),
