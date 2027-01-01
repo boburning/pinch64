@@ -72,6 +72,10 @@ licensed fixtures. Never commit copyrighted ROMs/BIOS, personal saves, credentia
 private conversation archives, or unreviewed game-derived captures. Identify
 external game runs by exact revision and content identity, subject to the
 [compatibility evidence publication rules](docs/TESTING.md#compatibility-evidence-levels).
+Technical knowledge about a game, such as metadata, code maps, original adapters and
+preparation recipes, can be contributed with its provenance and compatible terms under
+[D33's publication rule](docs/DECISIONS.md#january-1-2027-publishing-technical-knowledge).
+That rule does not cover copied assets, a game's own code or substantial translated game code.
 Keep explicit diagnostic exports separate from automatic collection. No automatic
 telemetry, mandatory account/backend, paid runner, paid capacity, or new recurring
 service is authorized.

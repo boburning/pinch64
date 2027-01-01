@@ -386,8 +386,8 @@ applicability, a useful ordinary execution path, and visible counts of manual wo
 maintenance.
 
 This adds no experiment approval, no arbitrary limit and no requirement to demonstrate broad
-transfer before every useful improvement. Unchanged: [D33](#d33-delivery-boundaries)'s publication
-rule, [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults. The
+transfer before every useful improvement. Unchanged by this note: [D33](#d33-delivery-boundaries)'s
+publication rule, which has its [own amendment](#january-1-2027-publishing-technical-knowledge), [D30](#d30-delivery-boundaries)'s adoption conditions, beta scope and defaults. The
 [product roadmap](PRODUCT_ROADMAP.md)'s row that leaves per-title default fidelity workarounds
 unsupported is unchanged too: a fault in ordinary execution is still diagnosed as a defect.
 
@@ -581,6 +581,7 @@ Unchanged:
   Revisit if deriving the map on the player's device proves too slow, or if phase A shows that
   [curated entries](audits/2026-12-22-native-builds-proposal.md#curated-data-and-a-finite-catalogue) improve builds enough to be worth
   shipping. Whether a kit may carry guarded patches and routes is not answered.
+  The [January 1, 2027 amendment](#january-1-2027-publishing-technical-knowledge) replaces this rule for technical knowledge.
 - **Review.** A change that adds only a kit takes the same [independent review](DEVELOPMENT.md#independent-review)
   as any substantive change. Revisit when several kits exist.
 - **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
@@ -986,6 +987,85 @@ games, device and measure it names and no more.
   ([#3](https://github.com/boburning/pinch64/issues/3#issuecomment-8264802676)). That is coverage
   by preparation within a game. It is not the Fast engine's own coverage, a speed result or
   transfer between games.
+
+### January 1, 2027: publishing technical knowledge
+
+On January 1, 2027 the owner revisited the [December 23 publication rule](#phase-a-and-the-parallel-runtime-gate),
+as [recorded on #3](https://github.com/boburning/pinch64/issues/3#issuecomment-8287442691), and
+[approved this amendment](https://github.com/boburning/pinch64/issues/3#issuecomment-8288100706).
+
+- **What may be published.** Technical metadata, code maps, original adapters and preparation
+  recipes, with appropriate provenance and compatible terms. Useful technical knowledge is not
+  withheld solely because it was learned from a commercial game.
+- **How.** Through normal [contribution review](../CONTRIBUTING.md#files-privacy-costs-and-license),
+  with no separate owner decision for each map or adaptation.
+- **What stays apart.** Factual and functional information is distinguished from copied assets,
+  proprietary code and substantial translated game code. Those three are not covered here.
+- **The player's ROM.** Requiring the player's ROM remains part of the product model. It does
+  not by itself resolve every distribution question.
+- **An unresolved case** is described by the artifact's actual contents and the specific
+  concern. "Game-derived" is no blanket reason to keep knowledge private or to make every player
+  rediscover it.
+- **Knowledge learned using private inputs.** Separately reviewed technical facts and original
+  adaptations learned using authorized private inputs may be published, subject to this rule's
+  provenance, applicable terms and ordinary contribution review. The private input files, raw
+  dumps and captures, personal saves, collection inventory, local availability, paths and other
+  private information remain private under the
+  [existing rules](../tools/bench/README.md#private-test-inputs). Public applicability may
+  identify a game revision without publishing or claiming the owner's collection or acquisition
+  history. The existing permission for reviewed canonical content identities and scoped
+  compatibility observations is preserved.
+- **A standing authorization.** Within that scope, eligible maps, metadata and adaptations need
+  no separate owner decision each time.
+- **Not approved by this decision:** guarded patches, input routes and recordings, and
+  distribution of substantial translated game code. Each can be considered separately when a
+  concrete proposal warrants it. The exclusions below remain in place.
+
+The project's wording, approved by the owner with this amendment. It says how the direction
+meets rules that already exist. Ordinary review can clarify it, and loosening an exclusion
+returns to the owner. This is project policy and no legal clearance for any artifact. It adds
+no format, byte count, fingerprint rule or approval process.
+
+- **Assess the contents.** Publication depends on what the proposed contribution and the
+  distributed artifact actually contain, on their provenance and on the terms that apply. An
+  independently obtained address map or an original compatibility rule differs from a file that
+  contains copied game assets, recovered game implementation, substantial translated game code
+  or third-party material without an established basis for reuse. Calling a file a map, patch,
+  recipe, cache or generated output does not settle that.
+- **Examples, not a format.** Names, boundaries, overlays, relocations, call targets and
+  observations scoped to a stated route are examples of technical metadata. No map schema or
+  validation method is selected here. Carrying an address and a hash in place of a function's
+  words is one way to check applicability without embedding them.
+- **Not permitted by this rule:** copied assets, recovered game implementation such as
+  instruction words and dumps, disassembly and decompiled source, and substantial translated
+  game code. A file called a map is no exception when it embeds a game's words.
+  Distributing translated game code needs the owner's decision on the proposed package. The
+  exclusion is scoped to this permission. It does not rescind the handling of first-party or
+  appropriately licensed fixtures, or redistribution rights established separately.
+- **Provenance.** Each contribution records what it applies to, how the knowledge was obtained
+  and, for imported material, its source and terms. Imported code and data are taken only where
+  their terms and notices allow it. A public repository alone does not show that.
+- **Adapters and patches.** Where an adapter executes and how a change is applied do not decide
+  the publication question. An independently authored guest-side hook and a copied decompiled
+  game function are different content. A hook that is a guarded patch waits for the decision
+  below. Original-input, behavioral qualification under
+  [D30](#d30-delivery-boundaries) and the enhancement rules, and product adoption keep their
+  requirements.
+- **Guarded patches** remain a separate owner decision, as above. That is a question of product
+  policy and no finding that such work is copied game content.
+- **Recipes.** A preparation recipe is judged by its contents like anything else. The
+  unpublished reproduction artifacts of private runs that the
+  [testing guide](TESTING.md#compatibility-evidence-levels) keeps private stay private.
+- **Input routes and recordings** are not approved here, as above, and the testing guide keeps
+  input recordings private.
+- **Working files of private inputs.** The rules that keep working files and outputs of private
+  inputs private or local are unchanged. Only a separately reviewed contribution is published,
+  and of the compatibility observations the private and raw run records stay private.
+- **An unresolved artifact waits** until its concern is resolved.
+- **Transfer claims.** A published fact that a withheld test uses is counted as an allowed
+  per-game fact, as [D29](#d29-delivery-boundaries) asks.
+- **No metadata service** is added.
+- **Local derivation** stays available for whatever the project chooses not to distribute.
 
 ## D34 delivery boundaries
 

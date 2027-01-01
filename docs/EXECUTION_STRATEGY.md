@@ -627,8 +627,13 @@ runtime. Keep owner-provided ROMs/assets and copyrighted generated output privat
 review incorporated licenses and distribution requirements before publishing any
 package. No automatic distribution is authorized here. A per-game factory is
 authorized only as the headless research test of
-[D33](DECISIONS.md#d33-delivery-boundaries), which publishes no code map, patch
-or route derived from a commercial ROM. The [December 26 amendment](DECISIONS.md#december-26-committed-direction) does not change that.
+[D33](DECISIONS.md#d33-delivery-boundaries). What may be published from it follows
+[D33's publication rule](DECISIONS.md#january-1-2027-publishing-technical-knowledge): technical
+metadata, code maps, original adapters and preparation recipes with provenance and compatible
+terms, and no copied assets, recovered game implementation or substantial translated game code.
+Separately reviewed technical facts and original adaptations learned using authorized private
+inputs may be published under that rule, and the private inputs themselves stay private. Guarded patches, input routes and recordings
+are not approved by it.
 The [December 31 amendment](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
 defers routine expansion of that catalogue.
 
