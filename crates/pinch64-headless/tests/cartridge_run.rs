@@ -8364,13 +8364,40 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         0,
     ];
     let scratch = Scratch::new("flat-destination");
-    for (shown, short) in [(false, false), (true, false), (true, true)] {
+    for (shown, short, tiled, fields) in [
+        (false, false, false, 0),
+        (true, false, false, 0),
+        (true, true, false, 0),
+        (false, false, true, 0),
+        (true, true, true, 0),
+        (false, false, true, 1),
+        (true, false, true, 2),
+    ] {
+        let mut list = list.to_vec();
+        if tiled {
+            // Two 320-pixel tiles and a blended overlay in the same submission.
+            list.splice(
+                8..12,
+                [
+                    0x244fc37c, 0, 0, 0x10000400, 0x249fc37c, 0x500000, 0, 0x10000400, 0x27000000,
+                    0, 0x2f000000, 0x4000, 0x36a00380, 0,
+                ],
+            );
+        }
         let mut code = video();
         if short {
             // A 640-pixel stride with just 639 columns sampled.
             code.extend(store(0x24, 0x006c_02eb));
         }
-        if !shown {
+        if fields != 0 {
+            code.extend(store(0, 0x3342));
+            code.extend(store(0x34, 0x02000800));
+            if fields == 2 {
+                code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
+                code.extend(store(4, FB + 1280));
+            }
+        }
+        if !shown && fields == 0 {
             code.extend(store(4, FB + 0x80000));
         }
         code.extend([0x3c0a000c, 0x254affff, 0x1540fffe, 0]);
@@ -8400,7 +8427,7 @@ fn flat_shape_never_draws_into_an_unseen_image() {
         assert!(status.status.success(), "{base}");
         let mut options = args.to_vec();
         options.push("--flat-shape");
-        let out = scratch.0.join("short.bin");
+        let out = scratch.0.join(if tiled { "tiles.bin" } else { "short.bin" });
         if short {
             options.extend(["--memory-out", out.to_str().unwrap()]);
         }
@@ -8422,8 +8449,13 @@ fn flat_shape_never_draws_into_an_unseen_image() {
                 .map(|t| t["fill_rectangles"].as_u64().unwrap())
                 .sum::<u64>()
         };
-        assert_eq!(fills(&base), 1);
-        assert_eq!(fills(&changed), if shown { 3 } else { 1 });
+        let original = 1 + u64::from(tiled);
+        assert_eq!(fills(&base), original);
+        assert_eq!(
+            fills(&changed),
+            original + if shown { 2 } else { 0 },
+            "tiled={tiled}, fields={fields}"
+        );
         assert_eq!(base["memory"] != changed["memory"], shown);
     }
 }
