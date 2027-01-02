@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
+use super::burst::{CHANGED, LINE, UNWRITTEN, has_fast_fp};
 use super::*;
 
 mod ahead;
@@ -3012,6 +3012,70 @@ fn a_transfer_reads_lines_from_before_what_the_rsp_has_not_reached() {
     assert_eq!(ram[32..48], [0xbb; 16]);
     fast.reveal(&mut ram, 0..64);
     assert_eq!(ram, now);
+}
+
+/// Every kept and posted line within a span, and no other, is found wherever
+/// the span begins and however long it is.
+#[test]
+fn a_transfer_finds_all_lines_within_its_span_and_no_others() {
+    const LINES: usize = 4 * DATA_LINES;
+    const POSTED_BYTES: [u8; 16] = [0xbb; 16];
+    let mut rng = Rng(41);
+    for _ in 0..if cfg!(miri) { 10 } else { 2000 } {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        for (index, record) in fast.data.iter_mut().enumerate() {
+            let line = index + DATA_LINES * rng.below(4) as usize;
+            let flags = rng.pick(&[CHANGED, CHANGED | UNWRITTEN]);
+            *record = rng.pick(&[0, (line as u32 + 1) | flags]);
+        }
+        fast.posts = rng.below(POSTED as u32 + 1);
+        for entry in 0..fast.posts as usize {
+            let line = rng.below(LINES as u32);
+            fast.posted[entry] = rng.pick(&[line, line, line, u32::MAX]);
+            fast.posted_old[entry] = POSTED_BYTES;
+        }
+        // Each record has bytes of its own.
+        let kept_bytes = |index: usize| [(index as u16 + 1).to_le_bytes(); 8].concat();
+        for (index, kept) in fast.unwritten.iter_mut().enumerate() {
+            kept.copy_from_slice(&kept_bytes(index));
+        }
+        let longest = [64, 0x1000, 16 * LINES][rng.below(3) as usize];
+        let start = rng.below(16 * LINES as u32) as usize;
+        // It may be empty or go on past the end of RDRAM.
+        let span = start..start + rng.below(longest as u32 + 1) as usize;
+        let touched = |line: usize| line * 16 < span.end && line * 16 + 16 > span.start;
+
+        let mut ram = vec![0; 16 * LINES];
+        fast.hide(&mut ram, span.clone());
+        let (data, posted) = (fast.data.clone(), fast.posted.clone());
+        let posts = fast.posts as usize;
+        for (line, found) in ram.chunks(16).enumerate() {
+            let record = data[line % DATA_LINES];
+            let kept = record & UNWRITTEN != 0 && record & LINE == line as u32 + 1;
+            let expected = if !touched(line) {
+                vec![0; 16]
+            } else if posted[..posts].contains(&(line as u32)) {
+                POSTED_BYTES.to_vec()
+            } else if kept {
+                kept_bytes(line % DATA_LINES)
+            } else {
+                vec![0; 16]
+            };
+            assert_eq!(found, expected, "line {line} of {span:x?}");
+        }
+        fast.reveal(&mut ram, span.clone());
+        assert!(ram.iter().all(|&byte| byte == 0));
+
+        fast.show_unwritten(span.clone());
+        for (&before, &after) in data.iter().zip(&fast.data) {
+            let shown = before & LINE != 0 && touched((before & LINE) as usize - 1);
+            assert_eq!(after, if shown { before & !UNWRITTEN } else { before });
+        }
+        for (&before, &after) in posted[..posts].iter().zip(&fast.posted) {
+            let shown = touched(before as usize);
+            assert_eq!(after, if shown { u32::MAX } else { before });
+        }
+    }
 }
 
 /// A cheat's store and an exact CACHE step must reach the kept lines.

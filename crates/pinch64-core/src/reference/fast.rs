@@ -287,13 +287,31 @@ impl FastState {
         span: std::ops::Range<usize>,
         mut each: impl FnMut(&mut u32, &mut [u8; 16], usize),
     ) {
-        let lines = span.start >> 4..span.end.div_ceil(16);
-        for line in lines.clone().take(DATA_LINES) {
-            let index = line % DATA_LINES;
-            let held = &mut self.data[index];
-            let line = ((*held & burst::LINE) as usize).wrapping_sub(1);
-            if *held & burst::UNWRITTEN != 0 && lines.contains(&line) {
-                each(held, &mut self.unwritten[index], line << 4);
+        let lines = Lines::new(&span);
+        // Few spans hold such a line, so look at many records at once.
+        const AT_ONCE: usize = 16;
+        let first = lines.first as usize % DATA_LINES;
+        let end = first + (lines.count as usize).min(DATA_LINES);
+        for part in [
+            first..end.min(DATA_LINES),
+            0..end.saturating_sub(DATA_LINES),
+        ] {
+            let records = self.data[part.clone()].chunks_mut(AT_ONCE);
+            let kept = self.unwritten[part].chunks_mut(AT_ONCE);
+            for (records, kept) in records.zip(kept) {
+                let within = |held: u32| {
+                    // Without a line, this is beyond every span.
+                    let line = (held & burst::LINE).wrapping_sub(1);
+                    (held & burst::UNWRITTEN != 0) & lines.contains(line)
+                };
+                if records.iter().fold(false, |any, &held| any | within(held)) {
+                    for (held, kept) in records.iter_mut().zip(kept) {
+                        if within(*held) {
+                            let line = (*held & burst::LINE) as usize - 1;
+                            each(held, kept, line << 4);
+                        }
+                    }
+                }
             }
         }
     }
@@ -301,17 +319,30 @@ impl FastState {
     /// Put what the RSP finds in this span into RDRAM.
     fn hide(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
         self.swap_unwritten(ram, span.clone());
-        for index in (0..self.posts as usize).rev() {
-            self.swap_posted(ram, &span, index);
+        if self.posts_within(&span) {
+            for index in (0..self.posts as usize).rev() {
+                self.swap_posted(ram, &span, index);
+            }
         }
     }
 
     /// Undo [`Self::hide`].
     fn reveal(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
-        for index in 0..self.posts as usize {
-            self.swap_posted(ram, &span, index);
+        if self.posts_within(&span) {
+            for index in 0..self.posts as usize {
+                self.swap_posted(ram, &span, index);
+            }
         }
         self.swap_unwritten(ram, span);
+    }
+
+    /// Whether any posted line lies in this span.
+    fn posts_within(&self, span: &std::ops::Range<usize>) -> bool {
+        let lines = Lines::new(span);
+        let posted = &self.posted[..self.posts as usize];
+        posted
+            .iter()
+            .fold(false, |any, &line| any | lines.contains(line))
     }
 
     fn swap_posted(&mut self, ram: &mut [u8], span: &std::ops::Range<usize>, index: usize) {
@@ -373,11 +404,13 @@ impl FastState {
     /// RDRAM in this span is written by a device or an exact step, and shows
     /// all that the CPU stored there before.
     pub(crate) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
-        let lines = span.start >> 4..span.end.div_ceil(16);
+        let lines = Lines::new(&span);
         for line in &mut self.posted[..self.posts as usize] {
-            if lines.contains(&(*line as usize)) {
-                *line = NOTHING;
-            }
+            *line = if lines.contains(*line) {
+                NOTHING
+            } else {
+                *line
+            };
         }
         let mut any = false;
         self.for_unwritten(span, |held, _, _| {
@@ -385,6 +418,30 @@ impl FastState {
             any = true;
         });
         self.followed &= !any;
+    }
+}
+
+/// The 16-byte lines of RDRAM that a span touches. One comparison finds
+/// whether a line is among them. Scans look at every entry and store without a
+/// condition, so that the compiler tests several at once.
+#[derive(Clone, Copy)]
+struct Lines {
+    first: u32,
+    count: u32,
+}
+
+impl Lines {
+    fn new(span: &std::ops::Range<usize>) -> Self {
+        let (first, end) = (span.start >> 4, span.end.div_ceil(16));
+        Self {
+            first: first as u32,
+            count: end.saturating_sub(first) as u32,
+        }
+    }
+
+    #[inline(always)]
+    fn contains(self, line: u32) -> bool {
+        line.wrapping_sub(self.first) < self.count
     }
 }
 
