@@ -139,6 +139,59 @@ fn an_eret_opens_the_gate_only_where_nothing_can_have_been_raised() {
     }
 }
 
+/// An exact step that lets a software interrupt in looks at the RSP only if that
+/// could raise one too.
+#[test]
+fn a_change_asks_only_an_rsp_whose_interrupts_the_guest_would_see() {
+    for seen in [false, true] {
+        let mut m = at_a_word(MTC0_STATUS | 8 << 16, PENDING | IP2);
+        m.set_engine(Engine::Fast);
+        m.cpu.gpr[8] = (IE | PENDING | IP2).into();
+        if !seen {
+            let mask = PhysicalAddress(0x0430_000c);
+            assert!(m.mi.as_mut().unwrap().write_word(mask, 0x555));
+        }
+        start_rsp(&mut m, &[0x4001_5800; 64]);
+        m.cpu.time = crate::GuestTime::from_ticks(50);
+        m.fast_state().slice_end = 50 + SLICE;
+        let request = RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        };
+        let progress = m.burst_fast(&request, 0);
+        assert_eq!(matches!(progress, Progress::Used(0)), seen);
+        assert_eq!(matches!(progress, Progress::Step { .. }), !seen);
+        assert_eq!(m.fast_state().slice_end == 0, seen);
+    }
+}
+
+/// An RSP that went ahead to an earlier end goes on from there. One that met a
+/// word that the guest could notice stays there.
+#[test]
+fn an_rsp_ahead_goes_on_unless_it_met_a_word_that_could_be_noticed() {
+    for (words, goes_on) in [(64, true), (8, false)] {
+        let mut m = at_a_word(MTC0_STATUS | 8 << 16, IE | IP2);
+        m.set_engine(Engine::Fast);
+        m.cpu.gpr[8] = IE.into();
+        let mut task = vec![0; words];
+        task.push(13);
+        start_rsp(&mut m, &task);
+        m.cpu.time = crate::GuestTime::from_ticks(3);
+        m.fast_state().slice_end = 15;
+        assert!(m.owed_rsp_words_are_quiet());
+        m.cpu.time = crate::GuestTime::from_ticks(30);
+        m.fast_state().slice_end = 30 + SLICE;
+        assert_eq!(m.owed_rsp_words_are_quiet(), goes_on);
+        // The next sync finds it where it is.
+        assert_eq!(m.fast_state().rsp_time, 0);
+        assert!(m.rsp_ahead.is_ahead());
+        assert!(m.sync_fast().unwrap());
+        let halted = !m.rsp.as_ref().unwrap().cpu_clock_active();
+        assert_eq!(halted, !goes_on);
+    }
+}
+
 /// The RSP may write over a word that no line holds, so a round with one
 /// can't pass. After the first change the gate is no longer free.
 #[test]
