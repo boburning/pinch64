@@ -324,7 +324,8 @@ impl Emitter<'_, '_> {
     }
 
     /// Run a word that transfers no control, or leave before it has any effect.
-    fn word(&mut self, index: usize, exit: Block) {
+    /// `slot`: it is in a delay slot.
+    fn word(&mut self, index: usize, slot: bool, exit: Block) {
         let word = self.function.words[index];
         let (op, s, t) = (opcode(word), rs(word), rt(word));
         if op == 0 {
@@ -355,7 +356,12 @@ impl Emitter<'_, '_> {
         }
         match op {
             0x10 => return self.call_for_word(helper::STATUS, index, exit),
-            0x11 => return self.call_for_word(helper::float(word), index, exit),
+            0x11 => {
+                let pc = self.constant(i64::from(self.function.pc(index) | u32::from(slot)));
+                let name = self.constant(i64::from(word));
+                let done = self.call(helper::float(word), name, pc);
+                return self.require(done, exit);
+            }
             _ => {}
         }
         let unsigned = i64::from(word as u16);
@@ -621,7 +627,7 @@ impl Emitter<'_, '_> {
             let pc = self.function.pc(index);
             let (left, stalls) = from(index);
             let exit = self.exit(index, left, stalls);
-            self.word(index, exit);
+            self.word(index, false, exit);
             // CACHE may have ended the record of its own line.
             due |= pc.is_multiple_of(32) || caches(self.function.words[index]);
             if due && !moves_status(self.function.words[index]) {
@@ -679,7 +685,7 @@ impl Emitter<'_, '_> {
             self.b.switch_to_block(yes);
         }
         if self.function.words[index + 1] != 0 {
-            self.word(index + 1, exit);
+            self.word(index + 1, true, exit);
         }
         if due {
             self.fetched(pc, None);
