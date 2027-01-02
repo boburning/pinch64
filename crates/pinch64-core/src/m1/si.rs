@@ -2424,6 +2424,17 @@ mod tests {
     }
 
     #[test]
+    fn empty_port_marks_a_send_only_packet_without_overwriting_the_next_header() {
+        let mut si = Si::cartridge(None);
+        let frame = [0, 2, 0, 0x42, 0x37, 1, 3, 0, 7, 8, 9, 0xfe];
+        let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
+        let mut expected = frame;
+        expected[2] = 0x80;
+        expected[6] = 0x83;
+        complete_reply(&mut si, &mut ram, 12, &expected);
+    }
+
+    #[test]
     fn short_pak_writes_reply_after_the_sent_prefix() {
         let mut si = Si::cartridge(None);
         si.attach_controller_pak(Box::new([0x55; CONTROLLER_PAK_BYTES]));

@@ -5969,7 +5969,10 @@ does not sample input. Clearing bit 6 allows a later read to use the same
 offset without configuring again. See the SM5 [channel transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L641-L658)
 and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L734-L755).
 The reference models the frame and RD64B completion. Wire pulse duration,
-device-specific reset effects and send-only transfers remain uncovered.
+device-specific reset effects and send-only transfers to connected
+devices remain uncovered. On an empty controller port a send-only
+packet sets RX bit 7 without a data write, following the
+[ares channel loop](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181).
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
