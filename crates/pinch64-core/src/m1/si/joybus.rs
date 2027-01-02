@@ -132,8 +132,7 @@ fn supported(
         port if port < PORTS && ports[port] == PortDevice::Voice => {
             super::voice::supported(tx, rx, command, data)
         }
-        // Even a send-only packet has a receive header. On an empty
-        // controller port the PIF marks it unanswered and continues.
+        // A send-only packet on an empty port has no device effects.
         port if port < PORTS && ports[port] == PortDevice::Empty => true,
         EEPROM_CHANNEL if cartridge.eeprom => {
             clock_command(tx, rx, command)

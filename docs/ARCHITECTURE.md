@@ -5971,8 +5971,11 @@ and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe4
 The reference models the frame and RD64B completion. Wire pulse duration,
 device-specific reset effects and send-only transfers to connected
 devices remain uncovered. On an empty controller port a send-only
-packet sets RX bit 7 without a data write, following the
-[ares channel loop](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181).
+packet clears both RX flags and leaves the next packet intact. This
+assumes successful transmission. The [SM5 transfer loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L658-L705)
+skips receive-error polling for a zero count. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181)
+sets bit 7 even then. The firmware model is the basis here, pending
+a console measurement.
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·

@@ -1691,8 +1691,10 @@ impl Si {
             };
             let packet = &mut frame[window];
             packet[1] &= 0x3f;
-            if packet.len() == 2 {
-                // A `00 00` header sends and receives nothing.
+            if packet[1] == 0 {
+                // Only an empty port accepts a send-only command. Like a
+                // live 00 00 header it clears stale flags, but the SM5
+                // receive loop never checks for a missing response.
                 continue;
             }
             let poll = match channel {
@@ -2424,12 +2426,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_port_marks_a_send_only_packet_without_overwriting_the_next_header() {
+    fn empty_port_clears_stale_flags_on_a_send_only_packet() {
         let mut si = Si::cartridge(None);
-        let frame = [0, 2, 0, 0x42, 0x37, 1, 3, 0, 7, 8, 9, 0xfe];
+        let frame = [0, 2, 0xc0, 0x42, 0x37, 1, 3, 0, 7, 8, 9, 0xfe];
         let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
         let mut expected = frame;
-        expected[2] = 0x80;
+        expected[2] = 0;
         expected[6] = 0x83;
         complete_reply(&mut si, &mut ram, 12, &expected);
     }
