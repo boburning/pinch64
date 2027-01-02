@@ -22,6 +22,8 @@ export struct FolderView {
     key: string,
     // The row to select in this set, or -1.
     selected: int,
+    // Entering row zero can leave focus on the same list item.
+    entered-first: bool,
 }
 
 // Finds a file or folder with a gamepad. A keyboard or mouse gets the
