@@ -149,7 +149,7 @@ impl Cop0 {
         self.count_offset = value;
     }
 
-    fn count(&self, time: GuestTime) -> u32 {
+    pub(crate) fn count(&self, time: GuestTime) -> u32 {
         let elapsed = time.ticks().saturating_sub(self.count_origin);
         self.count_offset.wrapping_add((elapsed / 2) as u32)
     }

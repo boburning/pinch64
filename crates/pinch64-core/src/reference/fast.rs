@@ -5,8 +5,8 @@
 //! Bounded bursts of ordinary instructions run over this machine's registers
 //! and RDRAM in [`burst`]. Anything that a burst does not implement, including
 //! every device register, exception, unusual arithmetic case and COP0 operation
-//! but the usual moves of Status, goes to [`Machine::step`]. Nothing recognizes
-//! a title, a library or a routine.
+//! but the usual moves of Status and reads of Count, goes to [`Machine::step`].
+//! Nothing recognizes a title, a library or a routine.
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
@@ -42,9 +42,9 @@
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
-//!   and the CVT.W after one that selects another rounding mode. Those two, and
-//!   the moves of Status, run in a burst only to save host time, and cost and
-//!   record what an exact step would;
+//!   and the CVT.W after one that selects another rounding mode. Those two, the
+//!   moves of Status and the reads of Count run in a burst only to save host
+//!   time, and cost and record what an exact step would;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -1348,6 +1348,10 @@ impl Machine {
                 .delay_slot
                 .map(|slot| (slot.branch_pc.0, slot.resume_pc.0)),
             left,
+            count: &|now_left| {
+                let taken = (left - now_left).cast_unsigned();
+                cop0.count(crate::GuestTime::from_ticks(now + taken))
+            },
             fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
             data: fast.data.as_mut_slice().try_into().expect("valid"),
             unwritten: fast.unwritten.as_mut_slice().try_into().expect("valid"),
@@ -1469,8 +1473,8 @@ impl Machine {
                 let cause = cop0.cause(self.rcp_interrupt_requested());
                 !burst::only_sets_mask(cop0.status, value, cause)
             }
-            // MFC0 of Status.
-            0x10 => word & 0xffe0_ffff != 0x4000_6000,
+            // MFC0 of Count or Status.
+            0x10 => !matches!(word & 0xffe0_ffff, burst::READS_COUNT | 0x4000_6000),
             0x20..=0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
                 let base = self.cpu.gpr[(word >> 21 & 31) as usize];
                 let address = base.wrapping_add(word as i16 as u64) as u32;

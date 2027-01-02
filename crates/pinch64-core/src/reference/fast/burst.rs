@@ -99,6 +99,8 @@ pub(super) struct Burst<'a> {
     pub slot: Option<(u64, u64)>,
     /// Time left, in ticks. A final delay slot, fill or wait can pass zero.
     pub left: i64,
+    /// What COP0 Count reads when this much is left.
+    pub count: &'a dyn Fn(i64) -> u32,
     /// The physical line, plus one, that each instruction cache line would
     /// hold, indexed by virtual address. An instruction from another line
     /// replaces it once it completes.
@@ -132,8 +134,9 @@ pub(super) struct Burst<'a> {
     pub converts: bool,
     /// The register that such a conversion wrote, and what was left after it.
     pub converted: Option<(u8, i64)>,
-    /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
-    /// or a move of Status came. An exact step's fetch closes the bank's row.
+    /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1,
+    /// a move of Status or a read of Count came. An exact step's fetch closes
+    /// the bank's row.
     pub stepped_banks: u8,
     /// Create Dirty Exclusive has added a line, which costs no fill, or a word
     /// ran that no line holds. Rounds then can't be told to repeat.
@@ -255,6 +258,9 @@ impl Rounds {
     }
 }
 
+/// MFC0 of Count, without the register that it sets.
+pub(super) const READS_COUNT: u32 = 0x4000_4800;
+
 /// Why a burst ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum End {
@@ -280,7 +286,8 @@ enum Flow {
     /// It read or wrote memory. Whether the next word waits for it.
     Transfer(bool),
     /// It cost and recorded only what an exact step would. The register, if
-    /// any, that a later COP1 operation can wait for.
+    /// any, that a later COP1 operation can wait for. A read of Count has yet
+    /// to set its register, by the time taken until then.
     Stepped(Option<u8>),
     Branch {
         target: u64,
@@ -482,6 +489,9 @@ impl Burst<'_> {
                 };
                 let left_page = match flow {
                     Flow::Stepped(fd) => {
+                        if word.0 & 0xffe0_ffff == READS_COUNT {
+                            self.read_count(word, self.left - spent);
+                        }
                         spent += 1;
                         self.stepped(pc, at);
                         self.converted = fd.map(|fd| (fd, self.left - spent));
@@ -1354,6 +1364,9 @@ impl Burst<'_> {
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
             // Games turn interrupts off and on around much of what they do.
             // `Machine::needs_step` names the words of COP0 that run here.
+            0x10 if PEEK && word.0 & 0xffe0_ffff == READS_COUNT => {
+                return Ok(Flow::Stepped(None));
+            }
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
                 match word.rs() {
                     0 => self.set(word.rt(), sign(self.status)),
@@ -1795,6 +1808,14 @@ impl Burst<'_> {
         (self.status, self.write_latch) = (status, value);
         self.stall(1);
         Ok(())
+    }
+
+    /// MFC0 of Count with this much left. What a round does may follow from it,
+    /// so none that reads it can be told to repeat.
+    fn read_count(&mut self, word: Word, left: i64) {
+        self.set(word.rt(), sign((self.count)(left)));
+        self.rounds.forget();
+        self.breaks_round = true;
     }
 
     /// CTC1 to FCSR.

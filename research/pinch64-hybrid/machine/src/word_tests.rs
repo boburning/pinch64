@@ -68,6 +68,7 @@ fn fast(case: &Sample) -> (bool, State) {
         data_fills: 0,
         stalls: 0,
         left: 1,
+        count: &|_| panic!("unexpected read of Count"),
     };
     let end = b.run();
     assert_eq!((b.slot, b.publish, b.data_fills), (None, None, 0));

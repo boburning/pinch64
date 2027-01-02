@@ -105,6 +105,7 @@ impl Rng {
 }
 
 const CTC1_FCSR: u32 = 0x44c0_f800;
+const MFC0_COUNT: u32 = 0x4000_4800;
 const MFC0_STATUS: u32 = 0x4000_6000;
 const MTC0_STATUS: u32 = 0x4080_6000;
 /// Status: interrupts are on, but not at the exception level.
@@ -495,6 +496,7 @@ impl Bench {
             pc: probe.pc,
             slot: probe.slot,
             left,
+            count: &|_| panic!("Count isn't in these programs"),
             fetched: &mut self.fetched,
             data: &mut self.data,
             unwritten: &mut self.unwritten,
@@ -1208,6 +1210,107 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
         let progress = machine.burst_fast(&request, 0);
         assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
         assert_eq!(machine.state_digest(), before, "{word:08x}");
+    }
+}
+
+/// A burst reads Count at the time at which the exact step would, and doesn't
+/// take rounds that wait for it to repeat.
+#[test]
+fn a_burst_reads_count_as_the_exact_step_does() {
+    let read = |register: u32| MFC0_COUNT | register << 16;
+    // A line fill, a wait for a load and a division pass between the reads.
+    let mut mixed = vec![read(8), read(0), i(0x23, 1, 9, 0), i(ADDIU, 9, 9, 1)];
+    mixed.extend([read(10), r(0x1b, 4, 5, 0, 0), read(11), 0, read(12)]);
+    mixed.extend([i(4, 0, 0, 1), 0, read(13), read(14), i(14, 0, 15, 7)]);
+    // Each round leaves the same registers until Count is past r4.
+    let waits = [
+        read(8),
+        r(0x2b, 8, 4, 9, 0),
+        i(ADDIU, 0, 8, 0),
+        i(5, 9, 0, -4i32 as u32),
+        0,
+        read(10),
+    ];
+    // Only the exact step reads Count in a delay slot.
+    let slot = [i(4, 0, 0, 2), read(8), 0, read(10)];
+    for (words, steps) in [(&mixed[..], 0), (&waits, 0), (&slot, 1)] {
+        for (now, origin, offset, held) in [
+            (0, 0, 0, true),
+            (1, 0, 0, true),
+            (1000, 0, 0x7fff_fffe, true),
+            (1001, 0, 0xffff_ff00, false),
+            (1000, 1002, 50, false),
+        ] {
+            let machine = || {
+                let mut m = at_a_word(0, CU1 | FR | IE);
+                write(&mut m.ram, CODE, words);
+                m.engine = Engine::Fast;
+                m.cpu.time = crate::GuestTime::from_ticks(now);
+                m.fast_state().slice_end = now + 50_000;
+                // If the lines of the code are held, only a read breaks the
+                // round of a yield.
+                m.yields.broken = false;
+                let line = (CODE & 0x1fff_ffff) as usize / 32;
+                for line in line..line + 2 {
+                    m.fast_state().fetched[line % FETCH_LINES] =
+                        if held { line as u32 + 1 } else { 0 };
+                }
+                m.cpu.gpr[1] = DATA as i32 as u64;
+                m.cpu.gpr[5] = 3;
+                let cop0 = m.cop0.as_mut().unwrap();
+                cop0.cause = 0;
+                (cop0.count_origin, cop0.count_offset) = (origin, offset);
+                let limit = cop0.read_word(9, m.cpu.time, false).unwrap();
+                m.cpu.gpr[4] = limit.wrapping_add(2000) as i32 as u64;
+                m
+            };
+            let end = (CODE + 4 * words.len() as u32) as i32 as u64;
+            let name = format!("{} words at {now}", words.len());
+            let request = |instruction_budget| RunRequest {
+                instruction_budget,
+                stop_at: None,
+                event_at: None,
+            };
+            // Only the exact step runs the reads here.
+            let mut stepped = machine();
+            let mut count = 0;
+            while stepped.cpu.pc.0 != end && count < 10_000 {
+                let at = (stepped.cpu.pc.0 as u32 - CODE) as usize / 4;
+                if words[at] & 0xffe0_ffff == MFC0_COUNT {
+                    assert!(
+                        stepped.fast_map.is_none() || !stepped.needs_step(),
+                        "{name}"
+                    );
+                    assert!(stepped.step::<false, false>(None).is_ok(), "{name}");
+                    stepped.pay_fast_stall();
+                    count += 1;
+                } else if let Progress::Used(used) = stepped.burst_fast(&request(1), 0) {
+                    count += used;
+                } else {
+                    panic!("{name}: no burst at word {at}");
+                }
+            }
+            assert_eq!(stepped.cpu.pc.0, end, "{name}");
+            let mut burst = machine();
+            // One burst that lasts as long, but for the steps.
+            let (mut done, mut stops) = (0, 0);
+            while done < count {
+                let left = stepped.cpu.time.ticks() - burst.cpu.time.ticks();
+                match burst.burst_fast(&request(left), 0) {
+                    Progress::Used(used) => done += used,
+                    Progress::Step { local: true, .. } => {
+                        assert!(burst.step::<false, false>(None).is_ok(), "{name}");
+                        burst.pay_fast_stall();
+                        (done, stops) = (done + 1, stops + 1);
+                    }
+                    _ => panic!("{name}: another way on"),
+                }
+            }
+            assert_eq!((done, stops), (count, steps), "{name}");
+            assert!(burst.yields.broken, "{name}");
+            assert_eq!(burst.observe_cpu(), stepped.observe_cpu(), "{name}");
+            assert_eq!(burst.state_digest(), stepped.state_digest(), "{name}");
+        }
     }
 }
 
