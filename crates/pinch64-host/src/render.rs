@@ -497,8 +497,8 @@ impl Renderer {
     /// Publish the pending submission and a following draw if it can share the
     /// same readback while preserving the machine's memory dependencies.
     ///
-    /// With `pend_pictures` on an own device, a submission that is pending only
-    /// until its commands are taken is sent instead, and published later.
+    /// If [`Self::sends_fields`], a submission that is pending only until its
+    /// commands are taken is sent instead, and published later.
     pub(crate) fn complete(
         &mut self,
         machine: &mut Machine,
@@ -515,8 +515,7 @@ impl Renderer {
         if !machine.rdp_output_pending() {
             return Ok(RdpDrawProgress::default());
         }
-        if self.pend_pictures
-            && !self.device.is_frontend()
+        if self.sends_fields()
             && let Some(capture) = machine.send_rdp_output()
         {
             // The guest only waits to change what the commands load.
@@ -733,6 +732,16 @@ impl Renderer {
         self.readback.submitted();
         let (upload, filtered) = self.mirrors().take_memory(machine)?;
         debug_assert!(!filtered, "output is deferred only over plain storage");
+        if self.device.is_frontend() {
+            // Only the thread that runs requests may use a frontend's queue.
+            let (mirrors, mut processor) = self.exchange()?;
+            mirrors.upload(&mut processor, &upload)?;
+            let targets = mirrors.enqueue_capture(&mut processor, &capture)?;
+            drop(processor);
+            self.sent = Some(Sent::Submitted(targets));
+            // The GPU starts now rather than at the next wait.
+            return self.rdp.flush_commands().map_err(RenderError::Renderer);
+        }
         let work = self.work(upload, capture, None);
         self.rdp.send_drawing(work).map_err(RenderError::Renderer)
     }
@@ -3485,6 +3494,38 @@ mod tests {
             let frontend = TestFrontend::new().unwrap();
             assert!(run(Some(&frontend)) == owned, "{touches:?}");
         }
+    }
+
+    /// The guest goes on once the commands are taken, on any device that may
+    /// send them.
+    #[test]
+    fn a_frontend_device_takes_commands_before_the_guest_changes_what_they_load() {
+        use pinch64_core::{CartridgeImage, ExecutionExit, RdpOutput, RunRequest};
+        use pinch64_rdp::test_support::TestFrontend;
+
+        let frontend = TestFrontend::new().unwrap();
+        let mut renderer = Renderer::on_device(frontend.device(), false).unwrap();
+        let imported = renderer.rdp.device().rdram_imported;
+        let rom = CartridgeImage::from_bytes(multi_submission_rom(Touches::Texels)).unwrap();
+        let mut machine = Machine::start_cartridge_ipl3(rom).unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine.set_rdp_deferral(true);
+        let mut sent = 0;
+        for _ in 0..8 {
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                event_at: None,
+                instruction_budget: 20_000_000,
+            });
+            assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+            let _ = renderer.complete(&mut machine, None).unwrap();
+            if machine.rdp_output_sent() {
+                sent += 1;
+                // A mirror of RDRAM is read back with the submission.
+                assert!(!imported || TestFrontend::drawing_unwaited(&renderer.rdp));
+            }
+        }
+        assert!(sent >= 2, "{sent} drawings sent");
     }
 
     #[test]
