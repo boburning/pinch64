@@ -835,6 +835,14 @@ impl Gauges {
 struct Backdrop {
     gauges: Gauges,
     previous_width: Option<u32>,
+    // A scene can continue without redrawing its scenery. A game may redraw
+    // its wall only when a text on it changes, and fence it off from the
+    // camera. Only the rows of the last scene that had scenery count then,
+    // since anything else can be a menu. Allow two further isolated redraws.
+    rested: bool,
+    matched_edges: std::collections::BTreeSet<[u32; 2]>,
+    alone: u8,
+    rows_width: Option<u32>,
     // Only repeat split rows with the same vertical extent and width.
     row: Option<Strip>,
     split: bool,
@@ -885,18 +893,45 @@ impl Backdrop {
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
         if self.drew {
-            let previous_width = (self.strip && self.camera.scene()).then_some(width);
+            // Seeing a matching edge without its other tiles is evidence
+            // of a panel. Do not keep rearming that layout on every scene.
+            for rows in &self.matched_edges {
+                if !self.split_rows.contains(&(false, *rows)) {
+                    self.previous_rows.remove(&(false, *rows));
+                }
+            }
+            if self.rows_width != Some(width) || self.previous_rows.is_empty() {
+                self.previous_rows.clear();
+                self.rows_width = None;
+            }
+            let scene = self.camera.scene();
+            let renewed = self.strip && scene;
+            let alone = self.strip
+                && self.camera.triangles == 0
+                && self.previous_width == Some(width)
+                && self.alone < 2
+                && !self.split_rows.is_empty()
+                && self.split_rows.is_subset(&self.previous_rows);
+            let rested = alone || !self.strip && scene && self.rows_width == Some(width);
+            if renewed {
+                self.previous_rows = std::mem::take(&mut self.split_rows);
+                self.previous_tile = self.tile;
+                self.rows_width = self
+                    .previous_rows
+                    .iter()
+                    .any(|&(flat, _)| !flat)
+                    .then_some(width);
+            }
             *self = Self {
-                previous_width,
                 gauges: self.gauges.finish(width),
+                previous_width: (renewed || rested).then_some(width),
+                rested,
+                alone: if alone { self.alone + 1 } else { 0 },
+                rows_width: self.rows_width,
                 uncorrected: (self.camera.triangles == 0 && self.depth.scene()).then_some(width),
-                previous_rows: if previous_width.is_some() {
-                    std::mem::take(&mut self.split_rows)
-                } else {
-                    Default::default()
-                },
-                previous_columns: self.column_rows.filter(|_| previous_width.is_some()),
-                previous_tile: self.tile,
+                previous_rows: std::mem::take(&mut self.previous_rows),
+                previous_columns: self.column_rows.filter(|_| renewed),
+                previous_tile: self.previous_tile,
                 ..Self::default()
             };
         }
@@ -1098,15 +1133,22 @@ fn backdrops(
             };
             if past.previous_width == Some(state.width())
                 && known
+                && !(flat && past.rested)
                 && state.spans(x(state.clip[0]), x(state.clip[1]))
             {
+                if !flat && past.previous_rows.contains(&(false, tile.rows)) {
+                    past.matched_edges.insert(tile.rows);
+                }
                 unchanged[i] = true;
             }
             if let Some(strip) = past.row
                 && strip.spans(state)
             {
                 past.strip = true;
-                if past.split && past.split_rows.len() < 1024 {
+                let repeats = !flat
+                    && past.rows_width == Some(state.width())
+                    && past.previous_rows.contains(&(false, strip.rows));
+                if (past.split || repeats) && past.split_rows.len() < 1024 {
                     past.split_rows.insert((flat, strip.rows));
                     past.tile[usize::from(flat)] = past.tile[usize::from(flat)].max(past.run_tile);
                 }
@@ -1122,7 +1164,7 @@ fn backdrops(
                     candidates.push((first, i));
                     first
                 };
-                if past.previous_width == Some(state.width()) {
+                if past.previous_width == Some(state.width()) && (!past.rested || repeats) {
                     unchanged[from..=i].fill(true);
                 }
             }
@@ -2272,6 +2314,77 @@ mod tests {
             g.observe(state, &panel, false);
         }
         assert!(g.finish(320).previous.is_empty());
+    }
+
+    #[test]
+    fn scenery_redrawn_only_now_and_then_stays_wide_but_other_rows_do_not() {
+        let wall = |top: u32| {
+            [(0, 160), (160, 320)]
+                .map(|(l, r)| [0x24000080 + (r << 14) + top, (l << 14) + top, 0, 0])
+        };
+        // Every tile arrives by itself, before the camera's scene.
+        let draw = |past: &mut Backdrop, page: &[[u32; 4]], scene: bool, split: bool| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, 0x100000]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            list.push(&[0x2f000000, 0]);
+            page.iter().for_each(|c| list.push(c));
+            if split {
+                capture.submission_boundaries = (4..=list.len()).collect();
+            }
+            let mut camera = vec![false; list.len()];
+            if scene {
+                for _ in 0..20 {
+                    list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+                }
+                camera.resize(list.len(), true);
+            }
+            // The scene may sit between two fences of its own.
+            list.push(&[0x29000000, 0]);
+            list.push(&[0x29000000, 0]);
+            camera.resize(list.len(), false);
+            let keep = backdrops(&capture, &camera, State::default(), past);
+            keep[3..3 + page.len()].iter().filter(|&&kept| kept).count()
+        };
+        let picture =
+            |past: &mut Backdrop, page: &[[u32; 4]], scene: bool| draw(past, page, scene, true);
+        let mut past = Backdrop::default();
+        assert_ne!(picture(&mut past, &wall(0), true), 2);
+        for _ in 0..3 {
+            picture(&mut past, &[], true);
+        }
+        let rested = past.clone();
+        assert_eq!(picture(&mut past, &wall(0), true), 2);
+        // A menu that opens over such a scene has rows of its own.
+        let mut menu = rested.clone();
+        assert_eq!(picture(&mut menu, &wall(64), false), 0);
+        assert_eq!(picture(&mut menu, &wall(0), false), 0);
+
+        let mut panel = rested.clone();
+        assert_eq!(picture(&mut panel, &wall(0)[..1], true), 1);
+        assert_eq!(picture(&mut panel, &wall(0)[..1], true), 0);
+        let mut mixed = Backdrop::default();
+        let both = [wall(0), wall(128)].concat();
+        picture(&mut mixed, &both, true);
+        picture(&mut mixed, &[], true);
+        let mut partial = both.clone();
+        partial.remove(1);
+        assert_eq!(picture(&mut mixed, &partial, false), 3);
+        picture(&mut mixed, &[], true);
+        assert_eq!(picture(&mut mixed, &partial, false), 2);
+        let mut grouped = rested.clone();
+        for expected in [2, 2, 2, 0] {
+            assert_eq!(draw(&mut grouped, &wall(0), false, false), expected);
+        }
+        // Keep the hint through two isolated redraws. More is a menu.
+        past = rested;
+        for expected in [2, 2, 2, 0] {
+            assert_eq!(picture(&mut past, &wall(0), false), expected);
+        }
+        // Back in the scene after the menu, the wall is known again.
+        picture(&mut past, &[], true);
+        assert_eq!(picture(&mut past, &wall(0), true), 2);
     }
 
     #[test]
