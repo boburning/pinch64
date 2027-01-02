@@ -6,7 +6,7 @@ mod trial;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::{Parser, Subcommand};
-use pinch64_program::carry::{Versions, carry_cheats};
+use pinch64_program::carry::{Versions, carry_cheats, carry_functions};
 use pinch64_program::{
     BuildOptions, CodeMap, FALLBACK_LIMIT, Fallback, LIMIT, MapKey, RetireRecord, Sweep, build,
     code_origin, derive_image, measure, parse_json, read_input, rebuild, write_new,
@@ -37,6 +37,17 @@ enum Task {
         /// The same of the other version, at about the same point of the game.
         to_memory: PathBuf,
         cheats: PathBuf,
+    },
+    /// Carry a code map from one version of a game to another.
+    CarryMap {
+        /// New code map for the second version.
+        #[arg(long)]
+        out: PathBuf,
+        /// Main memory of the version that the map is for, from address zero.
+        from_memory: PathBuf,
+        /// The same of the other version, at about the same point of the game.
+        to_memory: PathBuf,
+        map: PathBuf,
     },
     /// Search for additional observed code with deterministic controller scripts.
     Explore(explorer::Request),
@@ -181,6 +192,21 @@ fn run(command: Task) -> Result<(u8, Value)> {
             // Published lists also come in older encodings. Only names differ.
             let (text, report) = carry_cheats(&versions, &String::from_utf8_lossy(&cheats))?;
             write_new(&out, text.as_bytes(), "cheat file")?;
+            Ok((0, report))
+        }
+        Task::CarryMap {
+            out,
+            from_memory,
+            to_memory,
+            map,
+        } => {
+            let versions = Versions::compare(
+                &read("first memory file", &from_memory)?,
+                &read("second memory file", &to_memory)?,
+            )?;
+            let map = CodeMap::parse(&read("map", &map)?)?;
+            let (text, report) = carry_functions(&versions, &map);
+            write_new(&out, text.as_bytes(), "code map")?;
             Ok((0, report))
         }
         Task::Explore(request) => request.run(),

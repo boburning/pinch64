@@ -9,8 +9,10 @@
 //! Nothing here knows a game, and no symbols are read.
 
 mod cheats;
+mod functions;
 
 pub use cheats::carry_cheats;
+pub use functions::carry_functions;
 
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet};
@@ -86,6 +88,7 @@ impl LeftOut {
 /// Correspondence of two versions' main memory.
 pub struct Versions {
     from: Vec<u32>,
+    to: Vec<u32>,
     /// The word of the second version that each word of the first aligns to.
     aligned: Vec<Option<usize>>,
     /// The words of the second version that one of the first aligns to.
@@ -96,6 +99,8 @@ pub struct Versions {
     low_halves: HashSet<usize>,
     /// Physical addresses of known variables in both versions, in order.
     variables: Vec<(u32, u32)>,
+    /// Those that aligned code puts at several places of the second version.
+    contested: HashSet<u32>,
 }
 
 impl Versions {
@@ -117,10 +122,13 @@ impl Versions {
         }
         let mut low_halves = HashSet::new();
         address_pairs(&from, |(_, low), _| _ = low_halves.insert(low));
+        let (variables, contested) = variables(&from, &to, &aligned);
         Ok(Self {
             code: code(&aligned, &from),
-            variables: variables(&from, &to, &aligned),
+            variables,
+            contested,
             from,
+            to,
             aligned,
             taken,
             low_halves,
@@ -472,7 +480,12 @@ fn address_pairs(words: &[u32], mut found: impl FnMut((usize, usize), u32)) {
     }
 }
 
-fn variables(from: &[u32], to: &[u32], aligned: &[Option<usize>]) -> Vec<(u32, u32)> {
+/// The known variables, and those on which aligned code disagrees.
+fn variables(
+    from: &[u32],
+    to: &[u32],
+    aligned: &[Option<usize>],
+) -> (Vec<(u32, u32)>, HashSet<u32>) {
     let mut there = HashMap::new();
     address_pairs(to, |pair, address| _ = there.insert(pair, address));
     let mut votes: HashMap<u32, HashMap<u32, usize>> = HashMap::new();
@@ -488,19 +501,24 @@ fn variables(from: &[u32], to: &[u32], aligned: &[Option<usize>]) -> Vec<(u32, u
             *votes.entry(address).or_default().entry(other).or_default() += 1;
         }
     });
-    let mut variables: Vec<(u32, u32)> = votes
-        .into_iter()
-        .filter_map(|(address, votes)| {
-            let (&other, &most) = votes.iter().max_by_key(|&(_, &count)| count)?;
-            // One variable of this version can be two in the other.
-            votes
-                .iter()
-                .all(|(&address, &count)| address == other || most >= 3 * count)
-                .then_some((address, other))
-        })
-        .collect();
+    let mut variables = Vec::new();
+    let mut contested = HashSet::new();
+    for (address, votes) in votes {
+        let Some((&other, &most)) = votes.iter().max_by_key(|&(_, &count)| count) else {
+            continue;
+        };
+        // One variable of this version can be two in the other.
+        if votes
+            .iter()
+            .all(|(&address, &count)| address == other || most >= 3 * count)
+        {
+            variables.push((address, other));
+        } else {
+            contested.insert(address);
+        }
+    }
     variables.sort_unstable();
-    variables
+    (variables, contested)
 }
 
 #[cfg(test)]
