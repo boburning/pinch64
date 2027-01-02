@@ -1691,8 +1691,10 @@ impl Si {
             };
             let packet = &mut frame[window];
             packet[1] &= 0x3f;
-            if packet.len() == 2 {
-                // A `00 00` header sends and receives nothing.
+            if packet[1] == 0 {
+                // Only an empty port accepts a send-only command. Like a
+                // live 00 00 header it clears stale flags, but the SM5
+                // receive loop never checks for a missing response.
                 continue;
             }
             let poll = match channel {
@@ -2421,6 +2423,42 @@ mod tests {
         let mut expected = [0; 64];
         expected[..reply.len()].copy_from_slice(reply);
         assert_eq!(&ram[64..], &expected);
+    }
+
+    #[test]
+    fn empty_port_clears_stale_flags_on_a_send_only_packet() {
+        let mut si = Si::cartridge(None);
+        let frame = [0, 2, 0xc0, 0x42, 0x37, 1, 3, 0, 7, 8, 9, 0xfe];
+        let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
+        let mut expected = frame;
+        expected[2] = 0;
+        expected[6] = 0x83;
+        complete_reply(&mut si, &mut ram, 12, &expected);
+    }
+
+    #[test]
+    fn short_pak_writes_reply_after_the_sent_prefix() {
+        let mut si = Si::cartridge(None);
+        si.attach_controller_pak(Box::new([0x55; CONTROLLER_PAK_BYTES]));
+        // A three-byte write to block zero, followed by one reply byte.
+        let write = [6, 1, 3, 0, 0, 0x12, 0x34, 0x56, 0xaa, 0xfe];
+        let mut reply = write;
+        let mut ram = issue_reply(&mut si, &write, 0, 10, false);
+        reply[8] = 0xff; // Still waiting for identification.
+        complete_reply(&mut si, &mut ram, 12, &reply);
+        assert_eq!(&si.controller_pak_contents().unwrap()[..4], &[0x55; 4]);
+
+        let info = [1, 3, 0, 0, 0, 0, 0xfe];
+        let mut ram = issue_reply(&mut si, &info, 20, 30, false);
+        complete_reply(&mut si, &mut ram, 32, &[1, 3, 0, 5, 0, 3, 0xfe]);
+
+        let mut ram = issue_reply(&mut si, &write, 40, 50, false);
+        reply[8] = 0;
+        complete_reply(&mut si, &mut ram, 52, &reply);
+        assert_eq!(
+            &si.controller_pak_contents().unwrap()[..4],
+            &[0x12, 0x34, 0x56, 0x55]
+        );
     }
 
     #[test]

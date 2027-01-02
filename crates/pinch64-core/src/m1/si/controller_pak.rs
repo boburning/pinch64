@@ -222,8 +222,15 @@ impl ControllerPak {
         let ready = pak.filter(|pak| !pak.inserted && !bad_address_crc);
         let absent = ready.is_none();
         let offset = usize::from(address & ADDRESS_MASK);
-        let has_crc = packet.len() > CRC_OFFSET;
-        let end = packet.len().min(CRC_OFFSET);
+        // Reads return a block. Writes reply immediately after the TX
+        // bytes, even when the controller received less than a block.
+        let reply = if read {
+            CRC_OFFSET
+        } else {
+            2 + usize::from(packet[0])
+        };
+        let has_reply = packet.len() > reply;
+        let end = packet.len().min(reply);
         let data = &mut packet[DATA_START..end];
         match ready.map(|pak| &mut pak.kind) {
             Some(Kind::Memory(bytes)) => {
@@ -235,7 +242,7 @@ impl ControllerPak {
                         data.fill(0);
                     }
                 } else if let Some(block) = block {
-                    block.copy_from_slice(data);
+                    block[..data.len()].copy_from_slice(data);
                 }
             }
             // The Rumble Pak has no memory. Reads from the probe blocks return
@@ -291,12 +298,17 @@ impl ControllerPak {
                 }
             }
         }
-        if has_crc {
-            let crc = data_crc(data);
-            packet[CRC_OFFSET] = if absent { !crc } else { crc };
-            // Read and write both end with the CRC at the same offset.
+        if has_reply {
+            // ares returns zero for a short write, complemented as usual
+            // when the accessory did not accept it.
+            let crc = if data.len() == BLOCK_BYTES {
+                data_crc(data)
+            } else {
+                0
+            };
+            packet[reply] = if absent { !crc } else { crc };
             // A further receive times out after the accessory operation.
-            if packet.len() > CRC_OFFSET + 1 {
+            if packet.len() > reply + 1 {
                 packet[1] |= super::joybus::RX_TIMEOUT;
             }
         }
