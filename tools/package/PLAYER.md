@@ -178,6 +178,13 @@ use it on any display, including OLED screens. The game picture stays
 the same. Switch back to **System** to follow your desktop. Pinch64
 remembers your choice for this profile. High contrast takes priority.
 
+For finer edges on 3D shapes, pause and choose **Picture…**. Set **Picture
+settings** to **This game** if other games should stay as they are, and **Game
+resolution** to **Double**. Save in the game, choose **End game** and open the
+game again. Text and pictures that a game draws from small images stay as they
+are. Double needs more from the graphics card, so go back to **Original** if the
+game slows down. Online games always use the original resolution.
+
 **Soften flashing** is off by default. On Home, choose **Settings…** and
 **Picture** before opening a game, or use the picture settings in the pause
 menu. A game with its own picture settings keeps its choices. This option
@@ -331,6 +338,8 @@ still notice one of them, a report helps:
   real N64 show the same.
 - **Nintama Rantarou 64 Game Gallery:** the picture can freeze soon after you
   start a game in it, while the sound goes on.
+- **Linux systems that forbid programs to create code in memory:** with Mesa's
+  software Vulkan driver, the player can close when a game opens.
 
 These things haven't been tested enough yet, so
 [reports help](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml).
