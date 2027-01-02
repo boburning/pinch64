@@ -771,7 +771,13 @@ impl Gauges {
         if area.width() == 0 || height == 0 || area.width() * 3 > 4 * w || height * 3 > 4 * w {
             return false;
         }
-        let fixed = (camera && matches!(code, 8..=15)) || state.mode[1] & 0x20 != 0;
+        // Depth writes alone also occur in ordinary menu lettering.
+        // Only use a depth-tested write or an inset camera as evidence.
+        let inset = camera && matches!(code, 8..=15);
+        let fixed = inset || state.mode[1] & 0x20 != 0;
+        if fixed && !inset && state.mode[1] & 0x10 == 0 {
+            return false;
+        }
         if self.width == 0 {
             self.width = w;
         }
@@ -817,7 +823,11 @@ impl Gauges {
             }
             // Small tiles can also form a menu banner. Test the whole
             // connected group before retaining any of its positions.
-            if right - left > 2 * width {
+            // A side instrument lies entirely on one side of the
+            // center and reaches into the outer eighth of the picture.
+            let at_left = left <= width / 2 && right <= 2 * width;
+            let at_right = right >= 7 * width / 2 && left >= 2 * width;
+            if !at_left && !at_right {
                 previous.truncate(start);
             }
         }
@@ -2160,8 +2170,8 @@ mod tests {
             }
             list.push(&[0x2f300000, 0]);
             list.push(&stroke);
-            list.push(&[0x2f000000, if depth { 0x20 } else { 0 }]);
-            list.push(&[0x24000100 | (270 << 14), 0x80 | (258 << 14), 0, 0x04000400]);
+            list.push(&[0x2f000000, if depth { 0x30 } else { 0 }]);
+            list.push(&[0x24000100 | (282 << 14), 0x80 | (258 << 14), 0, 0x04000400]);
             list.push(&[0x29000000, 0]);
             // A mark on texture coordinates alone does not pin a rectangle.
             layer.camera = (0..list.len())
@@ -2197,11 +2207,11 @@ mod tests {
             right: left + 128,
             rows: [0, 128],
         };
-        for count in [3, 10] {
+        for (origin, count, kept) in [(0, 3, 3), (0, 10, 0), (320, 3, 0)] {
             let mut g = Gauges::default();
-            g.fixed.push(tile(0));
-            g.movable.extend((0..count).map(|i| tile(128 * i)));
-            assert_eq!(g.finish(320).previous.len(), if count == 3 { 3 } else { 0 });
+            g.fixed.push(tile(origin));
+            g.movable.extend((0..count).map(|i| tile(origin + 128 * i)));
+            assert_eq!(g.finish(320).previous.len(), kept);
         }
     }
 
@@ -2233,8 +2243,8 @@ mod tests {
         dial.commands.push(&rect(30, 60));
         dial.submission_boundaries.push(1);
         let mut end = RdpCapture::default();
-        end.commands.push(&[0x2f000000, 0x24]);
-        end.commands.push(&rect(258, 270));
+        end.commands.push(&[0x2f000000, 0x34]);
+        end.commands.push(&rect(258, 282));
         end.commands.push(&[0x29000000, 0]);
         let mut past = Backdrop::default();
         for fixed in [false, true, false] {
@@ -2270,7 +2280,7 @@ mod tests {
             mode: [0x2f000000, 0x30],
             ..state
         };
-        let panel = [0x24440100, 0x00380080, 0, 0x04000400];
+        let panel = [0x24480100, 0x00380080, 0, 0x04000400];
         let flat = [
             0x09800100,
             0x01000080,
@@ -2291,6 +2301,15 @@ mod tests {
             (inset, flat, true, true),
             (state, flat, true, false),
             (depth, flat, false, true),
+            (
+                State {
+                    mode: [0x2f000000, 0x20],
+                    ..state
+                },
+                flat,
+                false,
+                false,
+            ),
             (depth, sloping, false, false),
             (state, flat, false, false),
         ] {
