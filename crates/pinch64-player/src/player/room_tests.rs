@@ -242,11 +242,25 @@ fn until_due(player: &mut Player, more: usize, due: impl Fn(&Observation) -> boo
         if due(&view) {
             return view;
         }
-        assert!(now < last, "not within {more} requests: {:?}", view.room);
+        assert!(
+            now < last,
+            "not within {more} requests: {:?} {:?} {:?} {:?}",
+            view.phase,
+            view.pending,
+            view.problem,
+            view.room
+        );
         if now != ran.1 {
             ran = (Instant::now(), now);
         }
-        assert!(ran.0.elapsed() < Duration::from_secs(60), "the game stands");
+        assert!(
+            ran.0.elapsed() < Duration::from_secs(60),
+            "the game stands: {:?} {:?} {:?} {:?}",
+            view.phase,
+            view.pending,
+            view.problem,
+            view.room
+        );
         thread::sleep(Duration::from_millis(2));
     }
 }
@@ -1664,7 +1678,7 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
     assert_ne!(std::fs::read(&kept).unwrap(), ours);
     std::fs::write(&kept, "somebody else's").unwrap();
     // In play it is told once it is due. This save never stands still, so
-    // that is after 600 requests.
+    // that is after 600 requests at the latest.
     assert!(host.request(Action::Resume));
     let view = until_due(&mut host, 700, unkept);
     assert_eq!(view.phase, Phase::Playing);
