@@ -302,3 +302,44 @@ fn a_carried_cheat_file_is_new_and_reports_what_was_left_out() {
     run(root, &command, 2);
     assert!(!root.join("secret out").exists());
 }
+
+#[test]
+fn a_carried_code_map_is_new_and_reports_what_was_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let command = [
+        "carry-map",
+        "--out",
+        "secret out",
+        "secret first",
+        "secret second",
+        "secret map",
+    ];
+    // One function of 32 words, 64 words further on in the second version.
+    let mut function: Vec<u8> = (1..=30_u32)
+        .flat_map(|word| (0x3085_0000 | word).to_be_bytes())
+        .collect();
+    function.extend([0x03, 0xe0, 0, 8, 0, 0, 0, 0]);
+    let memory = |at: usize| {
+        let mut memory = vec![0; 0x1000];
+        memory[at..at + 128].copy_from_slice(&function);
+        // Another function returns right before it.
+        memory[at - 8..at].copy_from_slice(&function[120..]);
+        memory
+    };
+    fs::write(root.join("secret first"), memory(0x100)).unwrap();
+    fs::write(root.join("secret second"), memory(0x200)).unwrap();
+    let map = "[[section]]\nname='s'\nvram=0x80000000\nsize=0x1000\nfunctions=[\
+        {name='one',vram=0x80000100,size=128},{name='none',vram=0x80000800,size=8}]\n";
+    fs::write(root.join("secret map"), map).unwrap();
+    let report = run(root, &command, 0);
+    assert_eq!(report["format"], "pinch64-carry-map");
+    assert_eq!(report["functions"], 2);
+    assert_eq!(report["alike"], 1);
+    assert_eq!(report["list"][0]["to"], 0x8000_0200_u32);
+    let out = fs::read_to_string(root.join("secret out")).unwrap();
+    assert!(out.contains("{ name = \"one\", vram = 0x80000200, size = 0x80 }"));
+    // Never over an existing file.
+    run(root, &command, 2);
+    assert_eq!(fs::read_to_string(root.join("secret out")).unwrap(), out);
+}

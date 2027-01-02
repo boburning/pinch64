@@ -3258,6 +3258,63 @@ The files of a private game are private. The
 [authored control](../../crates/pinch64-program/src/carry/tests.rs) builds two
 versions of a small program and checks each kind of evidence and each reason.
 
+### Carry a code map to another version
+
+`carry-map` does for functions what `carry` does for cheats. It takes the
+same two memory files and a code map of the first version, and writes the map
+of the second: the name, start and size of each function. The map can come from
+[the builder](#build-a-code-map-from-retire-records) or from a symbol list in
+the same form.
+
+```sh
+cargo xtask program carry-map --out "$work/second.toml" \
+  "$work/FIRST.bin" "$work/SECOND.bin" first.toml
+```
+
+A function's start comes from one or more of these. If they disagree, the
+function is left out:
+
+| `start_by` | What says where it starts |
+| --- | --- |
+| `aligned` | its first word, in code that both versions hold. Without other evidence, a return must come right before it in the second version |
+| `called` | the calls to it in code that both versions hold |
+| `pointed` | instruction pairs there that form its address |
+| `between` | the known functions on both sides, when everything between them is the same but for addresses |
+
+- **`alike` functions** have the same words but for the addresses in them, and
+  those don't contradict what is known of the variables and functions there.
+  Another constant or structure offset makes a function changed.
+- **A changed function** ends at the first return or endless jump that no branch
+  before it passes, if that rule also gives the right end in the first version.
+  Otherwise, as with a switch table, its last word must be found, and the next
+  function must follow it. More than half of its words must be the same in both
+  versions.
+- **Left out** is also a function that only the first version calls, unless
+  `between` finds it, and one that shares its place with another. So list one
+  overlay for an address, the one that is loaded.
+- **Copies can be confused.** Equal functions, and those that differ only in a
+  variable or callee that nothing else tells apart, can change names if they
+  change places, or if one is removed and another stays. A changed function can
+  also be a sibling that is more than half the same. So `alike` doesn't prove a
+  name, and a function that isn't `alike` needs a check first.
+- **A changed offset or constant can cost a function.** If only alignment shows
+  where it starts, a function in which only such values changed is left out,
+  because another function may be there. A call or a pointer to it prevents
+  that.
+- **Only KSEG0.** A function at an address that the game maps through the TLB
+  is outside the memory file.
+- **The same compiler settings are needed.** Two versions that were compiled
+  with different ones have little code in common, and almost everything is left
+  out.
+- **The output has one section**, without `rom` offsets, relocations or a
+  `basis`. So `native-plan` and `map-key` can't check it against an image.
+
+The report is one JSON object, `pinch64-carry-map` version 1, with the evidence
+or the reason for every function. It holds the names and addresses of the map.
+Names from a symbol list keep that list's terms. The
+[authored control](../../crates/pinch64-program/src/carry/functions/tests.rs)
+lays out two versions of a small program and compares with the second layout.
+
 ### RSP product check
 
 `rsp-products` sums four 16.16 products in each of eight lanes. The

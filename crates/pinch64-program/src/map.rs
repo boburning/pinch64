@@ -229,6 +229,11 @@ pub struct CodeMap {
 }
 
 impl CodeMap {
+    #[cfg(test)]
+    pub(crate) fn of(sections: Vec<Section>) -> Self {
+        Self { sections }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let invalid = || anyhow!("the map is not valid TOML in UTF-8");
         let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
