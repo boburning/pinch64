@@ -1782,6 +1782,7 @@ fn a_live_pak_removal_survives_a_run_without_a_vulkan_context() {
     assert_eq!(core.run(1), [Frame::Dupe]);
     // SAFETY: restore the usual callback with no further updates.
     unsafe { retro_set_environment(Some(environment)) };
+    assert_eq!(core.run(1), [Frame::Dupe]);
     assert!(serialize() == paused, "the detached guest must not advance");
     instance.negotiate();
     context_reset();

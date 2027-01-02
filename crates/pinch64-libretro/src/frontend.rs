@@ -2643,8 +2643,12 @@ pub unsafe extern "C" fn retro_run() {
                         || before != cartridge.pak
                         || pak_notice.is_some())
                 {
-                    // A settled report without an option change has no request.
-                    let requested = (!settled || updated_paks.is_some()).then_some(requested);
+                    // A request can predate this run if the frontend sent it
+                    // while rebuilding its Vulkan context.
+                    let requested = (!settled
+                        || updated_paks.is_some()
+                        || requested.iter().any(Option::is_some))
+                    .then_some(requested);
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
                 }
                 // RetroPad already combines the frontend's input devices.
