@@ -852,6 +852,47 @@ fn setup_announces_a_saved_choice_on_done_without_repeating_it_on_other_ports() 
 }
 
 #[test]
+fn a_window_accessory_result_belongs_to_the_changed_pak() {
+    let ui = compact_setup();
+    ui.window().set_size(LogicalSize::new(1060., 1000.));
+    ui.set_text_size(14.);
+    let mut ports = vec![
+        SetupPort {
+            mode: SetupChoice::Auto,
+            pak: SetupChoice::Auto,
+            ..Default::default()
+        };
+        4
+    ];
+    ports[1].pak = SetupChoice::Voice;
+    ui.set_setup(SetupView {
+        status: SetupStatus::Changed,
+        memory: SetupChoice::Auto,
+        focus: SetupAction::Accessory,
+        port: 1,
+        ports: ModelRc::new(VecModel::from(ports)),
+        ..ui.get_setup()
+    });
+    draw(&ui, false);
+    let speaks_voice = |name| {
+        button(&ui, name)
+            .accessible_description()
+            .unwrap_or_default()
+            .contains("Back + Down")
+    };
+    assert!(speaks_voice("Pak 2 · Voice Recognition Unit"));
+    for other in [
+        "Controller 2 · Auto",
+        "Pak 3 · Auto",
+        "Console memory · Auto",
+        "Done",
+    ] {
+        assert!(!speaks_voice(other), "{other}");
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn mouse_warning_fits_at_double_text() {
     let ui = compact_setup();
     ui.set_setup(SetupView {

@@ -281,3 +281,24 @@ fn recording_belongs_to_one_installation_and_is_never_restored() {
         BTreeMap::from([((LOADER as u32, first), C_WORD)])
     );
 }
+
+/// A burst beside an idle RSP and RDP is longer than any other.
+#[test]
+fn an_idle_slice_of_interpreted_words_is_kept_whole() {
+    let words = [
+        0x2410_2000, // s0 = 8192
+        0x2610_ffff,
+        0x1600_fffe, // BNE s0, zero, back by one
+        0x2631_0001, // s1 += 1
+        STOP,
+    ];
+    let mut c = payload(&words);
+    assert!(c.start_fallback_record(prepare(LOAD, &words[..1]), 8));
+    assert_eq!(c.run(budget(100_000)), stopped(1 + 3 * 8192));
+    let got = c.finish_fallback_record().unwrap();
+    assert_eq!(got.dropped, FallbackCounts::default());
+    for i in 1..4 {
+        let counts = got.words[&(LOAD + 4 * i, words[i as usize])];
+        assert_eq!(counts.interpreted + counts.stepped_inside, 8192);
+    }
+}

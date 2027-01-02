@@ -351,11 +351,7 @@ impl CompiledRegion {
         {
             if let Action::Operation(op) = *action {
                 match op {
-                    Operation::Call { .. }
-                    | Operation::SaveBase(_)
-                    | Operation::CallPair { .. }
-                    | Operation::Mark(_)
-                    | Operation::ReadStatus { .. } => {
+                    Operation::Call { .. } | Operation::Mark(_) | Operation::ReadStatus { .. } => {
                         return Err("unexpected ordinary RSP host operation".into());
                     }
                     Operation::Vector(v) => v.validate()?,

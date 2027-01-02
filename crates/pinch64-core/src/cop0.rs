@@ -105,9 +105,9 @@ impl Cop0 {
     pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
     const BEV: u32 = 1 << 22;
     pub(crate) const IE: u32 = 1;
-    const EXL: u32 = 1 << 1;
+    pub(crate) const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
-    const KSU: u32 = 3 << 3;
+    pub(crate) const KSU: u32 = 3 << 3;
     const UX: u32 = 1 << 5;
     const SX: u32 = 1 << 6;
     const KX: u32 = 1 << 7;
@@ -149,7 +149,7 @@ impl Cop0 {
         self.count_offset = value;
     }
 
-    fn count(&self, time: GuestTime) -> u32 {
+    pub(crate) fn count(&self, time: GuestTime) -> u32 {
         let elapsed = time.ticks().saturating_sub(self.count_origin);
         self.count_offset.wrapping_add((elapsed / 2) as u32)
     }

@@ -88,7 +88,7 @@ if test "$1" = --version; then echo "LLVM version 23.1.5-rust"; exit; fi
 test "$1" = merge
 if test "$2" = --text; then
   test "$3" = --num-threads=1
-  test "$4" = '--no-function=cranelift|RandomState'
+  test "$4" = '--no-function=cranelift|RandomState|init_get10init_inner'
   test "$5" = -o
   echo merged > "$6"
   shift 6

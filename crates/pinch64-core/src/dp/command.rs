@@ -61,6 +61,14 @@ impl Edge for Busy {
 }
 
 impl Dpc {
+    /// One whose CMD_BUSY clears at `fall`.
+    #[cfg(test)]
+    pub(crate) fn with_cmd_busy(fall: u64) -> Self {
+        let mut dp = Self::default();
+        dp.cmd.push_back(Busy { rise: 0, fall });
+        dp
+    }
+
     pub(super) fn cmd_busy(&self, now: u64) -> bool {
         self.cmd
             .iter()
@@ -116,9 +124,8 @@ impl Dpc {
     /// The same as [`Self::shift_cmd`] by `delay`, for long lists: the intervals
     /// are in order, so only one can lie across the delay's start.
     pub(super) fn delay_cmd(&mut self, delay: super::contention::Delay) {
-        let kept = self
-            .cmd
-            .partition_point(|busy| delay.work(busy.rise) == busy.rise);
+        let kept =
+            super::contention::kept_prefix(&self.cmd, |busy| delay.work(busy.rise) == busy.rise);
         self.cmd.delay(kept, delay.works());
         if let Some(at) = kept.checked_sub(1)
             && let Some(open) = self.cmd.get(at)

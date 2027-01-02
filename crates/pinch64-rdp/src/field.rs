@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Whole fields sent to the renderer from a thread of its own.
+//! Work with the renderer on a thread of its own.
 //!
 //! Upstream prepares the drawing on its command thread, and a scanout returns
 //! only after that thread has taken every earlier command. For a field with
-//! much drawing this takes milliseconds, which the caller can use.
+//! much drawing this takes milliseconds, which the caller can use. The same
+//! goes for the memory the caller exchanges with the renderer around it.
 
 use crate::{
-    CommandError, RdpError, ViRegister, check, ffi, is_forwarded,
+    CommandError, HIDDEN_DIVISOR, RdpError, RdramAccess, TMEM_BYTES, ViRegister, check, ffi,
+    host_index, is_forwarded,
     pending::{Promise, Submitted},
 };
 use std::{
     cell::Cell,
+    marker::PhantomData,
     ptr::NonNull,
     sync::mpsc,
     thread::{self, JoinHandle},
 };
 
 /// RDP commands and pass boundaries for [`Rdp::submit`](crate::Rdp::submit)
-/// and [`Rdp::send_field`](crate::Rdp::send_field).
+/// and [`Processor::submit`].
 #[derive(Default)]
 pub struct CommandList(Vec<Step>);
 
@@ -127,41 +130,157 @@ pub(crate) unsafe fn scanout_pending(raw: *mut ffi::Rdp) -> Result<Option<Submit
     Ok(NonNull::new(scanout).map(|scanout| unsafe { Submitted::new(scanout, width, height) }))
 }
 
-struct Field {
-    raw: *mut ffi::Rdp,
-    commands: CommandList,
-    registers: Vec<(ViRegister, u32)>,
-    picture: Promise,
+/// The renderer while nothing else uses it: for its caller
+/// ([`Rdp::processor`](crate::Rdp::processor)) or for work on the renderer's
+/// own thread ([`Rdp::send_field`](crate::Rdp::send_field)).
+pub struct Processor<'a> {
+    raw: NonNull<ffi::Rdp>,
+    rdram: NonNull<u8>,
+    rdram_bytes: usize,
+    picture: Option<Promise>,
+    exclusive: PhantomData<&'a mut ()>,
 }
 
-// SAFETY: the renderer has no tie to one thread, and `Sender::send`'s caller
-// keeps every other thread from using it until this field is done.
-unsafe impl Send for Field {}
+// SAFETY: the renderer has no tie to one thread, and a `Processor` is its only
+// user.
+unsafe impl Send for Processor<'_> {}
 
-impl Field {
-    fn run(self) -> Result<(), RdpError> {
-        let raw = self.raw;
-        // SAFETY: `Sender::send`'s caller guarantees that `raw` is live and
-        // used only here until the result is received. Its `Outstanding` holds
-        // the promised picture.
-        let submitted = unsafe {
-            self.commands
-                .enqueue(raw)
-                .and_then(|()| {
-                    self.registers
-                        .iter()
-                        .try_for_each(|&(register, value)| set_vi_register(raw, register, value))
+impl<'a> Processor<'a> {
+    /// # Safety
+    ///
+    /// For `'a`, `raw` is live, without a host mapping, and nothing else uses
+    /// it. Its RDRAM is the `rdram_bytes` from `rdram`. `picture` is promised
+    /// by this renderer's `Outstanding`.
+    pub(crate) unsafe fn new(
+        raw: NonNull<ffi::Rdp>,
+        rdram: NonNull<u8>,
+        rdram_bytes: usize,
+        picture: Option<Promise>,
+    ) -> Self {
+        Self {
+            raw,
+            rdram,
+            rdram_bytes,
+            picture,
+            exclusive: PhantomData,
+        }
+    }
+
+    /// See [`Rdp::rdram`](crate::Rdp::rdram).
+    pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
+        // SAFETY: the guard borrows this renderer's only user.
+        unsafe { self.access() }
+    }
+
+    /// [`Self::rdram`] for the whole time this user has.
+    pub(crate) fn into_rdram(self) -> Result<RdramAccess<'a>, RdpError> {
+        // SAFETY: the guard takes this user's place.
+        unsafe { self.access() }
+    }
+
+    /// # Safety
+    ///
+    /// For `'b`, nothing but the guard uses the renderer.
+    unsafe fn access<'b>(&self) -> Result<RdramAccess<'b>, RdpError> {
+        // SAFETY: `raw` is live.
+        check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
+        // SAFETY: all renderer and coherency writes are retired, no command can
+        // be submitted while the guard is the only user, and the allocation is
+        // live.
+        let words =
+            unsafe { std::slice::from_raw_parts_mut(self.rdram.as_ptr(), self.rdram_bytes) };
+        Ok(RdramAccess {
+            words,
+            raw: Some(self.raw),
+        })
+    }
+
+    /// See [`Rdp::read_hidden_rdram`](crate::Rdp::read_hidden_rdram).
+    pub fn read_hidden_rdram(&mut self, offset: usize, out: &mut [u8]) -> Result<(), RdpError> {
+        self.check_hidden_range(offset, out.len())?;
+        // SAFETY: `raw` is live and `out` is valid for `out.len()` writes; the
+        // shim checks the range against its own size too.
+        check(unsafe {
+            ffi::p64_rdp_read_hidden_rdram(self.raw.as_ptr(), offset, out.as_mut_ptr(), out.len())
+        })
+    }
+
+    /// See [`Rdp::write_hidden_rdram`](crate::Rdp::write_hidden_rdram).
+    pub fn write_hidden_rdram(&mut self, offset: usize, values: &[u8]) -> Result<(), RdpError> {
+        self.write_hidden_spans([(offset, values)])
+    }
+
+    /// As [`Self::write_hidden_rdram`] for several ranges that do not
+    /// overlap, with one wait and one submission for all of them.
+    pub fn write_hidden_spans<'v>(
+        &mut self,
+        spans: impl IntoIterator<Item = (usize, &'v [u8])>,
+    ) -> Result<(), RdpError> {
+        let spans = spans
+            .into_iter()
+            .map(|(offset, values)| {
+                self.check_hidden_range(offset, values.len())?;
+                Ok(ffi::HiddenSpan {
+                    offset,
+                    input: values.as_ptr(),
+                    size: values.len(),
                 })
-                .and_then(|()| scanout_pending(raw))
-        };
+            })
+            .collect::<Result<Vec<_>, RdpError>>()?;
+        // SAFETY: `raw` is live, and every span borrows its values for this
+        // call.
+        check(unsafe {
+            ffi::p64_rdp_write_hidden_rdram(self.raw.as_ptr(), spans.as_ptr(), spans.len())
+        })
+    }
+
+    fn check_hidden_range(&self, offset: usize, len: usize) -> Result<(), RdpError> {
+        offset
+            .checked_add(len)
+            .filter(|&end| end <= self.rdram_bytes / HIDDEN_DIVISOR)
+            .map(|_| ())
+            .ok_or(RdpError::InvalidArgument)
+    }
+
+    /// See [`Rdp::tmem`](crate::Rdp::tmem).
+    pub fn tmem(&mut self) -> Result<Vec<u8>, RdpError> {
+        let mut words = vec![0; TMEM_BYTES];
+        // SAFETY: `raw` is live and `words` has exactly the TMEM size.
+        check(unsafe {
+            ffi::p64_rdp_read_tmem(self.raw.as_ptr(), words.as_mut_ptr(), words.len())
+        })?;
+        // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
+        Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
+    }
+
+    /// See [`Rdp::submit`](crate::Rdp::submit).
+    pub fn submit(&mut self, commands: &CommandList) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and not in use elsewhere.
+        unsafe { commands.enqueue(self.raw.as_ptr()) }
+    }
+
+    /// Submit `registers`, then scan out into the picture that
+    /// [`Rdp::send_field`](crate::Rdp::send_field) returned, without waiting
+    /// for the GPU. Only once, and only in the work of a field.
+    pub fn scan_out(&mut self, registers: &[(ViRegister, u32)]) -> Result<(), RdpError> {
+        let picture = self.picture.take().ok_or(RdpError::InvalidArgument)?;
+        let raw = self.raw.as_ptr();
+        // SAFETY: `raw` is live and not in use elsewhere. Its `Outstanding`
+        // holds the promised picture.
+        let submitted = registers
+            .iter()
+            .try_for_each(|&(register, value)| unsafe { set_vi_register(raw, register, value) })
+            .and_then(|()| unsafe { scanout_pending(raw) });
         let result = submitted.as_ref().map(|_| ()).map_err(|error| *error);
-        self.picture.keep(submitted);
+        picture.keep(submitted);
         result
     }
 }
 
+type Work = Box<dyn FnOnce() -> Result<(), RdpError> + Send>;
+
 struct Worker {
-    fields: mpsc::Sender<Field>,
+    work: mpsc::Sender<Work>,
     results: mpsc::Receiver<Result<(), RdpError>>,
     thread: JoinHandle<()>,
 }
@@ -175,30 +294,14 @@ pub(crate) struct Sender {
 }
 
 impl Sender {
-    /// # Safety
-    ///
-    /// `raw` is live and without a host mapping. Until [`Self::wait`] returns
-    /// nothing else uses or frees it.
-    pub(crate) unsafe fn send(
-        &mut self,
-        raw: *mut ffi::Rdp,
-        commands: CommandList,
-        registers: Vec<(ViRegister, u32)>,
-        picture: Promise,
-    ) -> Result<(), RdpError> {
+    /// Run `work` on the thread. Until [`Self::wait`] returns, the caller
+    /// keeps everything that it uses live and unused.
+    pub(crate) fn send(&mut self, work: Work) -> Result<(), RdpError> {
         let worker = match &mut self.worker {
             Some(worker) => worker,
             none => none.insert(Worker::start().map_err(|_| RdpError::Internal)?),
         };
-        worker
-            .fields
-            .send(Field {
-                raw,
-                commands,
-                registers,
-                picture,
-            })
-            .map_err(|_| RdpError::Internal)?;
+        worker.work.send(work).map_err(|_| RdpError::Internal)?;
         self.busy.set(true);
         Ok(())
     }
@@ -216,7 +319,7 @@ impl Sender {
         }
     }
 
-    /// Whether every field since the last rebuild was sent.
+    /// Whether all work since the last rebuild succeeded.
     pub(crate) fn result(&self) -> Result<(), RdpError> {
         self.failure.get().map_or(Ok(()), Err)
     }
@@ -225,30 +328,36 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
-            drop(worker.fields);
-            // A panic there already failed its field.
-            let _ = worker.thread.join();
+            drop(worker.work);
+            // A panic there already failed its field. Debug builds also pass
+            // it on, so that a failed check of theirs cannot go unnoticed.
+            if let Err(panic) = worker.thread.join()
+                && cfg!(debug_assertions)
+                && !thread::panicking()
+            {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }
 
 impl Worker {
     fn start() -> std::io::Result<Self> {
-        let (fields, queue) = mpsc::channel::<Field>();
+        let (work, queue) = mpsc::channel::<Work>();
         let (done, results) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("pinch64-field".into())
             .spawn(move || {
                 // SAFETY: this only names the thread to upstream.
                 unsafe { ffi::p64_rdp_register_thread() };
-                for field in queue {
-                    if done.send(field.run()).is_err() {
+                for work in queue {
+                    if done.send(work()).is_err() {
                         break;
                     }
                 }
             })?;
         Ok(Self {
-            fields,
+            work,
             results,
             thread,
         })

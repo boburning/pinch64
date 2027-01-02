@@ -3953,6 +3953,24 @@ impl Machine {
                     value
                 },
             );
+        } else if !one_word
+            && !cached
+            && self.rsp.is_some()
+            && SpLocalMemory::in_cpu_aperture(physical)
+            && !self.mi_upper_active()
+        {
+            // Accu64 SLL1: a full SDL/SDR behaves like SD (high word
+            // only). Otherwise SP takes each selected SysAD word whole.
+            // Both words of an aligned pair are always in the same bank.
+            let first = PhysicalAddress(physical.0 & !3);
+            if first.0 & 4 != 0 {
+                self.write_uncached_word(address, first, sysad as u32)?;
+            } else {
+                self.write_uncached_word(address, first, (sysad >> 32) as u32)?;
+                if (5..8).contains(&lanes.len()) {
+                    self.write_uncached_word(address, PhysicalAddress(first.0 + 4), sysad as u32)?;
+                }
+            }
         } else if one_word
             && !cached
             && let Some(start) = self.store_bus_word(physical)
@@ -4073,9 +4091,15 @@ impl Machine {
     }
 
     fn read_cartridge_data_word_unscheduled(&mut self, address: PhysicalAddress) -> Option<u32> {
+        // A board or an unpopulated address can share the ROM aperture.
+        let rom_word = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(address));
         if let Some(word) = self.pi.as_mut().and_then(|pi| {
-            pi.take_pio_write_latch(
+            pi.read_busy_latch(
                 address,
+                rom_word.is_some(),
                 self.cartridge_save.as_mut(),
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
@@ -4099,12 +4123,7 @@ impl Machine {
             // Reading ASIC_STATUS can lower the BM interrupt.
             self.sync_cartridge_interrupt();
         }
-        if let Some(word) = self
-            .cartridge
-            .as_ref()
-            .and_then(|rom| rom.read_word(address))
-            .or(drive_word)
-        {
+        if let Some(word) = rom_word.or(drive_word) {
             if let Some(pi) = self.pi.as_mut()
                 && pi.latch_pio(address, word)
             {

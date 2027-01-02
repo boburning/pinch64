@@ -391,6 +391,36 @@ publication rule, which has its [own amendment](#january-1-2027-publishing-techn
 [product roadmap](PRODUCT_ROADMAP.md)'s row that leaves per-title default fidelity workarounds
 unsupported is unchanged too: a fault in ordinary execution is still diagnosed as a defect.
 
+### January 1, 2027: investment priority and release designation
+
+The owner [authorized this change](https://github.com/boburning/pinch64/issues/2718)
+to prioritize the long-term product. Native execution and reusable program
+understanding remain the primary investment. Useful capabilities, consequential
+learning, reuse and less repeated work across games are the outcomes; issue
+closures and release-checklist completion do not substitute for them. The
+[current investment direction](PRODUCT_ROADMAP.md#current-investment-priority)
+and live issue priorities govern the next work, using the existing claims and
+checkpoints. Supporting work earns its place through a concrete current consumer
+or demonstrated failure. No scoring formula, fixed effort allocation or new
+approval process is introduced.
+
+Beta is retired as an active development objective. Continue qualified previews.
+The owner may later nominate an actual build and its supported scope for beta,
+judging its usefulness and dependability from the product and evidence then
+available. No named enhancement, native result, transfer demonstration or other
+precommitted differentiator unlocks that designation. In particular, smoother
+motion under [#420](https://github.com/boburning/pinch64/issues/420) is no longer
+a beta prerequisite. The [release criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+apply to a nominated candidate; they do not create an ongoing beta campaign or
+restrict which authorized work may proceed.
+
+This supersedes sequencing whose sole reason was being before or after beta.
+Technical dependencies, explicit owner pauses and adoption authority remain.
+Existing correctness, progress protection, review, CI, publication and feature or
+default qualification still apply, including D32 and D34. Research may investigate
+an uncertain benefit under the existing authority without first demonstrating it.
+No compiler, renderer, runtime or experimental default is adopted by this decision.
+
 ## D30 delivery boundaries
 
 Exploration that meets [D35](#d35-delivery-boundaries)'s conditions, and landing under its rule,
@@ -586,10 +616,11 @@ Unchanged:
   as any substantive change. Revisit when several kits exist.
 - **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
 
-The [current beta product-readiness requirement](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
-is separate from these research authorizations. It requires a useful integrated
-product benefit without requiring completion of a particular D33 experiment or
-the catalogue. It changes no recorded result, stop rule or adoption approval.
+The [later beta designation](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+is separate from these research authorizations, under the
+[investment decision](#january-1-2027-investment-priority-and-release-designation).
+It requires no named research result or precommitted differentiator. This changes
+no recorded result, experiment stop rule or adoption approval.
 
 Open until their evidence exists: a new goal statement ([D29](#d29-delivery-boundaries) changes only
 by a separate decision), a second renderer (D07, D09), an adopted recompilation stack, enhancements
@@ -1239,10 +1270,12 @@ If the check of games does not pass and the faults cannot be repaired, the beta 
 runtime as its default, and the choice returns to the owner. A fault that threatens progress in a
 preview is repaired before the next preview, or the next preview goes back to the exact machine.
 
-These conditions qualify the runtime's use in a release. Beta also requires the
-integrated product readiness and useful distinctive value in the
-[beta acceptance criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria).
-Passing the wider runtime check does not automatically nominate a beta candidate.
+These conditions qualify the runtime's use in a release. The owner may later
+nominate a concrete beta candidate under the
+[release criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria), judging
+the actual build's usefulness and dependability within its supported scope.
+Neither this runtime check nor a named native or enhancement result starts a beta
+campaign or automatically nominates a candidate.
 
 ## D35 delivery boundaries
 

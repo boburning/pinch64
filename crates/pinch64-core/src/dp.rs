@@ -421,6 +421,14 @@ impl RdpCommands {
             .push(u32::try_from(self.words.len()).expect("a bounded capture"));
     }
 
+    /// No commands, with room for as many as these.
+    fn emptied(&self) -> Self {
+        Self {
+            words: Vec::with_capacity(self.words.len()),
+            ends: Vec::with_capacity(self.ends.len()),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.ends.len()
     }
@@ -667,10 +675,9 @@ pub(crate) struct Dpc {
     /// published.
     #[serde(skip)]
     sent: Option<RdpFootprint>,
-    /// Whether an access waits only for [`Self::sent`], so that later output
-    /// goes on being deferred.
+    /// What lets the access go on that made output pending.
     #[serde(skip)]
-    sent_only: bool,
+    wait: Wait,
     /// Cleared with each change of [`Self::footprint`] or [`Self::sent`].
     #[serde(skip)]
     guards_followed: GuardsFollowed,
@@ -711,6 +718,33 @@ pub(crate) enum Completion<'a, 'w> {
     #[cfg(not(feature = "rdp-output-window"))]
     #[allow(dead_code)]
     Never(std::marker::PhantomData<&'w ()>),
+}
+
+/// What an access needs from the host while output is pending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Wait {
+    /// The publication of all output.
+    #[default]
+    Publication,
+    /// Only that of [`Dpc::sent`]. Later output goes on being deferred.
+    Sent,
+    /// Only that the host takes the commands. They load what the access
+    /// changes, but write nothing that it touches.
+    Loads,
+}
+
+impl Wait {
+    /// For an access to what [`Dpc::sent`] or the later commands hold back.
+    /// `blocks` tells it for the later ones.
+    fn before(access: Access, blocks: impl Fn(Access) -> bool) -> Self {
+        if !blocks(access) {
+            Self::Sent
+        } else if blocks(Access::Read) {
+            Self::Publication
+        } else {
+            Self::Loads
+        }
+    }
 }
 
 /// Progress of a host-rendered submission's RDRAM effects.
@@ -1000,6 +1034,8 @@ impl Dpc {
         // Commands are fetched only here, during a register write: RSP leads
         // rely on that to run while XBUS reads DMEM.
         if !freeze {
+            // Whether deferred commands write none of the rest of a transfer.
+            let mut untouched = None;
             loop {
                 let pending = cursor.start_pending;
                 let Some(address) = cursor.next() else { break };
@@ -1007,9 +1043,20 @@ impl Dpc {
                 // Deferred commands may write the command memory: publish them
                 // before this fetch reads it.
                 let range = address as usize..address as usize + 8;
-                if deferred && !xbus && self.blocks(&range, Access::Read) {
+                if promoted {
+                    untouched = None;
+                }
+                if deferred
+                    && !xbus
+                    && !*untouched.get_or_insert_with(|| {
+                        let rest = address as usize..cursor.run_end as usize;
+                        !self.blocks(&rest, Access::Read)
+                    })
+                    && self.blocks(&range, Access::Read)
+                {
                     self.publish_requested = true;
-                    self.sent_only = !self.footprint.blocks(&range, Access::Read);
+                    self.wait =
+                        Wait::before(Access::Read, |access| self.footprint.blocks(&range, access));
                     return false;
                 }
                 let Some(bytes) = fetch(address, xbus) else {
@@ -1026,8 +1073,30 @@ impl Dpc {
         if deferred && capture_size > CAPTURE_DOUBLEWORDS {
             // The earlier capture must drain before this write commits.
             self.publish_requested = true;
-            self.sent_only = false;
+            self.wait = Wait::Publication;
             return false;
+        }
+        // A repeated END with no new words leaves the cursor and the last
+        // scheduled CURRENT identical. No issue, intake or capture to plan.
+        // DMA may still force publication, and this write still settles debt.
+        if register == 0x04
+            && !freeze
+            && fetched.is_empty()
+            && cursor == self.cursor
+            && let Completion::Store(deferral) = completion
+        {
+            let now = time.ticks();
+            if !self.intake_room(0, 0, now) {
+                return false;
+            }
+            if deferred {
+                self.check_deferral(capture_size, deferral, submitter);
+            }
+            self.settle(self.delay(now));
+            self.retire_intakes(now);
+            self.retire_plain(now);
+            self.buffers = Some(buffers);
+            return true;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
         // Clearing FREEZE releases held work before the commands it fetches.
@@ -1102,7 +1171,6 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
-                self.guards_followed.0 = false;
                 // Commands already deferred keep what they touch.
                 if !deferred {
                     self.footprint.clear_for(deferral.ram_bytes);
@@ -1117,27 +1185,7 @@ impl Dpc {
                     }
                 }
             }
-            // Keep the undrained capture well inside its budget and every
-            // transfer still in flight clear of the commands.
-            let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
-            let defer = room
-                && deferral.is_some_and(|deferral| {
-                    deferral.ram_bytes == self.footprint.ram_bytes()
-                        && deferral
-                            .dma
-                            .iter()
-                            .flatten()
-                            .all(|&(start, bytes, access)| {
-                                !self.footprint.blocks_span(start, bytes, access)
-                            })
-                });
-            self.stage = if defer {
-                OutputStage::Deferred
-            } else {
-                OutputStage::Pending {
-                    tail_owed: submitter == Submitter::Cpu,
-                }
-            };
+            self.check_deferral(capture_size, deferral, submitter);
         }
         if joins {
             self.capture
@@ -1187,9 +1235,10 @@ impl Dpc {
             }
             self.receive(word.words);
         }
-        // Retain small transfers, including a complete triangle. Large
-        // lists still grow normally but leave no large reservation behind.
-        const RETAIN_DOUBLEWORDS: usize = 32;
+        // Retain what the RSP's whole DMEM can hold, as microcode buffers its
+        // commands there. Larger lists still grow normally but leave no large
+        // reservation behind.
+        const RETAIN_DOUBLEWORDS: usize = crate::sp_memory::BANK_BYTES / 8;
         if added.capacity() <= RETAIN_DOUBLEWORDS && fetched.capacity() <= RETAIN_DOUBLEWORDS {
             fetched.clear();
             self.buffers = Some(buffers);
@@ -1202,6 +1251,38 @@ impl Dpc {
             self.hold_on_freeze(time.ticks());
         }
         true
+    }
+
+    fn check_deferral(
+        &mut self,
+        capture_size: usize,
+        deferral: Option<&Deferral>,
+        submitter: Submitter,
+    ) {
+        if deferral.is_some() {
+            self.guards_followed.0 = false;
+        }
+        // Keep the undrained capture well inside its budget and every
+        // transfer still in flight clear of the commands.
+        let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
+        let defer = room
+            && deferral.is_some_and(|deferral| {
+                deferral.ram_bytes == self.footprint.ram_bytes()
+                    && deferral
+                        .dma
+                        .iter()
+                        .flatten()
+                        .all(|&(start, bytes, access)| {
+                            !self.footprint.blocks_span(start, bytes, access)
+                        })
+            });
+        self.stage = if defer {
+            OutputStage::Deferred
+        } else {
+            OutputStage::Pending {
+                tail_owed: submitter == Submitter::Cpu,
+            }
+        };
     }
 
     #[cfg(feature = "rdp-output-window")]
@@ -1266,6 +1347,7 @@ impl Dpc {
         };
         if let Some(layer) = &mut self.flat {
             layer.camera.push(std::mem::take(&mut layer.edge));
+            layer.finished |= opcode == SYNC_FULL;
         }
         #[cfg(feature = "graphics-tasks")]
         self.tasks.command(command);
@@ -1313,7 +1395,7 @@ impl Dpc {
         let blocks = self.output_blocks(range, access);
         if blocks {
             self.stage = OutputStage::Pending { tail_owed: false };
-            self.sent_only = !self.footprint.blocks(range, access);
+            self.wait = Wait::before(access, |access| self.footprint.blocks(range, access));
         }
         blocks
     }
@@ -1362,7 +1444,7 @@ impl Dpc {
         let deferred = self.stage == OutputStage::Deferred;
         if deferred {
             self.stage = OutputStage::Pending { tail_owed: false };
-            self.sent_only = false;
+            self.wait = Wait::Publication;
         }
         deferred
     }
@@ -1374,9 +1456,14 @@ impl Dpc {
 
     /// Hand the deferred commands to the host, which publishes them later.
     fn send_deferred(&mut self) -> Option<RdpCapture> {
-        if self.stage != OutputStage::Deferred || self.sent.is_some() {
+        // Only an access that stopped deferred output has this wait, so no tick
+        // is owed.
+        let waits = self.output_pending() && self.wait == Wait::Loads;
+        if !(waits || self.output_deferred()) || self.sent.is_some() {
             return None;
         }
+        self.stage = OutputStage::Deferred;
+        self.wait = Wait::Publication;
         self.unsent = false;
         self.sent = Some(self.footprint.take_writes());
         self.guards_followed.0 = false;
@@ -1385,9 +1472,11 @@ impl Dpc {
 
     /// A refused DPC write or RSP DMA start needs the deferred output first.
     pub(crate) fn take_publish_request(&mut self) -> bool {
-        let sent_only = self.sent_only;
+        let wait = self.wait;
         let published = std::mem::take(&mut self.publish_requested) && self.publish_deferred();
-        self.sent_only = published && sent_only;
+        if published {
+            self.wait = wait;
+        }
         published
     }
 
@@ -1396,12 +1485,13 @@ impl Dpc {
     /// publishes them.
     pub(crate) fn refuse_dma(&mut self, (start, bytes, access): DmaSpan) -> bool {
         let blocks = |footprint: &RdpFootprint| footprint.blocks_span(start, bytes, access);
-        let later = blocks(&self.footprint);
         let refuse = self.stage == OutputStage::Deferred
-            && (later || self.sent.as_ref().is_some_and(blocks));
+            && (blocks(&self.footprint) || self.sent.as_ref().is_some_and(blocks));
         if refuse {
             self.publish_requested = true;
-            self.sent_only = !later;
+            self.wait = Wait::before(access, |access| {
+                self.footprint.blocks_span(start, bytes, access)
+            });
         }
         refuse
     }
@@ -1434,7 +1524,13 @@ impl Dpc {
 
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
-        let mut capture = std::mem::take(&mut self.capture);
+        // The next one is often as long. Growing it again and again from
+        // nothing takes longer than a command does.
+        let next = RdpCapture {
+            commands: self.capture.commands.emptied(),
+            ..RdpCapture::default()
+        };
+        let mut capture = std::mem::replace(&mut self.capture, next);
         if let Some(layer) = &mut self.flat {
             layer.reshape(&mut capture, &self.state);
         }
@@ -1697,20 +1793,22 @@ impl crate::Machine {
     /// guest effect. Unlike data bytes, hidden bits read as stored at any RDRAM
     /// current setting: how low current corrupts them is not modeled.
     pub fn read_hidden_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
-        let Some(hidden) = self.hidden_rdram.as_ref().map(|hidden| hidden.values()) else {
-            return false;
-        };
+        let stored = self.observe_hidden_rdram(physical, output.len());
+        stored
+            .map(|stored| output.copy_from_slice(stored))
+            .is_some()
+    }
+
+    /// What [`Self::read_hidden_rdram_for_rdp`] reads, in place.
+    pub fn observe_hidden_rdram(&self, physical: u32, values: usize) -> Option<&[u8]> {
+        let hidden = self.hidden_rdram.as_ref()?.values();
         if !physical.is_multiple_of(2) {
-            return false;
+            return None;
         }
-        let Some(range) = self
+        let range = self
             .rdp_rdram_map()
-            .range(crate::PhysicalAddress(physical), output.len() * 2)
-        else {
-            return false;
-        };
-        output.copy_from_slice(&hidden[range.start / 2..range.end / 2]);
-        true
+            .range(crate::PhysicalAddress(physical), values.checked_mul(2)?)?;
+        hidden.get(range.start / 2..range.end / 2)
     }
 
     /// Applies a pending submission's RDRAM writes, in order, and lets the guest
@@ -1778,7 +1876,12 @@ impl crate::Machine {
                 if !address.is_multiple_of(2) {
                     return Err(RdpCompletionError::UnalignedHidden { address });
                 }
-                if let Some(index) = write.values.iter().position(|&value| value > 0b11) {
+                // Most writes are long and right. Combine their values first,
+                // which takes many at a time.
+                let bits = write.values.iter().fold(0, |bits, value| bits | value);
+                if bits > 0b11
+                    && let Some(index) = write.values.iter().position(|&value| value > 0b11)
+                {
                     let address = address.wrapping_add(2 * index as u32);
                     return Err(RdpCompletionError::InvalidHidden { address });
                 }
@@ -1814,13 +1917,14 @@ impl crate::Machine {
         if dp.sent.take().is_some() && dp.unsent {
             // Only the commands sent earlier are published. Later ones stay
             // as they are, unless they are pending because of the former.
-            if std::mem::take(&mut dp.sent_only) {
+            if dp.wait == Wait::Sent {
+                dp.wait = Wait::Publication;
                 dp.stage = OutputStage::Deferred;
             }
             return Ok(());
         }
         dp.unsent = false;
-        dp.sent_only = false;
+        dp.wait = Wait::Publication;
         dp.footprint = RdpFootprint::default();
         dp.publish_requested = false;
         dp.stage = match dp.stage {
@@ -1902,8 +2006,12 @@ impl crate::Machine {
     /// goes on. Their effects on RDRAM stay unpublished and what they write
     /// stays guarded, but the guest may change what they read. The next
     /// [`Self::finish_rdp_submission`] publishes them alone, also while later
-    /// output is deferred or pending. `None` unless output is deferred, and
-    /// while earlier commands still await that.
+    /// output is deferred or pending.
+    ///
+    /// Output that is pending because the guest is about to change what the
+    /// commands load can be taken too. It is deferred again, and the guest
+    /// goes on. `None` in every other state, and while earlier commands still
+    /// await their publication.
     pub fn send_rdp_output(&mut self) -> Option<RdpCapture> {
         self.dp.as_mut()?.send_deferred()
     }
@@ -2037,15 +2145,20 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         sp_dma: [Option<DmaSpan>; 2],
     ) -> bool {
         let (ram, layout) = (self.ram, self.rdram_map());
+        let identity = layout.is_identity(ram.len());
         let deferral = self
             .devices
-            .filter(|_| layout.is_identity(ram.len()))
+            .filter(|_| identity)
             .and_then(|devices| devices.deferral(ram.len(), sp_dma));
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
-        let fetch =
-            |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
+        let fetch = |address: u32, xbus: bool| {
+            if identity && !xbus {
+                return ram.get(address as usize..)?.first_chunk().copied();
+            }
+            fetch_doubleword(address, xbus, Some(dmem), ram, layout)
+        };
         let accepted = dp.write_with_window(
             register,
             value,
@@ -2193,6 +2306,11 @@ impl crate::Machine {
             && let Some(vi) = &self.vi
         {
             layer.shown(vi.registers(), self.ram.len());
+            if layer.outlived_old_lists()
+                && let Some(rsp) = &mut self.rsp
+            {
+                rsp.forget_unknown_camera();
+            }
         }
     }
 }
@@ -2543,6 +2661,149 @@ mod capture_capacity_witness {
                     assert_eq!(pages >> (page % 64) & 1 != 0, held, "{at:#x} {access:?}");
                 }
             }
+        }
+    }
+
+    /// A guest that waited for the host to take commands goes on. Output that
+    /// then can't be deferred waits for its publication like any other.
+    #[test]
+    fn a_wait_for_taken_commands_ends_with_them() {
+        const IMAGE: u32 = 0x10_0000;
+        let deferral = Deferral {
+            ram_bytes: 4 << 20,
+            dma: [None; 6],
+        };
+        let list = [
+            0x3f10_000f_0000_0000 | u64::from(IMAGE),
+            0x2d00_0000_0000_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000,
+            0x3d10_0000_0000_0000 | u64::from(IMAGE + 0x8000),
+            0x3300_0000_0000_0000,
+        ];
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let submit = |dp: &mut Dpc, deferral| {
+            for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
+                let now = GuestTime::from_ticks(10);
+                let source = Submitter::Rsp.into();
+                assert!(dp.write(register, value, now, fetch, source, deferral));
+            }
+        };
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        submit(&mut dp, Some(&deferral));
+        let texel = IMAGE as usize + 0x8000;
+        assert!(dp.publish_before(&(texel..texel + 4), Access::Write));
+        assert!(dp.send_deferred().is_some());
+        assert!(!dp.publish_before(&(texel..texel + 4), Access::Write));
+        // The host is done with them.
+        dp.sent = None;
+        dp.stage = OutputStage::Idle;
+        submit(&mut dp, None);
+        assert!(dp.output_pending());
+        assert!(dp.send_deferred().is_none());
+    }
+
+    #[test]
+    fn a_fetch_waits_for_output_over_any_part_of_its_list() {
+        const IMAGE: u32 = 0x10_0000;
+        let fill = [
+            0x3f10_000f_0000_0000 | u64::from(IMAGE),
+            0x2d00_0000_0000_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000,
+        ];
+        let fetch =
+            |at: u32, _| Some((fill.get(at as usize / 8).copied().unwrap_or(0)).to_be_bytes());
+        let deferral = Deferral {
+            ram_bytes: 4 << 20,
+            dma: [None; 6],
+        };
+        let write = |dp: &mut Dpc, register, value| {
+            let now = GuestTime::from_ticks(10);
+            let source = Submitter::Rsp.into();
+            dp.write(register, value, now, fetch, source, Some(&deferral))
+        };
+        let mut drawn = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(write(&mut drawn, 0, 0) && write(&mut drawn, 4, 8 * fill.len() as u32));
+        assert_eq!(drawn.stage, OutputStage::Deferred);
+        let end = (IMAGE..)
+            .step_by(8)
+            .find(|&at| !drawn.output_blocks(&(at as usize..at as usize + 8), Access::Read));
+        let end = end.unwrap();
+        for (list, free) in [
+            (IMAGE - 0x100..IMAGE, true),
+            (IMAGE - 0x100..IMAGE + 8, false),
+            (IMAGE..IMAGE + 8, false),
+            (end - 8..end + 0x100, false),
+            (end..end + 0x100, true),
+        ] {
+            let mut dp = drawn.clone();
+            assert!(write(&mut dp, 0, list.start));
+            assert_eq!(write(&mut dp, 4, list.end), free, "{list:x?}");
+            assert_eq!(dp.take_publish_request(), !free, "{list:x?}");
+
+            // The same list behind one that FREEZE holds.
+            let mut dp = drawn.clone();
+            assert!(write(&mut dp, 0xc, 1 << 3)); // SET_FREEZE
+            for (register, value) in [(0, 0x1000), (4, 0x1010), (0, list.start), (4, list.end)] {
+                assert!(write(&mut dp, register, value));
+            }
+            assert_eq!(write(&mut dp, 0xc, 1 << 2), free, "{list:x?}"); // CLR_FREEZE
+            assert_eq!(dp.take_publish_request(), !free, "{list:x?}");
+        }
+    }
+
+    #[test]
+    fn a_list_comes_from_the_chip_that_answers_its_address() {
+        use crate::{Machine, PhysicalAddress, VirtualAddress, rsp::DpcPort};
+        const CHIP: usize = 1 << 21;
+        for swapped in [false, true] {
+            let mut machine = Machine::with_ram(VirtualAddress(0), Machine::BASE_RDRAM_BYTES);
+            for (chip, color) in [(0, 0x1111_1111_u32), (1, 0x2222_2222)] {
+                let words = [0x3700_0000_u32.to_be_bytes(), color.to_be_bytes()];
+                machine.ram[chip * CHIP..][..8].copy_from_slice(words.as_flattened());
+            }
+            let ri = machine.ri.insert(Default::default());
+            ri.enable_chip_routing();
+            for (offset, value) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+                assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), value));
+            }
+            let at = PhysicalAddress(0x03f8_0008);
+            assert!(ri.write_broadcast_delay(at, 0x1808_2838, Some(16)));
+            // Move chip 0 aside, enable both and give each its place.
+            let [first, second] = if swapped {
+                [0x0800_0000, 0]
+            } else {
+                [0, 0x0800_0000]
+            };
+            let enable = if swapped { 0x03f0_000c } else { 0x03f0_080c };
+            for (address, value) in [
+                (0x03f0_0004, 0x1000_0000),
+                (0x03f0_100c, 0x4600_0000),
+                (0x03f0_0004, second),
+                (enable, 0x4600_0000),
+                (0x03f0_1004, first),
+            ] {
+                assert!(ri.write_chip_word(PhysicalAddress(address), value));
+            }
+            let map = machine.rdram_map();
+            assert_eq!(map.is_identity(machine.ram.len()), !swapped);
+            machine.dp = Some(Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            });
+            machine.rsp = Some(Default::default());
+            let (rsp, mut bus) = machine.rsp_with_dpc().unwrap();
+            let dmem = rsp.local_memory();
+            assert!(bus.write(0, 0, dmem, [None; 2]) && bus.write(4, 8, dmem, [None; 2]));
+            let color = machine.dp.unwrap().state.register(0x37).unwrap()[1];
+            assert_eq!(color, if swapped { 0x2222_2222 } else { 0x1111_1111 });
         }
     }
 

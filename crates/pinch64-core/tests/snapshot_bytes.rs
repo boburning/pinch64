@@ -297,3 +297,18 @@ fn mutated_machine_fields_behind_a_valid_trailer_decode_restore_and_run() {
         "{accepted} accepted, {refused} refused"
     );
 }
+
+#[path = "support/reader_cases.rs"]
+mod reader_cases;
+
+#[test]
+fn seeded_reader_short_snapshots_leave_progress_alone() {
+    let machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+    let before = machine.state_digest();
+    let bytes = machine.snapshot_bytes();
+    for sample in reader_cases::samples() {
+        let cut = sample % bytes.len();
+        assert!(Snapshot::from_bytes(&bytes[..cut], &machine).is_err());
+        assert_eq!(machine.state_digest(), before);
+    }
+}

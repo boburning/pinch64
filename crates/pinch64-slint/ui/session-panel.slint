@@ -297,7 +297,10 @@ export component SessionPanel inherits FocusScope {
         background: Theme.preview-background;
         border-width: 1px;
         border-color: Theme.control-line;
-        if root.shown-picture.width > 0 : Image {
+        // Keep the preview children at distinct indices from the
+        // Game progress button as the menu leaves the accessibility tree.
+        Image {
+            visible: root.shown-picture.width > 0;
             x: 1px;
             y: 1px;
             width: parent.width - 2px;
@@ -305,11 +308,12 @@ export component SessionPanel inherits FocusScope {
             source: root.shown-picture;
             image-fit: fill;
             accessible-role: image;
-            accessible-label: root.switch-page
+            accessible-label: !self.visible ? "" : root.switch-page
                 ? @tr("Picture of {}", root.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats))
                 : @tr("Picture of the state in slot {}", root.progress.slot);
         }
-        if root.shown-picture.width == 0 : Text {
+        Text {
+            visible: root.shown-picture.width == 0;
             width: parent.width - 8px;
             height: parent.height - 8px;
             horizontal-alignment: center;
@@ -317,7 +321,7 @@ export component SessionPanel inherits FocusScope {
             wrap: word-wrap;
             overflow: elide;
             font-size: min(1rem, 24px);
-            text: root.switch-page || root.progress.has-state ? @tr("No picture") : @tr("Empty");
+            text: !self.visible ? "" : root.switch-page || root.progress.has-state ? @tr("No picture") : @tr("Empty");
             color: Theme.preview-text;
         }
     }

@@ -4,7 +4,7 @@
 //! the hardware suite in `conformance/nemu64-test`. Expected values in the
 //! tests of times and cache lines are written by hand.
 
-use super::burst::{CHANGED, UNWRITTEN, has_fast_fp};
+use super::burst::{CHANGED, LINE, UNWRITTEN, has_fast_fp};
 use super::*;
 
 mod ahead;
@@ -14,6 +14,7 @@ mod changed_code;
 mod compiled_accesses;
 #[cfg(feature = "compiled-cpu")]
 mod compiled_boundaries;
+mod idle_slices;
 mod interrupts;
 mod shortcuts;
 mod snapshot;
@@ -105,8 +106,10 @@ impl Rng {
 }
 
 const CTC1_FCSR: u32 = 0x44c0_f800;
+const MFC0_COUNT: u32 = 0x4000_4800;
 const MFC0_STATUS: u32 = 0x4000_6000;
 const MTC0_STATUS: u32 = 0x4080_6000;
+const MTC0_EPC: u32 = 0x4080_7000;
 /// Status: interrupts are on, but not at the exception level.
 const IE: u32 = 1;
 const EXL: u32 = 2;
@@ -123,6 +126,11 @@ const CACHE_OPERATIONS: [u32; 12] = [
 
 fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
     op << 26 | rs << 21 | rt << 16 | immediate & 0xffff
+}
+
+/// ADD.S.
+fn add(fs: u32, ft: u32, fd: u32) -> u32 {
+    0x4600_0000 | ft << 16 | fs << 11 | fd << 6
 }
 
 fn r(function: u32, rs: u32, rt: u32, rd: u32, shift: u32) -> u32 {
@@ -284,6 +292,7 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
                 MFC0_STATUS | FOR_STATUS << 16,
                 i(0x0e, FOR_STATUS, FOR_STATUS, change),
                 MTC0_STATUS | FOR_STATUS << 16,
+                MTC0_EPC | rng.pick(&[0, 1, 5, 17]) << 16,
                 MFC0_STATUS | rng.pick(&[0, 5, 6, 17]) << 16,
             ]);
         }
@@ -305,6 +314,7 @@ struct Probe {
     fcsr: u32,
     status: u32,
     write_latch: u64,
+    epc: u64,
     pc: u64,
     slot: Option<(u64, u64)>,
     ram: Vec<u8>,
@@ -321,6 +331,7 @@ impl Probe {
         machine.cop0 = Some(Cop0 {
             status: self.status,
             write_latch: self.write_latch,
+            epc: VirtualAddress(self.epc),
             cause: PENDING,
             ..Cop0::default()
         });
@@ -348,6 +359,7 @@ impl Probe {
         (self.fpr, self.fcsr) = (*fpr, *fcsr);
         let cop0 = machine.cop0.as_ref().expect("given above");
         (self.status, self.write_latch) = (cop0.status, cop0.write_latch);
+        self.epc = cop0.epc.0;
         self.pc = machine.cpu.pc.0;
         self.slot = machine
             .cpu
@@ -473,7 +485,7 @@ impl Bench {
         if !std::mem::take(&mut self.keeps_hits) {
             self.hits = pinch64_native::cpu::Hits::new(probe.ram.len());
         }
-        let fast_fp = has_fast_fp(probe.fcsr);
+        let (fast_fp, other_mode) = (has_fast_fp(probe.fcsr), burst::has_other_mode(probe.fcsr));
         let mut burst = Burst {
             gpr: &mut probe.gpr,
             fpr: &mut probe.fpr,
@@ -491,10 +503,15 @@ impl Bench {
             },
             status: probe.status,
             write_latch: probe.write_latch,
+            epc: probe.epc,
+            returned: false,
+            returns_above: i64::MIN,
+            interrupt_mask: 0,
             cause: PENDING,
             pc: probe.pc,
             slot: probe.slot,
             left,
+            count: &|_| panic!("Count isn't in these programs"),
             fetched: &mut self.fetched,
             data: &mut self.data,
             unwritten: &mut self.unwritten,
@@ -503,16 +520,17 @@ impl Bench {
             posts: &mut self.posts,
             rsp_runs: self.rsp_runs,
             rsp_can_signal: false,
+            rsp_is_current: false,
             cached_segment: if self.cached { 4 } else { 8 },
             fills: 0,
             data_fills: 0,
             stalls: 0,
             cop1: probe.status & CU1 != 0,
             fast_fp,
-            converts: false,
-            converted: None,
+            other_mode,
+            computed: None,
             stepped_banks: 0,
-            created: false,
+            breaks_round: false,
             full_fpr: probe.status & FR != 0,
             publish: None,
             turn: None,
@@ -533,6 +551,7 @@ impl Bench {
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
         (probe.status, probe.write_latch) = (burst.status, burst.write_latch);
+        probe.epc = burst.epc;
         (end, count, left)
     }
 }
@@ -561,6 +580,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
         status,
         write_latch: rng.next(),
+        epc: rng.next(),
         pc: entry as i32 as u64,
         slot: None,
         ram: ram.to_vec(),
@@ -786,6 +806,7 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
     write(&mut probe.ram, first.pc as u32, &without_cache(words));
     for burst in bursts {
         let mut left = burst.before;
+        let mut computed = None;
         for index in 0..burst.count {
             // Time can run out before a slot only if it starts the burst.
             assert!(left > 0 || index > 0 && probe.slot.is_some());
@@ -882,10 +903,21 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
                 }
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
-            // An exact step's words record nothing: moves of Status, CTC1 to
-            // FCSR, and CVT.W in another rounding mode than nearest.
-            let stepped = matches!(word & 0xffe0_ffff, MFC0_STATUS | MTC0_STATUS | CTC1_FCSR)
-                || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
+            // An exact step's words record nothing: moves of Status, MTC0 to
+            // EPC, CTC1 to FCSR, and COP1 operations but MOV in another rounding mode than
+            // nearest. Those wait for the result of one just before.
+            let operates = word >> 25 == 0x23 && word & 63 != 6 && probe.fcsr & 3 != 0;
+            if operates
+                && computed.is_some_and(|fd| [word >> 11 & 31, word >> 16 & 31].contains(&fd))
+            {
+                left -= 1;
+            }
+            computed = (operates && word & 0x30 != 0x30).then_some(word >> 6 & 31);
+            let stepped = operates
+                || matches!(
+                    word & 0xffe0_ffff,
+                    MFC0_STATUS | MTC0_STATUS | MTC0_EPC | CTC1_FCSR
+                );
             if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
@@ -1018,6 +1050,117 @@ fn conversions_in_another_rounding_mode_stay_in_the_burst() {
                 }
             }
             assert!(fast == exact, "mode {mode}, {value}");
+        }
+    }
+}
+
+/// Every operation in every other mode leaves the same registers and the same
+/// FCSR, with Inexact, as the exact step. Only MOV and arithmetic on doubles
+/// are left out, and operands or results beyond the normal numbers.
+#[test]
+fn another_rounding_mode_gives_exact_results_and_flags() {
+    let mut rng = Rng(64);
+    let (single, double) = (16, 17);
+    let mut kinds = vec![(single, 0x20 + 1), (double, 0x20)];
+    kinds.extend([0, 1, 2, 3, 4].map(|function| (single, function)));
+    kinds.extend([(20, 0x20), (20, 0x21), (21, 0x20), (21, 0x21)]);
+    for format in [single, double] {
+        kinds.extend([5, 7, 0x24, 0x25, 0x3c, 0x32, 0x3e].map(|function| (format, function)));
+        kinds.extend((8..16).map(|function| (format, function)));
+    }
+    let ends: [f32; 8] = [
+        0.0,
+        -0.0,
+        f32::MIN_POSITIVE,
+        f32::MAX,
+        -f32::MAX,
+        1.0,
+        -1.0,
+        16_777_216.0,
+    ];
+    let mut compiled = Bench::new();
+    let starts = |index: usize| CODE + 64 * index as u32;
+    let programs: Vec<[u32; 4]> = (kinds.iter().enumerate())
+        .map(|(index, &(format, function))| {
+            let ft = if matches!(function, 0..=3 | 0x30..) {
+                1
+            } else {
+                0
+            };
+            let fd = if function >= 0x30 { 0 } else { 2 };
+            [
+                0,
+                0x11 << 26 | format << 21 | ft << 16 | 3 << 11 | fd << 6 | function,
+                2 << 26 | (starts(index) + 8) >> 2 & 0x03ff_ffff,
+                0,
+            ]
+        })
+        .collect();
+    let code: Vec<_> = (programs.iter().enumerate())
+        .map(|(index, words)| (starts(index), words.as_slice()))
+        .collect();
+    compiled.compile(&code);
+    let mut ram = vec![0; RAM];
+    for &(at, words) in &code {
+        write(&mut ram, at, words);
+    }
+    for mut bench in [Bench::new(), compiled] {
+        for line in (CODE & 0x1fff_ffff) / 32..(starts(kinds.len()) & 0x1fff_ffff) / 32 {
+            bench.fetched[line as usize % FETCH_LINES] = line + 1;
+        }
+        bench.load(&ram);
+        for (index, &(format, function)) in kinds.iter().enumerate() {
+            let (mut ran, mut inexact) = (0, 0);
+            for _ in 0..1500 {
+                let mut operand = || match format {
+                    16 if rng.below(8) == 0 => rng.pick(&ends).to_bits().into(),
+                    16 => rng.float(false) & 0xffff_ffff,
+                    // At a single, halfway between two or anywhere.
+                    17 => {
+                        let single = f64::from(f32::from_bits(rng.float(false) as u32)).to_bits();
+                        let low = rng.next() & 0xffff_ffff;
+                        single ^ rng.pick(&[0, 1 << 28, 1 << 28 | 1, low])
+                    }
+                    _ => (rng.next().cast_signed() >> (8 + rng.below(56) * rng.below(2)))
+                        .cast_unsigned(),
+                };
+                let (a, mut b) = (operand(), operand());
+                if format == 16 && rng.below(4) == 0 {
+                    // Far apart, equal and opposite.
+                    b = rng.pick(&[a, a ^ 1 << 31, b ^ 0x1000_0000]);
+                }
+                let mut first = blank(starts(index));
+                first.ram.copy_from_slice(&ram);
+                (first.fpr[3], first.fpr[1]) = (a, b);
+                // Any flags, causes and condition from before.
+                first.fcsr = rng.next() as u32 & 0x0183_f07c | (1 + rng.below(3));
+                let mut fast = first.clone();
+                let (end, count, _) = bench.burst(&mut fast, 1000);
+                if end == End::Step {
+                    assert_eq!(count, 1);
+                    continue;
+                }
+                assert_eq!((end, count), (End::Idle, 2));
+                let mut exact = first;
+                exact.run_exact(2);
+                assert!(
+                    fast == exact,
+                    "{format} {function:x} of {a:x} and {b:x}: {:x} {:x}, not {:x} {:x}",
+                    fast.fpr[2],
+                    fast.fcsr,
+                    exact.fpr[2],
+                    exact.fcsr
+                );
+                ran += 1;
+                inexact += exact.fcsr >> 12 & 1;
+            }
+            assert!(ran > 400, "{format} {function:x} ran {ran} times");
+            let rounds = !matches!(function, 5 | 7 | 0x30..) && (format, function) != (16, 0x21);
+            let whole = (format, function) == (20, 0x21);
+            assert!(
+                !rounds || whole || inexact > 100,
+                "{format} {function:x}: {inexact}"
+            );
         }
     }
 }
@@ -1169,8 +1312,14 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
         (mode | PENDING, mode | PENDING | IE, false),
         (mode | IE, mode | PENDING | IE, false),
         (mode, mode | 1 << 10 | IE, false),
+        // A thread is about to return with the exception level set.
+        (mode, mode | EXL, true),
+        (mode | IE | PENDING & 0x7f00, mode | EXL | IE, true),
+        (mode | EXL, mode, true),
+        (mode | EXL | IE, mode | PENDING | IE, false),
+        // User mode below the exception level.
+        (mode | EXL | 0x10, mode | 0x10, false),
         // It changes more than interrupts.
-        (mode, mode | EXL, false),
         (mode | IE, CU1 | IE, false),
         (mode, mode | 0x80, false),
     ];
@@ -1199,6 +1348,18 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
             assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
         }
     }
+    let [mut burst, mut step] = [(); 2].map(|()| {
+        let mut machine = at_a_word(MTC0_EPC | 8 << 16, mode);
+        machine.cpu.gpr[8] = 0x1234_5678_8765_4321;
+        machine
+    });
+    assert!(matches!(burst.burst_fast(&request, 0), Progress::Used(1)));
+    assert!(step.step::<false, false>(None).is_ok());
+    step.pay_fast_stall();
+    assert_eq!(burst.state_digest(), step.state_digest());
+    // A burst that ends before such a word leaves it to the next one.
+    burst.cpu.pc = VirtualAddress(CODE as i32 as u64);
+    assert!(!burst.needs_step());
     // DMFC0 and DMTC0 of Status, and the word moves of Cause.
     for word in [0x4028_6000, 0x40a8_6000, 0x4008_6800, 0x4088_6800] {
         let mut machine = at_a_word(word, mode);
@@ -1208,6 +1369,409 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
         assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
         assert_eq!(machine.state_digest(), before, "{word:08x}");
     }
+}
+
+/// A burst returns to a thread as the exact step does, unless that lets an
+/// interrupt in or is when rounds of a waiting thread are looked for.
+#[test]
+fn a_burst_returns_to_a_thread_as_the_exact_step_does() {
+    let other = CODE + 0x1008;
+    let words = [
+        i(0x23, 11, 13, 12), // lw t5, MI_INTR_MASK
+        i(ADDIU, 13, 14, 1),
+        MTC0_EPC | 8 << 16,
+        Cop0::ERET,
+    ];
+    let machine = |status: u32| {
+        let mut m = at_a_word(0, status);
+        write(&mut m.ram, CODE, &words);
+        // It reads the LLbit, which ERET clears: SC r0, 0(t4).
+        write(&mut m.ram, other, &[i(ADDIU, 13, 15, 2), i(0x38, 12, 0, 0)]);
+        // No line is filled, so that the exact steps take the same time.
+        for line in [CODE, other].map(|at| (at & 0x1fff_ffff) >> 5) {
+            m.fast_state().fetched[line as usize % FETCH_LINES] = line + 1;
+        }
+        m.cpu.gpr[8] = other as i32 as u64;
+        m.cpu.gpr[11] = 0xffff_ffff_a430_0000;
+        m.cpu.gpr[12] = DATA as i32 as u64;
+        m.cop0.as_mut().unwrap().ll_bit = true;
+        m.cpu_stall.as_mut().unwrap().cop1_result = None;
+        m.yields.due = SLICE;
+        m
+    };
+    let request = |instruction_budget| RunRequest {
+        stop_at: None,
+        instruction_budget,
+        event_at: None,
+    };
+    let mode = CU1 | FR | EXL;
+    for status in [mode, mode | IE, mode & !EXL] {
+        let mut step = machine(status);
+        for _ in 0..5 {
+            assert!(step.step::<false, false>(None).is_ok());
+            step.pay_fast_stall();
+        }
+        assert_eq!(step.cpu.pc.0, other as i32 as u64 + 4);
+        assert_eq!(step.cpu.gpr[13..16], [1, 2, 3]);
+        assert!(!step.cop0.as_ref().unwrap().ll_bit);
+        // The budget counts ticks: five words, a read and two moves of COP0.
+        let mut burst = machine(status);
+        let progress = burst.burst_fast(&request(18), 0);
+        assert!(matches!(progress, Progress::Used(5)), "{status:x}");
+        assert_eq!(burst.state_digest(), step.state_digest(), "{status:x}");
+    }
+    // Rounds are looked for from a time on, here the ERET's own. A tick later
+    // is too late to keep it from running.
+    let mut m = machine(mode);
+    m.yields.due = 16;
+    assert!(matches!(m.burst_fast(&request(18), 0), Progress::Used(5)));
+    for (status, due) in [(mode | IE | PENDING, SLICE), (mode, 0), (mode, 15)] {
+        let mut m = machine(status);
+        m.yields.due = due;
+        let progress = m.burst_fast(&request(18), 0);
+        assert!(matches!(progress, Progress::Stopped(3)), "{status:x}");
+        let before = m.state_digest();
+        let progress = m.burst_fast(&request(18), 3);
+        let to_step = matches!(
+            progress,
+            Progress::Step {
+                local: true,
+                returns: true
+            }
+        );
+        assert!(to_step, "{status:x}");
+        assert_eq!(m.state_digest(), before, "{status:x}");
+    }
+    // Alone, ERET closes the row in the bank of the code as a step does.
+    let [mut burst, mut step] = [(); 2].map(|()| {
+        let mut m = at_a_word(Cop0::ERET, mode);
+        m.cop0.as_mut().unwrap().epc = VirtualAddress(other as i32 as u64);
+        m.yields.due = SLICE;
+        m
+    });
+    assert!(matches!(
+        burst.burst_fast(&request(1), 0),
+        Progress::Used(1)
+    ));
+    assert!(step.step::<false, false>(None).is_ok());
+    step.pay_fast_stall();
+    assert_eq!(burst.state_digest(), step.state_digest());
+    // Only the exact step loads the mask in a delay slot.
+    let mut m = machine(mode);
+    write(&mut m.ram, CODE, &[i(4, 0, 0, 2), words[0]]);
+    assert!(matches!(m.burst_fast(&request(18), 0), Progress::Used(1)));
+    assert!(matches!(
+        m.burst_fast(&request(18), 1),
+        Progress::Step { local: true, .. }
+    ));
+}
+
+/// The second round leaves the same registers, but its ERET leads elsewhere.
+#[test]
+fn a_round_that_returns_by_epc_is_not_told_to_repeat() {
+    let mode = CU1 | FR;
+    let mut m = at_a_word(0, mode);
+    // States are kept only after some time.
+    let round = CODE + 0x300;
+    let words = [
+        MTC0_STATUS | 8 << 16,
+        Cop0::ERET,
+        MTC0_EPC | 9 << 16, // where the first ERET leads
+        i(4, 0, 0, -4i32 as u32),
+        0,
+        i(ADDIU, 0, 15, 1), // where the second one does
+        i(4, 0, 0, -1i32 as u32),
+        0,
+    ];
+    write(&mut m.ram, round, &words);
+    write(&mut m.ram, round - 8, &[i(4, 0, 0, 1), 0]);
+    for line in (CODE & 0x1fff_ffff) / 32..=(round & 0x1fff_ffff) / 32 {
+        m.fast_state().fetched[line as usize % FETCH_LINES] = line + 1;
+    }
+    m.cpu.gpr[8] = (mode | EXL).into();
+    m.cpu.gpr[9] = (round + 20) as i32 as u64;
+    m.cop0.as_mut().unwrap().epc = VirtualAddress((round + 8) as i32 as u64);
+    m.yields.due = SLICE;
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1000,
+        event_at: None,
+    };
+    m.burst_fast(&request, 0);
+    assert_eq!(m.cpu.gpr[15], 1);
+}
+
+/// A burst reads Count at the time at which the exact step would, and doesn't
+/// take rounds that wait for it to repeat.
+#[test]
+fn a_burst_reads_count_as_the_exact_step_does() {
+    let read = |register: u32| MFC0_COUNT | register << 16;
+    // A line fill, a wait for a load and a division pass between the reads.
+    let mut mixed = vec![read(8), read(0), i(0x23, 1, 9, 0), i(ADDIU, 9, 9, 1)];
+    mixed.extend([read(10), r(0x1b, 4, 5, 0, 0), read(11), 0, read(12)]);
+    mixed.extend([i(4, 0, 0, 1), 0, read(13), read(14), i(14, 0, 15, 7)]);
+    // Each round leaves the same registers until Count is past r4.
+    let waits = [
+        read(8),
+        r(0x2b, 8, 4, 9, 0),
+        i(ADDIU, 0, 8, 0),
+        i(5, 9, 0, -4i32 as u32),
+        0,
+        read(10),
+    ];
+    // Only the exact step reads Count in a delay slot.
+    let slot = [i(4, 0, 0, 2), read(8), 0, read(10)];
+    for (words, steps) in [(&mixed[..], 0), (&waits, 0), (&slot, 1)] {
+        for (now, origin, offset, held) in [
+            (0, 0, 0, true),
+            (1, 0, 0, true),
+            (1000, 0, 0x7fff_fffe, true),
+            (1001, 0, 0xffff_ff00, false),
+            (1000, 1002, 50, false),
+        ] {
+            let machine = || {
+                let mut m = at_a_word(0, CU1 | FR | IE);
+                write(&mut m.ram, CODE, words);
+                m.engine = Engine::Fast;
+                m.cpu.time = crate::GuestTime::from_ticks(now);
+                m.fast_state().slice_end = now + 50_000;
+                // If the lines of the code are held, only a read breaks the
+                // round of a yield.
+                m.yields.broken = false;
+                let line = (CODE & 0x1fff_ffff) as usize / 32;
+                for line in line..line + 2 {
+                    m.fast_state().fetched[line % FETCH_LINES] =
+                        if held { line as u32 + 1 } else { 0 };
+                }
+                m.cpu.gpr[1] = DATA as i32 as u64;
+                m.cpu.gpr[5] = 3;
+                let cop0 = m.cop0.as_mut().unwrap();
+                cop0.cause = 0;
+                (cop0.count_origin, cop0.count_offset) = (origin, offset);
+                let limit = cop0.read_word(9, m.cpu.time, false).unwrap();
+                m.cpu.gpr[4] = limit.wrapping_add(2000) as i32 as u64;
+                m
+            };
+            let end = (CODE + 4 * words.len() as u32) as i32 as u64;
+            let name = format!("{} words at {now}", words.len());
+            let request = |instruction_budget| RunRequest {
+                instruction_budget,
+                stop_at: None,
+                event_at: None,
+            };
+            // Only the exact step runs the reads here.
+            let mut stepped = machine();
+            let mut count = 0;
+            while stepped.cpu.pc.0 != end && count < 10_000 {
+                let at = (stepped.cpu.pc.0 as u32 - CODE) as usize / 4;
+                if words[at] & 0xffe0_ffff == MFC0_COUNT {
+                    assert!(
+                        stepped.fast_map.is_none() || !stepped.needs_step(),
+                        "{name}"
+                    );
+                    assert!(stepped.step::<false, false>(None).is_ok(), "{name}");
+                    stepped.pay_fast_stall();
+                    count += 1;
+                } else if let Progress::Used(used) = stepped.burst_fast(&request(1), 0) {
+                    count += used;
+                } else {
+                    panic!("{name}: no burst at word {at}");
+                }
+            }
+            assert_eq!(stepped.cpu.pc.0, end, "{name}");
+            let mut burst = machine();
+            // One burst that lasts as long, but for the steps.
+            let (mut done, mut stops) = (0, 0);
+            while done < count {
+                let left = stepped.cpu.time.ticks() - burst.cpu.time.ticks();
+                match burst.burst_fast(&request(left), 0) {
+                    Progress::Used(used) => done += used,
+                    Progress::Step { local: true, .. } => {
+                        assert!(burst.step::<false, false>(None).is_ok(), "{name}");
+                        burst.pay_fast_stall();
+                        (done, stops) = (done + 1, stops + 1);
+                    }
+                    _ => panic!("{name}: another way on"),
+                }
+            }
+            assert_eq!((done, stops), (count, steps), "{name}");
+            assert!(burst.yields.broken, "{name}");
+            assert_eq!(burst.observe_cpu(), stepped.observe_cpu(), "{name}");
+            assert_eq!(burst.state_digest(), stepped.state_digest(), "{name}");
+        }
+    }
+}
+
+/// So does arithmetic in another rounding mode, which can wait for the result
+/// of an exact step before it and leave one that the next word waits for.
+#[test]
+fn another_rounding_mode_in_a_burst_leaves_what_the_exact_step_leaves() {
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    };
+    let compare = 0x4600_003c | 2 << 16 | 1 << 11;
+    for word in [
+        add(1, 2, 4),
+        add(3, 2, 4),
+        add(1, 3, 3),
+        compare,
+        compare | 2 << 11,
+    ] {
+        for mode in 1..4 {
+            let machine = || {
+                let mut machine = at_a_word(word, CU1 | FR);
+                write(&mut machine.ram, CODE + 4, &[add(4, 1, 5)]);
+                let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
+                for (register, value) in [(1, 1.5_f32), (2, 1e-9), (3, -0.1)] {
+                    fpr[register] = value.to_bits().into();
+                }
+                *fcsr = 1 << 24 | mode;
+                machine
+            };
+            let mut burst = machine();
+            let progress = burst.burst_fast(&request, 0);
+            assert!(matches!(progress, Progress::Used(1)), "{word:08x}");
+            let mut step = machine();
+            assert!(step.step::<false, false>(None).is_ok());
+            step.pay_fast_stall();
+            assert_eq!(burst.state_digest(), step.state_digest(), "{word:08x}");
+        }
+    }
+}
+
+/// The wait for a result just before is the same however bursts are cut and
+/// whoever ran the word before, and a result is never taken for another's.
+#[test]
+fn waits_in_another_rounding_mode_do_not_depend_on_where_bursts_end() {
+    const MAPPED: u32 = 0x0040_0000;
+    const SELECT: u32 = CTC1_FCSR | 5 << 16;
+    let back = |to: u32| 2 << 26 | (CODE + 4 * to) >> 2 & 0x03ff_ffff;
+    // Too small a product, so only the exact step runs it.
+    let tiny = 0x4600_0002 | 6 << 16 | 6 << 11 | 3 << 6;
+    let chain = [add(1, 2, 4), add(4, 1, 5), add(5, 4, 4), add(1, 1, 7), 0, 0];
+    let programs: [(&[u32], u32, u32); 6] = [
+        (&chain, 1, CODE),
+        (&chain, 1, MAPPED),
+        // The second word is the first of a page elsewhere in RDRAM.
+        (&chain, 1, MAPPED + 0xffc),
+        // The step's result counts only for a word that runs in another mode.
+        (&[tiny, add(3, 1, 4), 0, back(1), 0], 0, CODE),
+        (&[tiny, add(3, 1, 4), SELECT, back(1), 0], 0, CODE),
+        (
+            &[tiny, add(3, 1, 4), add(4, 3, 3), SELECT, back(1), 0],
+            2,
+            CODE,
+        ),
+    ];
+    for (index, (words, mode, entry)) in programs.into_iter().enumerate() {
+        // Requests of up to so many instructions, and whether the map of pages
+        // is forgotten between them, as after a restore.
+        let run = |most: u64, total: u64, forgets: bool| {
+            let mut machine = at_a_word(0, CU1 | FR);
+            machine.cpu_stall = Some(Default::default());
+            machine.engine = Engine::Fast;
+            if entry == MAPPED + 0xffc {
+                write(&mut machine.ram, CODE + 0xffc, &words[..1]);
+                write(&mut machine.ram, CODE + 0x2000, &words[1..]);
+            } else {
+                write(&mut machine.ram, CODE, words);
+            }
+            machine.cpu.pc = VirtualAddress(entry as i32 as u64);
+            machine.cpu.gpr[5] = 1 << 24 | 1;
+            let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
+            for (register, value) in [(1, 1.5_f32), (2, 1e-9), (6, 1e-30)] {
+                fpr[register] = value.to_bits().into();
+            }
+            *fcsr = 1 << 24 | mode;
+            let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+            // That page and the second after it, valid, dirty and global.
+            let page = u64::from((CODE & 0x1fff_ffff) >> 12);
+            for (register, value) in [
+                (0, 0),
+                (10, MAPPED.into()),
+                (2, page << 6 | 0x1f),
+                (3, (page + 2) << 6 | 0x1f),
+            ] {
+                assert!(tlb.write_word(register, value));
+            }
+            assert!(tlb.execute(TlbOperation::WriteIndexed));
+            let mut done = 0;
+            while done < total {
+                if forgets {
+                    machine.fast_mapping_changed();
+                }
+                let request = RunRequest {
+                    stop_at: None,
+                    instruction_budget: most.min(total - done),
+                    event_at: None,
+                };
+                done += machine.run_fast(&request, 0).1;
+            }
+            machine
+        };
+        // The long runs have bursts of several rounds, line fills and all.
+        for total in (1..8).chain(100..108) {
+            let whole = run(total, total, false);
+            // Each takes two clocks more, and the second waits for the first.
+            if index < 3 && total == 2 {
+                assert_eq!(whole.cpu.time.ticks(), 7, "program {index}");
+            }
+            for (most, forgets) in [(1, false), (1, true), (3, true)] {
+                let cut = run(most, total, forgets);
+                let name = format!("program {index}, {total} by {most}, {forgets}");
+                assert_eq!(cut.cpu.time, whole.cpu.time, "{name}");
+                assert_eq!(cut.state_digest(), whole.state_digest(), "{name}");
+            }
+        }
+    }
+}
+
+/// Compiled code leaves the word whose wait it has no time for.
+#[test]
+fn compiled_waits_in_another_rounding_mode_end_the_burst_where_it_ends() {
+    // CVT.S.W takes all the time that was set aside for it, and a comparison
+    // none but the wait for its result.
+    let convert = |fd: u32| 0x4680_0020 | 2 << 11 | fd << 6;
+    let compare = |fs: u32| 0x4600_003c | 1 << 16 | fs << 11;
+    let words = [
+        0,
+        convert(4),
+        compare(4),
+        convert(5),
+        compare(5),
+        convert(7),
+        compare(7),
+        // The last word of its block, for which that wait can leave no time.
+        0,
+        2 << 26 | ((CODE + 32) >> 2) & 0x03ff_ffff,
+        0,
+    ];
+    let mut first = blank(CODE);
+    write(&mut first.ram, CODE, &words);
+    (first.status, first.fcsr) = (CU1 | FR, 1 << 24 | 1);
+    (first.fpr[1], first.fpr[2]) = (0x3fc0_0000, 3);
+    let mut compiled = Bench::new();
+    compiled.compile(&[(CODE, &words)]);
+    compiled.load(&first.ram);
+    for left in 1..120 {
+        let mut plain = Bench::new();
+        let (mut a, mut b) = (first.clone(), first.clone());
+        for bench in [&mut plain, &mut compiled] {
+            for line in 0..2 {
+                let line = (CODE & 0x1fff_ffff) / 32 + line;
+                bench.fetched[line as usize % FETCH_LINES] = line + 1;
+            }
+        }
+        assert_eq!(
+            plain.burst(&mut a, left),
+            compiled.burst(&mut b, left),
+            "{left}"
+        );
+        assert!(a == b, "{left}");
+    }
+    assert!(compiled.load(&first.ram) > 0 || !cfg!(feature = "compiled-cpu"));
 }
 
 /// Code in the exception vectors runs in batches while the fast engine waits.
@@ -1345,6 +1909,7 @@ fn blank(pc: u32) -> Probe {
         fcsr: 0,
         status: CU1 | FR,
         write_latch: 0,
+        epc: 0,
         pc: pc as i32 as u64,
         slot: None,
         ram: vec![0; RAM],
@@ -1761,6 +2326,12 @@ fn code_beside_deferred_output_runs_and_code_under_it_waits() {
             physical: (entry & 0x1fff_ffff) + 4,
             store: false,
         };
+        assert_eq!(bench.burst(&mut probe, 100), (wait, 0, 100));
+        assert_eq!(probe.pc as u32, entry);
+
+        // And arithmetic in another rounding mode, for the same reason.
+        write(&mut probe.ram, entry, &[add(1, 2, 4), add(4, 1, 5)]);
+        (probe.status, probe.fcsr) = (CU1 | FR, 1 << 24 | 1);
         assert_eq!(bench.burst(&mut probe, 100), (wait, 0, 100));
         assert_eq!(probe.pc as u32, entry);
     }
@@ -2366,14 +2937,10 @@ fn passed_rounds_leave_what_running_them_leaves() {
     // Writeback find a changed line, which takes time.
     let (words, probe) = loop_after_divisions(i(0x2f, 2, 0x19, 0), i(0x2b, 2, 4, 0));
     assert_eq!(check_loop(&words, &probe, times()), End::Time);
-    // A burst converts only once in the mode that this CTC1 selects. The first
-    // round leaves every register as it was, so only that tells it apart.
+    // A round that selects another rounding mode and converts in it.
     let (words, mut probe) = loop_after_divisions(0x4600_1124, CTC1_FCSR | 5 << 16);
-    write(&mut probe.ram, CODE, &words);
     (probe.gpr[5], probe.fpr[4]) = (0x1006, 2);
-    let (end, _, left) = Bench::new().burst(&mut probe, 5000);
-    assert!(end == End::Step && left > 4000, "{end:?} {left}");
-    assert_eq!((probe.pc, probe.fpr[4]), (CODE as i32 as u64, 2));
+    assert_eq!(check_loop(&words, &probe, times()), End::Time);
 
     // Any mix of such words.
     let mut rng = Rng(23);
@@ -2579,6 +3146,70 @@ fn a_transfer_reads_lines_from_before_what_the_rsp_has_not_reached() {
     assert_eq!(ram[32..48], [0xbb; 16]);
     fast.reveal(&mut ram, 0..64);
     assert_eq!(ram, now);
+}
+
+/// Every kept and posted line within a span, and no other, is found wherever
+/// the span begins and however long it is.
+#[test]
+fn a_transfer_finds_all_lines_within_its_span_and_no_others() {
+    const LINES: usize = 4 * DATA_LINES;
+    const POSTED_BYTES: [u8; 16] = [0xbb; 16];
+    let mut rng = Rng(41);
+    for _ in 0..if cfg!(miri) { 10 } else { 2000 } {
+        let mut fast = FastState::new(crate::GuestTime::from_ticks(0));
+        for (index, record) in fast.data.iter_mut().enumerate() {
+            let line = index + DATA_LINES * rng.below(4) as usize;
+            let flags = rng.pick(&[CHANGED, CHANGED | UNWRITTEN]);
+            *record = rng.pick(&[0, (line as u32 + 1) | flags]);
+        }
+        fast.posts = rng.below(POSTED as u32 + 1);
+        for entry in 0..fast.posts as usize {
+            let line = rng.below(LINES as u32);
+            fast.posted[entry] = rng.pick(&[line, line, line, u32::MAX]);
+            fast.posted_old[entry] = POSTED_BYTES;
+        }
+        // Each record has bytes of its own.
+        let kept_bytes = |index: usize| [(index as u16 + 1).to_le_bytes(); 8].concat();
+        for (index, kept) in fast.unwritten.iter_mut().enumerate() {
+            kept.copy_from_slice(&kept_bytes(index));
+        }
+        let longest = [64, 0x1000, 16 * LINES][rng.below(3) as usize];
+        let start = rng.below(16 * LINES as u32) as usize;
+        // It may be empty or go on past the end of RDRAM.
+        let span = start..start + rng.below(longest as u32 + 1) as usize;
+        let touched = |line: usize| line * 16 < span.end && line * 16 + 16 > span.start;
+
+        let mut ram = vec![0; 16 * LINES];
+        fast.hide(&mut ram, span.clone());
+        let (data, posted) = (fast.data.clone(), fast.posted.clone());
+        let posts = fast.posts as usize;
+        for (line, found) in ram.chunks(16).enumerate() {
+            let record = data[line % DATA_LINES];
+            let kept = record & UNWRITTEN != 0 && record & LINE == line as u32 + 1;
+            let expected = if !touched(line) {
+                vec![0; 16]
+            } else if posted[..posts].contains(&(line as u32)) {
+                POSTED_BYTES.to_vec()
+            } else if kept {
+                kept_bytes(line % DATA_LINES)
+            } else {
+                vec![0; 16]
+            };
+            assert_eq!(found, expected, "line {line} of {span:x?}");
+        }
+        fast.reveal(&mut ram, span.clone());
+        assert!(ram.iter().all(|&byte| byte == 0));
+
+        fast.show_unwritten(span.clone());
+        for (&before, &after) in data.iter().zip(&fast.data) {
+            let shown = before & LINE != 0 && touched((before & LINE) as usize - 1);
+            assert_eq!(after, if shown { before & !UNWRITTEN } else { before });
+        }
+        for (&before, &after) in posted[..posts].iter().zip(&fast.posted) {
+            let shown = touched(before as usize);
+            assert_eq!(after, if shown { u32::MAX } else { before });
+        }
+    }
 }
 
 /// A cheat's store and an exact CACHE step must reach the kept lines.

@@ -157,7 +157,8 @@ cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source 
   available CPUs can change how LLVM groups calls to generated RSP code,
   changing the profile digest even for identical raw files. The merge excludes
   functions with `cranelift` or `RandomState` in their names because their
-  counts vary between runs. Functions that training never entered, such as the
+  counts vary between runs, and the SHA-2 crate's processor check, which counts
+  differently on Intel and AMD. Functions that training never entered, such as the
   renderer's, are removed after the merge: a count of zero would have them
   built for size, and [one game's heaviest second took 14% more CPU time](https://github.com/boburning/pinch64/issues/1264#issuecomment-8194995879)
   than without a profile on a Steam Deck. The trainer compiles RSP blocks on
@@ -562,7 +563,9 @@ This organization does not attach website approval labels or qualify an announce
    depends on where the proc-macro crates were built. Windows omits it too,
    for one layout on both hosts. The Windows build
    uses clang-cl with C++ exceptions and prefix maps and lld-link with
-   `/Brepro`, `/DEBUG:NONE` and `/MAP`. lld derives a DLL's PDB signature
+   `/Brepro`, `/DEBUG:NONE` and `/MAP`. `/call-graph-profile-sort:no` is
+   needed because LLD 20 to 23 look that order up by symbol name, so private
+   functions that share a name move from link to link. lld derives a DLL's PDB signature
    from a hash of the PDB, which holds absolute object and temporary paths,
    so a DLL with a PDB would differ between build directories. The linker
    map names objects by file name only.

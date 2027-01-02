@@ -61,6 +61,7 @@ struct p64_rdp
 	// frontend, which it may draw again until another is delivered.
 	Vulkan::ImageHandle latest_image;
 	Vulkan::ImageHandle delivered_image;
+	Vulkan::ImageHandle black_image;
 	// Images delivered before, which work the frontend submitted earlier
 	// may still sample. They are released after the next field's
 	// submission, whose completion Granite waits for before destroying them.
@@ -77,6 +78,9 @@ struct p64_rdp
 	// The latest scanout that was not waited for reads RDRAM until this
 	// signals. Neither the processor's idle nor a frame rotation waits for it.
 	Vulkan::Fence pending_scanout;
+	// The scaled copy of the last hidden RDRAM the host wrote, which reads
+	// that memory. The processor's idle does not wait for it.
+	Vulkan::Fence pending_hidden_copy;
 	// Test hook: the next wait for `pending_scanout` reports a lost device.
 	bool fail_pending_scanout = false;
 	bool count_host_blocks = false;
@@ -85,6 +89,34 @@ struct p64_rdp
 	// carries it and a rebuild keeps it. Off, the VI adds no gamma dither
 	// noise, so equal sources scan out as equal pixels.
 	bool vi_gamma_dither = true;
+
+	// Clear once on the frontend's graphics queue. No staging allocation
+	// or host mapping is needed, and every sync slot can share the image.
+	bool prepare_black_image()
+	{
+		if (black_image)
+			return true;
+		auto info = Vulkan::ImageCreateInfo::immutable_2d_image(320, 240, VK_FORMAT_R8G8B8A8_UNORM);
+		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+		info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		auto image = device.create_image(info);
+		if (!image)
+			return false;
+		auto cmd = device.request_command_buffer();
+		if (!cmd)
+			return false;
+		cmd->image_barrier(*image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+		VkClearValue black = {};
+		black.color.float32[3] = 1.0f;
+		cmd->clear_image(*image, black);
+		cmd->image_barrier(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+		                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		device.submit(cmd);
+		black_image = std::move(image);
+		return true;
+	}
 
 	// The upstream defaults, less what the host switched off.
 	RDP::ScanoutOptions scanout_options() const
@@ -117,6 +149,10 @@ struct p64_rdp
 			processor->arm_host_block_after_idle();
 			processor_work_pending = false;
 		}
+		// Later passes follow it on its queue, so it is done if they are.
+		if (pending_hidden_copy && !pending_hidden_copy->wait_timeout(UINT64_MAX))
+			return false;
+		pending_hidden_copy.reset();
 		return true;
 	}
 
@@ -321,6 +357,7 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
 	bool ok = rdp->finish_pending_scanout();
 	rdp->pending_scanout.reset();
+	rdp->pending_hidden_copy.reset();
 	if (rdp->processor)
 	{
 		rdp->processor->invalidate_host_block_retirement();
@@ -984,11 +1021,14 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 	}
 }
 
-extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size)
+extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const p64_rdp_hidden_span *spans, size_t count)
 {
-	if (!rdp || (!in && size) || offset > rdp->hidden_rdram_size || size > rdp->hidden_rdram_size - offset ||
-	    rdp->host_access)
+	if (!rdp || (!spans && count) || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
+	for (size_t i = 0; i < count; i++)
+		if ((!spans[i].in && spans[i].size) || spans[i].offset > rdp->hidden_rdram_size ||
+		    spans[i].size > rdp->hidden_rdram_size - spans[i].offset)
+			return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
 		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
@@ -1001,17 +1041,20 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 			return P64_RDP_INTERNAL_ERROR;
 		// Keep further commands blocked if the host bytes cannot be published.
 		rdp->host_access = true;
-		if (size)
-			std::copy_n(in, size, hidden + offset);
+		for (size_t i = 0; i < count; i++)
+			std::copy_n(spans[i].in, spans[i].size, hidden + spans[i].offset);
 		if (!rdp->processor->end_write_hidden_rdram())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;
 		// Upstream refreshes the scaled copy only where a color or depth
 		// word changed. Publish hidden-only changes to it as well.
-		if (rdp->scale > 1 && size)
+		if (rdp->scale > 1)
 		{
-			rdp->processor_work_pending = true;
-			rdp->processor->refresh_upscaled_hidden_rdram(offset, size);
+			std::vector<VkBufferCopy> copies;
+			for (size_t i = 0; i < count; i++)
+				if (spans[i].size)
+					copies.push_back({ spans[i].offset, spans[i].offset, spans[i].size });
+			rdp->pending_hidden_copy = rdp->processor->refresh_upscaled_hidden_rdram(copies);
 		}
 		return P64_RDP_OK;
 	}
@@ -1381,6 +1424,14 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
+		// A frontend can still be displaying a picture from before a reset
+		// or restore. A dark field must replace it, even on a fresh device.
+		if (!rdp->latest_image && rdp->frontend)
+		{
+			if (!rdp->prepare_black_image())
+				return P64_RDP_ALLOCATION_FAILED;
+			rdp->latest_image = rdp->black_image;
+		}
 		// Submit now: the frontend's own work that samples the image follows
 		// on the same queue.
 		rdp->device.flush_frame();

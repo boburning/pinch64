@@ -1,43 +1,4 @@
 {
- "format": "pinch64-nemu64-baseline",
- "version": 2,
- "identity": {
-  "pinch64_sha256": "c5bcb78449ef3f8f26c55611774da0c6dc8d121a2059ce75492f0c12e0781c48",
-  "pinch64_source": "20d3cd8daa4e8a21c905bf235d7346dd4ea7f1a7",
-  "source_provenance": "caller-supplied",
-  "nemu64_revision": "2084333b19399632d9f33a734b3c053392d60b65",
-  "nemu64_source_sha256": "f262353f872514ff8c0935821c5a54a3f57d7255e74b0e9793debd51b2292fa2",
-  "skip_patch_sha256": null,
-  "walker_sha256": "b7bce7c63b884db9cb66cf35a1fbcd944293ffac154a19db55bc77d325df169c",
-  "options": {
-   "fields": 6000,
-   "render": true,
-   "engine": "reference"
-  },
-  "host": {
-   "os": "Linux",
-   "arch": "x86_64",
-   "release": "6.18.44-fc-v5796"
-  },
-  "environment_sha256": {
-   "RUSTUP_HOME": "969e4357f60a9b07bade8c5ca4de6bda0ef14fcc3e92ea925785093439ae9a6a"
-  }
- },
- "observed": {
-  "pinch64_version": "0.1.0",
-  "host": {
-   "arch": "x86_64",
-   "os": "linux"
-  },
-  "renderer": "llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
-  "execution": null,
-  "cartridge_sha256": "bac83eb953d16f4906500738d0815ecd2f20f36b34089b54256006bb09bebde9"
- },
- "nemu64_test": {
-  "repository": "https://github.com/thelemmy/nemu64-test",
-  "revision": "2084333b19399632d9f33a734b3c053392d60b65",
-  "skip_patch_sha256": null
- },
  "command": [
   "pinch64",
   "cartridge",
@@ -53,7 +14,73 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 10.41s. Base: Failed 0 of 4742 tests (100% success rate)",
+ "format": "pinch64-nemu64-baseline",
+ "identity": {
+  "environment_sha256": {
+   "CARGO_BUILD_BUILD_DIR": "7c61de4407e66edae7144b435ef290a12a9c7f390b658d9e683fd154d86c132f",
+   "CARGO_HOME": "00e47e7abe2bff0eab1883112aec942e5d37cc11ad1a42aa3fb33bfaf97b444e",
+   "CARGO_TARGET_DIR": "7c61de4407e66edae7144b435ef290a12a9c7f390b658d9e683fd154d86c132f",
+   "LD_LIBRARY_PATH": "bb61e982f2de01558b401c32eb9c428e64b699cefd13ec480c92ce95f1b5868b",
+   "PINCH64_NATIVE_RSP": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+   "RUSTUP_HOME": "5124dfabf911fa2d42dbf8dd93e1c7f1a4037fb02d37c29cc47104700048d07f",
+   "RUSTUP_TOOLCHAIN": "4d5911cfe4d295cbb2c3946eacf34a23e0171dfd52cd31ca5f8e4fa8f5914a91",
+   "VK_DRIVER_FILES": "193f0ed9666c869630c386711ca34cc34a892170218f5cf64c7f9b12a95535d3"
+  },
+  "host": {
+   "arch": "x86_64",
+   "os": "Linux",
+   "release": "6.18.64"
+  },
+  "nemu64_revision": "7c07e811515105a83688a9f2c602681a8bdd17fe",
+  "nemu64_source_sha256": "c5aa3ee25d072f7edd409043e2435d7f01f9c0fc81c7e4e8f03f2f9f31a52b5f",
+  "options": {
+   "engine": "reference",
+   "fields": 6000,
+   "level": "base",
+   "render": true
+  },
+  "pinch64_sha256": "f59ed78aae17a479aa4137246e6acbcebf0f36a2281de7c4e64b3a230da7d619",
+  "pinch64_source": "457089f189e41cf5d539d141c49d020eae669136",
+  "skip_patch_sha256": null,
+  "source_provenance": "caller-supplied",
+  "walker_sha256": "cc802c819d02d36aad68b1a09ff12d59c91c543a05a63ecd89203b1c78c5ecfa"
+ },
+ "nemu64_test": {
+  "repository": "https://github.com/thelemmy/nemu64-test",
+  "revision": "7c07e811515105a83688a9f2c602681a8bdd17fe",
+  "skip_patch_sha256": null
+ },
+ "observed": {
+  "cartridge_sha256": "323e2a56d747cd66650417111d475fc2150c3c00e1da9795a91351b122e76924",
+  "execution": null,
+  "host": {
+   "arch": "x86_64",
+   "os": "linux"
+  },
+  "pinch64_version": "0.1.0",
+  "renderer": "llvmpipe (LLVM 19.1.7, 256 bits) [10005:0000, type 4], Vulkan 1.4.305, driver llvmpipe (Mesa 25.0.7-2+deb13u1 (LLVM 19.1.7), id 13, version 0x1), RDRAM imported",
+  "timing": {
+   "effective": [
+    {
+     "event": "boot",
+     "profile": {
+      "costs": {},
+      "name": "exact",
+      "version": 1
+     },
+     "request": 0,
+     "ticks": 0
+    }
+   ],
+   "requested": {
+    "costs": {},
+    "name": "exact",
+    "version": 1
+   },
+   "schema": 1
+  }
+ },
+ "summary": "Finished in 11.06s. Base: Failed 0 of 4773 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -1616,8 +1643,7 @@
    "status": "pass"
   },
   {
-   "name": "DSRL32",
-   "occurrence": 2,
+   "name": "DSLL32",
    "status": "pass"
   },
   {
@@ -1626,6 +1652,10 @@
   },
   {
    "name": "DIV",
+   "status": "pass"
+  },
+  {
+   "name": "DIV: VR4300 r2.2 divisor sign quirk",
    "status": "pass"
   },
   {
@@ -1753,8 +1783,7 @@
    "status": "pass"
   },
   {
-   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate)",
-   "occurrence": 2,
+   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate on the next block)",
    "status": "pass"
   },
   {
@@ -1762,23 +1791,23 @@
    "status": "pass"
   },
   {
-   "name": "data cache: Cache Hit Write Back Invalidate)",
+   "name": "data cache: Cache Hit Write Back Invalidate",
    "status": "pass"
   },
   {
-   "name": "data cache: Cache Hit Write Back)",
+   "name": "data cache: Cache Hit Write Back",
    "status": "pass"
   },
   {
-   "name": "data cache: Cache Hit Invalidate)",
+   "name": "data cache: Cache Hit Invalidate",
    "status": "pass"
   },
   {
-   "name": "data cache: Index Write Back Invalidate)",
+   "name": "data cache: Index Write Back Invalidate",
    "status": "pass"
   },
   {
-   "name": "data cache: Create Dirty Exclusive)",
+   "name": "data cache: Create Dirty Exclusive",
    "status": "pass"
   },
   {
@@ -1974,7 +2003,7 @@
    "status": "pass"
   },
   {
-   "name": "Index (masking)",
+   "name": "COP0 Index (masking)",
    "status": "pass"
   },
   {
@@ -2698,11 +2727,6 @@
    "status": "pass"
   },
   {
-   "name": "SoftwareInterrupt12 (enabled)",
-   "occurrence": 2,
-   "status": "pass"
-  },
-  {
    "name": "BEQ: Within delay slot of J",
    "status": "pass"
   },
@@ -3331,8 +3355,7 @@
    "status": "pass"
   },
   {
-   "name": "RSP SLT",
-   "occurrence": 2,
+   "name": "RSP SLTU",
    "status": "pass"
   },
   {
@@ -4048,24 +4071,19 @@
    "status": "pass"
   },
   {
-   "name": "RSP VRCPH/VRSQH (read high VRCP) )",
+   "name": "RSP VRCPH/VRSQH (read high VRCP)",
    "status": "pass"
   },
   {
-   "name": "RSP VRCPH/VRSQH (read high VRCPL) )",
+   "name": "RSP VRCPH/VRSQH (read high VRCPL)",
    "status": "pass"
   },
   {
-   "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
+   "name": "RSP VRCPH/VRSQH (read high VRSQ)",
    "status": "pass"
   },
   {
-   "name": "RSP VRCPH/VRSQH (read high VRSQ) )",
-   "status": "pass"
-  },
-  {
-   "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
-   "occurrence": 2,
+   "name": "RSP VRCPH/VRSQH (read high VRSQL)",
    "status": "pass"
   },
   {
@@ -4149,12 +4167,11 @@
    "status": "pass"
   },
   {
-   "name": "SP Semaphore Register (CPU and RSP)",
+   "name": "SP Semaphore Register (CPU write, RSP read)",
    "status": "pass"
   },
   {
-   "name": "SP Semaphore Register (CPU and RSP)",
-   "occurrence": 2,
+   "name": "SP Semaphore Register (RSP write, CPU read)",
    "status": "pass"
   },
   {
@@ -4266,8 +4283,7 @@
    "status": "pass"
   },
   {
-   "name": "Index (masking)",
-   "occurrence": 2,
+   "name": "TLB Index (masking)",
    "status": "pass"
   },
   {
@@ -4546,5 +4562,6 @@
    "name": "TearDownTest",
    "status": "pass"
   }
- ]
+ ],
+ "version": 2
 }

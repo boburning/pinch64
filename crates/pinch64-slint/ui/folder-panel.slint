@@ -22,6 +22,8 @@ export struct FolderView {
     key: string,
     // The row to select in this set, or -1.
     selected: int,
+    // Entering row zero can leave focus on the same list item.
+    entered-first: bool,
 }
 
 // Finds a file or folder with a gamepad. A keyboard or mouse gets the
@@ -35,6 +37,10 @@ export component FolderPanel inherits PanelSurface {
     private property <string> key: root.folders.key;
     private property <bool> inside: root.folders.folder != "";
     private property <bool> ready: root.folders.status == FolderStatus.ready;
+    // A focus event can arrive alongside a folder result. Only the live
+    // message speaks that result. Keep the places prompt on the list.
+    private property <bool> live-result: root.folders.status != FolderStatus.reading
+        && (!root.ready || root.inside);
     private property <string> status:
         root.folders.status == FolderStatus.reading ? @tr("Looking in this folder…")
         : root.folders.status == FolderStatus.unreadable ? @tr("Can’t open this folder.")
@@ -114,16 +120,18 @@ export component FolderPanel inherits PanelSurface {
                         ? Theme.error : Theme.text;
                     wrap: word-wrap;
                     accessible-role: text;
-                    accessible-label: self.text;
-                    accessible-live-region: root.folders.status == FolderStatus.reading
-                        ? AccessibleLiveness.off : AccessibleLiveness.polite;
+                    // The first row can change under focus without a focus
+                    // event. Include its new name with the folder result.
+                    accessible-label: root.folders.entered-first && root.ready && root.rows.length > 0
+                        ? @tr("{}\n{}", self.text, root.rows[0].text) : self.text;
+                    accessible-live-region: root.live-result ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 GameListFrame {
                     vertical-stretch: 1;
                     focused: list.show-focus;
                     list := GameList {
                         accessible-label: root.folders.title;
-                        accessible-description: root.status;
+                        accessible-description: root.live-result ? "" : root.status;
                         model: root.rows;
                         request-key: root.key;
                         min-height: max(100px, 4rem);

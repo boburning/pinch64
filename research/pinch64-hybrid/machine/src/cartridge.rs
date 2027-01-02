@@ -653,7 +653,7 @@ impl CartridgeCpu {
             return false;
         }
         // The last branch can complete its slot beyond the slice budget.
-        let Some(capture) = Capture::new(limit, super::SLICE as usize + 1) else {
+        let Some(capture) = Capture::new(limit, super::IDLE_SLICE as usize + 1) else {
             return false;
         };
         self.set_cpu_functions(Some(code));
@@ -668,7 +668,7 @@ impl CartridgeCpu {
     }
 
     pub fn new_sampler() -> FallbackSampler {
-        let capture = Capture::new(crate::MAX_FALLBACK_PAIRS, super::SLICE as usize + 1);
+        let capture = Capture::new(crate::MAX_FALLBACK_PAIRS, super::IDLE_SLICE as usize + 1);
         FallbackSampler(Box::new(capture.expect("the largest limit is valid")))
     }
 

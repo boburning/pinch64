@@ -276,6 +276,34 @@ mod tests {
     }
 
     #[test]
+    fn seeded_reader_bad_pictures_keep_the_previous_copy() {
+        let (directory, profile) = profile();
+        let source = directory.path().join("box.png");
+        RgbImage::new(4, 4).save(&source).unwrap();
+        let png = fs::read(&source).unwrap();
+        add(&profile, &GAME, &source).unwrap();
+        let copy = path(&profile, &GAME);
+        let original = fs::read(&copy).unwrap();
+        for sample in crate::reader_cases::samples() {
+            // Cut before the first pixel data, or give IHDR an impossible
+            // width with a matching CRC so the decoder sees the dimensions.
+            let mut huge = png.clone();
+            huge[16..20].copy_from_slice(&(0x4000_0000 | sample as u32).to_be_bytes());
+            let crc = crc32fast::hash(&huge[12..29]);
+            huge[29..33].copy_from_slice(&crc.to_be_bytes());
+            for bytes in [&png[..sample % 33], &huge[..]] {
+                fs::write(&source, bytes).unwrap();
+                assert!(matches!(
+                    add(&profile, &GAME, &source),
+                    Err(ArtworkError::Source)
+                ));
+                assert_eq!(fs::read(&source).unwrap(), bytes);
+                assert_eq!(fs::read(&copy).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
     fn a_file_that_is_no_usable_picture_leaves_the_last_one() {
         let (directory, profile) = profile();
         let good = directory.path().join("good.png");

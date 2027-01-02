@@ -1341,6 +1341,30 @@ mod tests {
     }
 
     #[test]
+    fn seeded_reader_movie_counts_match_the_recording_format() {
+        let good = format!(
+            "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\n{}trace\n{}\n",
+            script(2),
+            rows(2).join("\n")
+        );
+        for sample in crate::reader_cases::samples() {
+            let width = sample % 65536;
+            let row = format!("{width}x65535:{DIGEST} 1:{DIGEST}");
+            let text = good.replacen(&format!("320x240:{DIGEST} -"), &row, 1);
+            assert_eq!(Movie::parse(&text).unwrap().to_text(), text);
+            for bad in [
+                text.replacen(&row, &format!("{}x65535:{DIGEST} -", width + 65536), 1),
+                text.replacen(&row, &format!("- {sample}18446744073709551616:{DIGEST}"), 1),
+                text.replacen("end 2", &format!("end {}", sample.max(3)), 1),
+                text[..sample % (text.len() - 1)].to_owned(),
+                text.repeat(2),
+            ] {
+                assert!(!Movie::parse(&bad).unwrap_err().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn incomplete_or_inconsistent_movies_are_refused() {
         let good = Movie::new(
             &[1; 32],
@@ -1387,6 +1411,12 @@ mod tests {
                 "start boot",
             ),
             (good.replacen(" 320x240:", " 320x240-", 1), "trace row 0"),
+            (good.replacen("320x240:", "65536x240:", 1), "trace row 0"),
+            (good.replacen("320x240:", "320x0240:", 1), "trace row 0"),
+            (
+                good.replacen(" -\n", &format!(" 0:{DIGEST}\n"), 1),
+                "trace row 0",
+            ),
             (
                 good.replacen(row_1, &row_1.replacen('1', "2", 1), 1),
                 "trace row 1",

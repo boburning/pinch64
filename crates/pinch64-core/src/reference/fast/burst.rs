@@ -3,10 +3,12 @@
 //! A burst: an interpreter for ordinary instructions over live RDRAM words.
 //!
 //! Each word either completes with the exact architectural result (less the
-//! FPU Inexact flag, see [`Burst::convert_in_mode`]) or is refused before any
-//! effect, and then goes to the exact step. Refused are every device address,
-//! exception, subnormal, NaN, infinity and reserved encoding, and every COP0
-//! word but the moves of Status that [`Burst::write_status`] allows.
+//! FPU Inexact flag, see [`Burst::compute_in_mode`]) or is refused before any
+//! effect, and then goes to the exact step. Refused are every device address but
+//! that of MI's interrupt mask in a load, every exception, subnormal, NaN,
+//! infinity and reserved encoding, and every COP0 word but reads of Count,
+//! writes of EPC, and the moves of Status and ERET that
+//! [`Burst::change_status`] allows.
 
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
@@ -18,6 +20,9 @@ pub(super) use compiled::{LAYOUT, Posted, Use};
 use super::compiled::Compiled;
 #[cfg(feature = "compiled-cpu")]
 mod compiled;
+// The path also holds where research/pinch64-hybrid includes this file.
+#[path = "burst/modes.rs"]
+mod modes;
 
 /// A running RSP can assert SP or submit SyncFull inside a slice. Closing
 /// the CPU gate must sample the old line first. Opening it must see a
@@ -27,9 +32,17 @@ pub(super) fn changes_rcp_gate(before: u32, after: u32) -> bool {
     open(before) != open(after)
 }
 
-/// Whether a new Status only enables or disables interrupts and lets in none.
+/// Whether a load or store names MI_INTR_MASK.
+pub(super) fn names_interrupt_mask(word: u32, gpr: &[u64; 32]) -> bool {
+    let base = gpr[(word >> 21 & 31) as usize];
+    base.wrapping_add(word as i16 as u64) == 0xffff_ffff_a430_000c
+}
+
+/// Whether a new Status only enables or disables interrupts, if by the
+/// exception level in kernel mode, and lets in none.
 pub(super) fn only_sets_mask(before: u32, after: u32, cause: u32) -> bool {
-    (before ^ after) & !(Cop0::IE | Cop0::INTERRUPT_MASK) == 0
+    let level = if after & Cop0::KSU == 0 { Cop0::EXL } else { 0 };
+    (before ^ after) & !(Cop0::IE | Cop0::INTERRUPT_MASK | level) == 0
         && !Cop0::interrupt_enabled(after, cause)
 }
 
@@ -49,6 +62,19 @@ const INEXACT_ENABLE: u32 = 1 << 7;
 #[inline(always)]
 pub(super) fn has_fast_fp(fcsr: u32) -> bool {
     fcsr & (3 | INEXACT_ENABLE) == 0
+}
+
+/// Whether FCSR asks for another mode than nearest and leaves Inexact disabled.
+#[inline(always)]
+pub(super) fn has_other_mode(fcsr: u32) -> bool {
+    fcsr & 3 != 0 && fcsr & INEXACT_ENABLE == 0
+}
+
+/// Whether a burst runs a word in another rounding mode as
+/// [`Burst::compute_in_mode`] does, if at all: a COP1 computation or comparison
+/// but not MOV.S or MOV.D, which round nothing.
+pub(super) fn computes(word: u32) -> bool {
+    word & 0xfe00_0000 == 0x4600_0000 && word & 0xffdf_003f != 0x4600_0006
 }
 
 /// In a data line record: the line was written since it was filled. Only
@@ -80,6 +106,15 @@ pub(super) struct Burst<'a> {
     /// caller puts them back.
     pub status: u32,
     pub write_latch: u64,
+    /// COP0's EPC, which the caller puts back too.
+    pub epc: u64,
+    /// An ERET has run, which clears COP0's LLbit.
+    pub returned: bool,
+    /// An ERET runs only while more than this is left. A later one is for the
+    /// caller, which then looks for rounds of a waiting thread.
+    pub returns_above: i64,
+    /// MI's interrupt mask, which nothing in a burst changes.
+    pub interrupt_mask: u8,
     /// COP0's Cause, which nothing in a burst changes.
     pub cause: u32,
     pub ram: &'a mut [u8],
@@ -99,6 +134,8 @@ pub(super) struct Burst<'a> {
     pub slot: Option<(u64, u64)>,
     /// Time left, in ticks. A final delay slot, fill or wait can pass zero.
     pub left: i64,
+    /// What COP0 Count reads when this much is left.
+    pub count: &'a dyn Fn(i64) -> u32,
     /// The physical line, plus one, that each instruction cache line would
     /// hold, indexed by virtual address. An instruction from another line
     /// replaces it once it completes.
@@ -114,6 +151,8 @@ pub(super) struct Burst<'a> {
     pub posts: &'a mut u32,
     pub rsp_runs: bool,
     pub rsp_can_signal: bool,
+    /// It can, but owes less than a word at the burst's start.
+    pub rsp_is_current: bool,
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.
     pub cached_segment: u32,
@@ -125,16 +164,20 @@ pub(super) struct Burst<'a> {
     pub cop1: bool,
     /// What [`has_fast_fp`] says of `fcsr`, if COP1 is usable.
     pub fast_fp: bool,
-    /// This burst selected another rounding mode, in which it has converted
-    /// nothing yet. `false` at the start.
-    pub converts: bool,
-    /// The register that such a conversion wrote, and what was left after it.
-    pub converted: Option<(u8, i64)>,
-    /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
-    /// or a move of Status came. An exact step's fetch closes the bank's row.
+    /// Whether FCSR asks for another rounding mode and leaves Inexact
+    /// disabled, if COP1 is usable. See [`Self::compute_in_mode`].
+    pub other_mode: bool,
+    /// The register that a computation in another mode wrote, and the PC after
+    /// it, where another one runs next that can wait for it. At the start, what
+    /// an exact step wrote, and PC.
+    pub computed: Option<(u8, u64)>,
+    /// A bit for each MiB of RDRAM, a bank, from which such a computation, CTC1,
+    /// a move of Status, a read of Count or a write of EPC came. An exact
+    /// step's fetch closes the bank's row.
     pub stepped_banks: u8,
-    /// Create Dirty Exclusive has added a line, which costs no fill.
-    pub created: bool,
+    /// Create Dirty Exclusive has added a line, which costs no fill, or a word
+    /// ran that no line holds. Rounds then can't be told to repeat.
+    pub breaks_round: bool,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
@@ -198,7 +241,6 @@ struct State {
     fpr: [u64; 32],
     hi_lo: (u64, u64),
     fcsr: u32,
-    converts: bool,
     status: u32,
     left: i64,
     fills: u64,
@@ -252,6 +294,12 @@ impl Rounds {
     }
 }
 
+/// MFC0 of Count, without the register that it sets.
+pub(super) const READS_COUNT: u32 = 0x4000_4800;
+
+/// MTC0 to EPC, without the register that it reads.
+pub(super) const WRITES_EPC: u32 = 0x4080_7000;
+
 /// Why a burst ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum End {
@@ -276,9 +324,11 @@ enum Flow {
     Next,
     /// It read or wrote memory. Whether the next word waits for it.
     Transfer(bool),
-    /// It cost and recorded only what an exact step would. The register, if
-    /// any, that a later COP1 operation can wait for.
-    Stepped(Option<u8>),
+    /// It cost and recorded only what an exact step would. A read of Count has
+    /// yet to set its register, by the time taken until then.
+    Stepped,
+    /// ERET, which has yet to run, by the time taken until then.
+    Return,
     Branch {
         target: u64,
         /// The next word is a delay slot, not one that a likely branch skips.
@@ -386,6 +436,9 @@ impl Burst<'_> {
     /// Run ordinary instructions until the time is over or something else has
     /// to act first. At least one completes unless the end says why not.
     pub fn run(&mut self) -> End {
+        if self.computed.is_some() && !self.computes_first() {
+            self.computed = None;
+        }
         let end;
         (end, self.pc) = self.run_from(self.pc);
         match self.publish {
@@ -394,9 +447,18 @@ impl Burst<'_> {
         }
     }
 
+    /// Whether the first word runs as [`Self::compute_in_mode`] does, if at all,
+    /// and so can wait for the result of an exact step before it.
+    fn computes_first(&mut self) -> bool {
+        self.other_mode
+            && self.slot.is_none()
+            && (self.fetch(self.pc)).is_some_and(|at| computes(self.word(at).0))
+    }
+
     /// Returns also where to go on.
     fn run_from(&mut self, pc: u64) -> (End, u64) {
         if self.slot.is_none() {
+            let pc = self.change_gate_first(pc);
             return self.go_on(pc);
         }
         let word = self.fetch(pc).map(|at| (at, self.word(at)));
@@ -409,6 +471,39 @@ impl Burst<'_> {
             }
             _ => (End::Step, pc),
         }
+    }
+
+    /// Run a move to Status at the start, where the RSP owes no whole word and
+    /// so can't have raised anything since the devices last caught up. Returns
+    /// where to go on.
+    fn change_gate_first(&mut self, pc: u64) -> u64 {
+        if !self.rsp_is_current || self.map[page_of(pc)] & NO_READ != 0 {
+            return pc;
+        }
+        let Some(at) = self.fetch(pc) else {
+            return pc;
+        };
+        let word = self.word(at);
+        if word.0 & 0xffe0_ffff != 0x4080_6000 {
+            return pc;
+        }
+        let can_signal = std::mem::replace(&mut self.rsp_can_signal, false);
+        let done = self.write_status(self.b(word));
+        self.rsp_can_signal = can_signal;
+        if done.is_err() {
+            return pc;
+        }
+        self.left -= 1;
+        self.stepped(pc, at);
+        pc.wrapping_add(4)
+    }
+
+    /// The word at PC, at `at` in RDRAM, completed and leaves what the exact
+    /// step's fetch leaves, which fills no line.
+    #[inline(always)]
+    fn stepped(&mut self, pc: u64, at: u32) {
+        self.stepped_banks |= 1 << (at >> 20);
+        self.breaks_round |= self.fetched[(pc >> 5) as usize % FETCH_LINES] != (at >> 5) + 1;
     }
 
     #[inline(never)]
@@ -444,10 +539,12 @@ impl Burst<'_> {
                     break 'burst End::Step;
                 };
                 let left_page = match flow {
-                    Flow::Stepped(fd) => {
+                    Flow::Stepped => {
+                        if word.0 & 0xffe0_ffff == READS_COUNT {
+                            self.read_count(word, self.left - spent);
+                        }
                         spent += 1;
-                        self.stepped_banks |= 1 << (at >> 20);
-                        self.converted = fd.map(|fd| (fd, self.left - spent));
+                        self.stepped(pc, at);
                         pc = pc.wrapping_add(4);
                         at += 4;
                         if self.has_compiled(pc) {
@@ -459,6 +556,15 @@ impl Burst<'_> {
                             }
                         }
                         pc & 0xffc == 0
+                    }
+                    Flow::Return => {
+                        if self.return_with(self.left - spent).is_err() {
+                            break 'burst End::Step;
+                        }
+                        spent += 1;
+                        self.stepped(pc, at);
+                        pc = self.epc;
+                        continue 'burst;
                     }
                     Flow::Next | Flow::Transfer(false) => {
                         spent += 1;
@@ -654,15 +760,15 @@ impl Burst<'_> {
         if self.rounds.pc == pc
             && let Some(kept) = &self.rounds.kept
         {
-            // No line was filled, so none will be. Nothing in a burst reads
-            // the hidden bits or COP0's last write. This round has left them
-            // as any later one would.
+            // No line was filled, so none will be. Nothing in a round reads
+            // the hidden bits, EPC or COP0's last write. This round has left
+            // them as any later one would.
             let same = !self.rounds.changed
                 && kept.fills == self.fills + self.data_fills
                 && kept.gpr == *self.gpr
                 && kept.fpr == *self.fpr
                 && kept.hi_lo == (*self.hi, *self.lo)
-                && (kept.fcsr, kept.converts) == (*self.fcsr, self.converts)
+                && kept.fcsr == *self.fcsr
                 && kept.status == self.status
                 && self.rounds.stored[..self.rounds.stores]
                     .iter()
@@ -694,7 +800,6 @@ impl Burst<'_> {
                     fpr: *self.fpr,
                     hi_lo: (*self.hi, *self.lo),
                     fcsr: *self.fcsr,
-                    converts: self.converts,
                     status: self.status,
                     left,
                     fills: self.fills + self.data_fills,
@@ -714,7 +819,8 @@ impl Burst<'_> {
             || word.opcode() == 0x11 && word.rs() == 8;
         // CACHE has no wait that depends on the next instruction. Even
         // checking its availability could publish output before a refusal.
-        let peek = word.opcode() >= 0x20 && word.opcode() != 0x2f;
+        let peek =
+            word.opcode() >= 0x20 && word.opcode() != 0x2f || self.other_mode && computes(word.0);
         if branch || peek && !ends_page(pc) {
             let _ = self.fetch(pc.wrapping_add(4));
         }
@@ -725,8 +831,8 @@ impl Burst<'_> {
     #[inline(never)]
     fn delay_slot(&mut self, word: Word) -> Done {
         match self.operate::<false>(word, 0, 0)? {
-            Flow::Branch { .. } => Err(Refused),
-            Flow::Next | Flow::Transfer(_) | Flow::Stepped(_) => Ok(()),
+            Flow::Branch { .. } | Flow::Return => Err(Refused),
+            Flow::Next | Flow::Transfer(_) | Flow::Stepped => Ok(()),
         }
     }
 
@@ -1315,25 +1421,37 @@ impl Burst<'_> {
             0x0e => (word.rt(), self.a(word) ^ u64::from(word.0 as u16)),
             0x0f => (word.rt(), sign(word.0 << 16)),
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
-            // Games turn interrupts off and on around much of what they do.
+            // Games turn interrupts off and on around much of what they do, and
+            // change threads with the exception level set and a new EPC.
             // `Machine::needs_step` names the words of COP0 that run here.
+            0x10 if PEEK && word.0 & 0xffe0_ffff == READS_COUNT => {
+                return Ok(Flow::Stepped);
+            }
+            0x10 if PEEK && word.0 & 0xffe0_ffff == WRITES_EPC => {
+                self.write_latch = self.b(word);
+                self.epc = self.write_latch;
+                self.stall(1);
+                return Ok(Flow::Stepped);
+            }
+            0x10 if PEEK && word.0 == Cop0::ERET => return Ok(Flow::Return),
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
                 match word.rs() {
                     0 => self.set(word.rt(), sign(self.status)),
                     4 => self.write_status(self.b(word))?,
                     _ => return Err(Refused),
                 }
-                return Ok(Flow::Stepped(None));
+                return Ok(Flow::Stepped);
             }
             0x11 => {
                 require(self.cop1)?;
                 match word.rs() {
                     6 if PEEK => {
                         self.write_fcsr(word)?;
-                        return Ok(Flow::Stepped(None));
+                        return Ok(Flow::Stepped);
                     }
-                    16 | 17 if PEEK && self.converts && word.0 & 63 == 0x24 => {
-                        return self.convert_in_mode(word).map(|fd| Flow::Stepped(Some(fd)));
+                    16.. if PEEK && self.other_mode && computes(word.0) => {
+                        self.compute_in_mode(word, pc, at)?;
+                        return Ok(Flow::Stepped);
                     }
                     0..8 => self.move_float(word, self.b(word))?,
                     8 => {
@@ -1381,7 +1499,10 @@ impl Burst<'_> {
                 ));
             }
             0x23 => {
-                let value = u32::from_be_bytes(self.load(word)?);
+                let Ok(bytes) = self.load(word) else {
+                    return self.load_interrupt_mask::<PEEK>(word);
+                };
+                let value = u32::from_be_bytes(bytes);
                 self.set(word.rt(), sign(value));
                 return Ok(Flow::Transfer(
                     self.next::<PEEK>(pc, at).names_loaded(word.rt()),
@@ -1616,7 +1737,7 @@ impl Burst<'_> {
             },
             // Create Dirty Exclusive.
             0x0d => {
-                self.created |= !held;
+                self.breaks_round |= !held;
                 *data = if held { *data } else { data_line } | CHANGED;
                 match (changed, held) {
                     (true, true) => cpu_stall::DATA_LINE_KEPT_DIRTY,
@@ -1702,6 +1823,22 @@ impl Burst<'_> {
         *self.fcsr = *self.fcsr & !0x0083_f000 | condition;
     }
 
+    /// C.cond.S and C.cond.D, which round nothing.
+    #[inline(always)]
+    fn compare(&mut self, word: Word) -> Done {
+        let (ft, fs) = (word.rt(), word.rd());
+        require(word.sa() == 0)?;
+        let (a, b) = (self.fpr[self.double(fs)], self.fpr[ft]);
+        let order = if word.rs() == 16 {
+            f32::from_bits(a as u32).partial_cmp(&f32::from_bits(b as u32))
+        } else {
+            require(self.full_fpr || (fs | ft) & 1 == 0)?;
+            f64::from_bits(a).partial_cmp(&f64::from_bits(b))
+        };
+        self.set_condition(word.0 & 63, order.ok_or(Refused)?);
+        Ok(())
+    }
+
     #[inline(never)]
     fn other_operation(&mut self, word: Word) -> Done {
         self.other_operation_here(word)
@@ -1719,20 +1856,7 @@ impl Burst<'_> {
         }
         require(self.fast_fp)?;
         let (result, clocks) = match (format, function) {
-            (16, 0x30..) => {
-                let (a, b) = (f32::from_bits(a as u32), self.fpr[ft] as u32);
-                require(fd == 0)?;
-                let order = a.partial_cmp(&f32::from_bits(b)).ok_or(Refused)?;
-                self.set_condition(function, order);
-                return Ok(());
-            }
-            (17, 0x30..) => {
-                require(fd == 0 && (self.full_fpr || (fs | ft) & 1 == 0))?;
-                let b = f64::from_bits(self.fpr[ft]);
-                let order = f64::from_bits(a).partial_cmp(&b).ok_or(Refused)?;
-                self.set_condition(function, order);
-                return Ok(());
-            }
+            (16 | 17, 0x30..) => return self.compare(word),
             (17, 0..4) => double_arithmetic(function, a, self.fpr[ft])?,
             _ => {
                 require(ft == 0)?;
@@ -1749,15 +1873,49 @@ impl Burst<'_> {
         Ok(())
     }
 
-    /// MTC0 to Status that only enables or disables interrupts. One that lets an
-    /// interrupt in goes to the exact step, which ends the slice for it.
     fn write_status(&mut self, value: u64) -> Done {
-        let status = value as u32;
+        self.change_status(value as u32)?;
+        self.write_latch = value;
+        Ok(())
+    }
+
+    /// MTC0 to Status or ERET, as [`only_sets_mask`] allows. One that lets an
+    /// interrupt in goes to the exact step, which ends the slice for it.
+    fn change_status(&mut self, status: u32) -> Done {
         require(only_sets_mask(self.status, status, self.cause))?;
         require(!self.rsp_can_signal || !changes_rcp_gate(self.status, status))?;
-        (self.status, self.write_latch) = (status, value);
+        self.status = status;
         self.stall(1);
         Ok(())
+    }
+
+    /// ERET to [`Self::epc`] with this much left.
+    fn return_with(&mut self, left: i64) -> Done {
+        require(left > self.returns_above)?;
+        self.change_status(self.status & !Cop0::EXL)?;
+        self.returned = true;
+        // No round that reads EPC can be told to repeat.
+        self.rounds.forget();
+        Ok(())
+    }
+
+    /// LW of MI_INTR_MASK, which threads save and load with their registers.
+    #[cold]
+    #[inline(never)]
+    fn load_interrupt_mask<const PEEK: bool>(&mut self, word: Word) -> Result<Flow, Refused> {
+        require(PEEK && names_interrupt_mask(word.0, self.gpr))?;
+        self.set(word.rt(), self.interrupt_mask.into());
+        // This port takes the same time whenever it is read.
+        self.stall(cpu_stall::RcpReadPort::Mips.word_read(0));
+        Ok(Flow::Stepped)
+    }
+
+    /// MFC0 of Count with this much left. What a round does may follow from it,
+    /// so none that reads it can be told to repeat.
+    fn read_count(&mut self, word: Word, left: i64) {
+        self.set(word.rt(), sign((self.count)(left)));
+        self.rounds.forget();
+        self.breaks_round = true;
     }
 
     /// CTC1 to FCSR.
@@ -1766,32 +1924,53 @@ impl Burst<'_> {
         require(word.0 & 0xffff == 31 << 11 && !raises)?;
         *self.fcsr = fcsr;
         self.fast_fp = has_fast_fp(fcsr);
-        self.converts = !self.fast_fp && fcsr & INEXACT_ENABLE == 0;
+        self.other_mode = has_other_mode(fcsr);
         Ok(())
     }
 
-    /// CVT.W in the rounding mode that FCSR names. Compilers select one for
-    /// this alone, to convert to an unsigned integer, and then look at the
-    /// flags. As in the exact step, Inexact is kept. Returns fd.
-    fn convert_in_mode(&mut self, word: Word) -> Result<u8, Refused> {
-        let a = self.fpr[self.double(word.rd())];
-        require(word.rt() == 0)?;
-        let x = if word.rs() == 16 {
-            require(ordinary32(a as u32))?;
-            f32::from_bits(a as u32).into()
-        } else {
-            require(ordinary64(a))?;
-            f64::from_bits(a)
+    /// A word that [`computes`], in the mode that FCSR names. Some games keep
+    /// one for all their arithmetic, and compilers select one to convert to an
+    /// unsigned integer and then look at the flags. So unlike with nearest,
+    /// Inexact is kept. This costs what the exact step does, with the wait for
+    /// the result of such a word just before.
+    #[inline(never)]
+    fn compute_in_mode(&mut self, word: Word, pc: u64, at: u32) -> Done {
+        // The next word can wait for the result only if it is known.
+        require(!ends_page(pc))?;
+        let (format, function) = (word.rs(), word.0 & 63);
+        let (ft, fs, fd) = (word.rt(), word.rd(), word.sa() as u8 & 31);
+        let waits = |(result, next)| next == pc && [fs, ft].contains(&usize::from(result));
+        let wait = u32::from(self.computed.is_some_and(waits));
+        let a = self.fpr[self.double(fs)];
+        let compares = function >= 0x30;
+        let (result, clocks, exact) = match format {
+            16 | 17 if compares => (0, 0, true),
+            16 if function < 4 => {
+                modes::arithmetic(*self.fcsr, function, a as u32, self.fpr[ft] as u32)?
+            }
+            _ => {
+                require(ft == 0)?;
+                match format {
+                    16 => modes::from_single(*self.fcsr, function, a as u32)?,
+                    17 => modes::from_double(*self.fcsr, function, a)?,
+                    20 => modes::from_integer(*self.fcsr, function, i64::from(a as i32))?,
+                    21 => modes::from_integer(*self.fcsr, function, a.cast_signed())?,
+                    _ => return Err(Refused),
+                }
+            }
         };
-        // ROUND.W, TRUNC.W, CEIL.W and FLOOR.W are in the order of the modes.
-        let result = to_integer(0x0c | *self.fcsr & 3, x)?;
-        self.finish_float(word, result, 4);
-        if f64::from(result as i32) != x {
-            *self.fcsr |= 1 << 12 | 1 << 2;
+        if compares {
+            self.compare(word)?;
+        } else {
+            self.finish_float(word, result, clocks);
+            if !exact {
+                *self.fcsr |= 1 << 12 | 1 << 2;
+            }
         }
-        // The exact step has another one wait if it names this result.
-        self.converts = false;
-        Ok(word.sa() as u8)
+        self.stall(wait);
+        let next = self.word(at + 4).0;
+        self.computed = (!compares && computes(next)).then(|| (fd, pc.wrapping_add(4)));
+        Ok(())
     }
 }
 

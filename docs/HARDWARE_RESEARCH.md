@@ -148,17 +148,22 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
     slot it only says that there is no Pak. No run got as far as a save.
   - `NGL` asks for a Controller Pak at the start of a new game, with a Rumble
     Pak and with an empty slot. With a card it creates its note.
+  - `NKA`, `NFG` and `NFY` gave no warning in ordinary versus play.
+    On `457089f1` with Auto rumble, the games warned that progress
+    could not be saved in Master Challenge (`NKAE`) and the board modes
+    (`NFGE`, `NFYJ`). The scripted Linux player service probes used Fast,
+    8 MiB and one revision per ID, with draws skipped between observations.
+    With a Controller Pak, winning an ordinary bout in each game left
+    the player note unchanged. In `NKA`, a named best time returned from
+    EEPROM with rumble alone. Beating the master, learning a move and
+    quitting with save changed the note. Losing the next challenge
+    instead can cost the learned move.
 
-  Auto treats all 13 as games with no save and gives them a Controller Pak:
-  `NCG`, `NCR`, `NDQ`, `NGC`, `NGL`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`, `NRA`,
-  `NS3` and `NWQ`. A game that asks later than these runs went would be
-  missed.
+  Auto gives these 16 IDs a Controller Pak for progress even though each
+  has a cartridge save. A game that asks later than these runs went would
+  be missed.
 - **Open with rumble.** These IDs use a card too, but get a Rumble Pak from
   Auto:
-  - `NKA`, `NFG` and `NFY` create and load a note for a player, which holds
-    records for the fighters in `NKA`. With a Rumble Pak they say nothing of
-    it. 36,001 scripted fields of matches in `NKA` left the note unchanged, so
-    what a player would lose isn't known.
   - `NNB` offers to save only minimal statistics on the cartridge.
   - `NTR` can't save ghosts and paint shop data, and says so. `NVP` keeps win
     records on a card. `NPD` creates a note. Auto prefers rumble to extras.

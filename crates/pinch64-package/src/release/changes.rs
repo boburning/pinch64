@@ -208,7 +208,17 @@ impl Changes {
         let tail = |count| subjects[subjects.len().saturating_sub(count)..].join("\n");
         // Never elide a reviewed upgrade warning. Only ordinary subjects are capped.
         let summary = if !highlights.is_empty() {
-            highlights.join("\n")
+            let notes = highlights.join("\n");
+            if self.commits.len() > 1 {
+                format!(
+                    "These notes describe individual commits. A change that keeps save states working \
+                     can ship alongside one that breaks them. Before updating, read the \
+                     [player upgrade guide]({WEB}/blob/{commit}/tools/package/PLAYER.md#coming-from-an-older-version) \
+                     or the [RetroArch instructions]({WEB}/blob/{commit}/crates/pinch64-libretro/README.md#install-the-cartridge-core-in-retroarch).\n\n{notes}"
+                )
+            } else {
+                notes
+            }
         } else if subjects.len() > 6 {
             format!(
                 "{}\n\n{} more entries are available in the full comparison.",
@@ -381,6 +391,24 @@ mod tests {
         interval(&[json!({"status":"ahead","base_commit":{"sha":B},
             "total_commits":rows.len(),"commits":rows})])
         .unwrap()
+    }
+
+    #[test]
+    fn a_single_highlight_cannot_speak_for_other_changes_in_the_upgrade() {
+        // A layout change without a highlight, then a compatible timing change.
+        let changes = noted(&["none", "Player save states still load."]);
+        let text = changes.notes("1.19.1").unwrap();
+        let summary = text.split_once("### What changed").unwrap().1;
+        let (before, _) = summary
+            .split_once("- Player save states still load.")
+            .unwrap();
+        assert!(before.contains("individual commits"), "{before}");
+        for path in [
+            "tools/package/PLAYER.md#coming-from-an-older-version",
+            "crates/pinch64-libretro/README.md#install-the-cartridge-core-in-retroarch",
+        ] {
+            assert!(before.contains(&format!("{WEB}/blob/{A}/{path}")));
+        }
     }
 
     #[test]

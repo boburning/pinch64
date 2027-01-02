@@ -28,7 +28,7 @@ pub use profile::{
 };
 
 pub use ffi::FrontendDevice;
-pub use field::CommandList;
+pub use field::{CommandList, Processor};
 pub use pending::PendingScanout;
 
 /// SHA-256 of the native sources the renderer was compiled from, after the
@@ -1005,32 +1005,77 @@ impl Rdp {
         unsafe { commands.enqueue(self.raw()) }
     }
 
-    /// Submits `commands` and `registers`, then scans out as
-    /// [`Self::scanout_pending`] does, all on a thread of this renderer, and
-    /// returns at once. Every other use of the renderer waits for that thread.
-    /// An error is reported by the picture and by each [`Self::rdram`] until a
-    /// rebuild. The picture is empty when VI shows nothing. Needs the
-    /// renderer's own device.
+    /// Runs `work` on a thread of this renderer and returns at once with the
+    /// picture of its [`Processor::scan_out`]. Every other use of the renderer
+    /// waits until `work` is done. Each [`Self::processor`] and [`Self::rdram`]
+    /// reports its error until a rebuild. A picture that it did not scan out
+    /// fails with [`RdpError::Internal`]. If `work` panics, that is its error,
+    /// and debug builds pass the panic on when this renderer is rebuilt or
+    /// dropped. The picture is empty when VI
+    /// shows nothing. Needs the renderer's own device.
     pub fn send_field(
         &mut self,
-        commands: CommandList,
-        registers: Vec<(ViRegister, u32)>,
+        work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
     ) -> Result<PendingScanout, RdpError> {
-        if self.frontend.is_some() {
-            return Err(RdpError::InvalidArgument);
-        }
-        // Waits for the field before this one.
-        let raw = self.raw();
-        self.sender.result()?;
-        self.forget_picture();
+        self.start_sending()?;
         let (picture, promise) = self.outstanding.promise();
-        // SAFETY: `raw` is live, and until the thread is done with it every
-        // use of it here, `Drop` included, waits in `Self::raw`.
-        unsafe { self.sender.send(raw, commands, registers, promise) }?;
+        self.send_work(Some(promise), work)?;
         Ok(picture)
     }
 
-    /// The native renderer, once no thread uses it for [`Self::send_field`].
+    /// As [`Self::send_field`], for drawing without a picture.
+    /// [`Processor::scan_out`] is an error there.
+    pub fn send_drawing(
+        &mut self,
+        work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
+    ) -> Result<(), RdpError> {
+        self.start_sending()?;
+        self.send_work(None, work)
+    }
+
+    fn start_sending(&mut self) -> Result<(), RdpError> {
+        if self.frontend.is_some() {
+            return Err(RdpError::InvalidArgument);
+        }
+        // Waits for the work before this.
+        self.sender.wait();
+        self.sender.result()?;
+        self.forget_picture();
+        Ok(())
+    }
+
+    /// Only after [`Self::start_sending`].
+    fn send_work(
+        &mut self,
+        picture: Option<pending::Promise>,
+        work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
+    ) -> Result<(), RdpError> {
+        // SAFETY: the renderer is live, and until the thread is done with it
+        // every use of it here, `Drop` included, waits in `Self::raw`. `work`
+        // cannot keep the processor.
+        let processor = unsafe { self.exclusive(picture) };
+        self.sender.send(Box::new(move || work(processor)))
+    }
+
+    /// This renderer for its caller, after the work of [`Self::send_field`] or
+    /// [`Self::send_drawing`].
+    pub fn processor(&mut self) -> Result<Processor<'_>, RdpError> {
+        self.sender.wait();
+        self.sender.result()?;
+        // SAFETY: no thread uses the renderer, and the borrow excludes others.
+        Ok(unsafe { self.exclusive(None) })
+    }
+
+    /// # Safety
+    ///
+    /// For `'a`, the renderer stays live and only the result uses it.
+    unsafe fn exclusive<'a>(&mut self, picture: Option<pending::Promise>) -> Processor<'a> {
+        // SAFETY: the caller's promise. The RDRAM belongs to this renderer, as
+        // does the picture.
+        unsafe { Processor::new(self.raw, self.rdram.ptr, self.rdram.layout.size(), picture) }
+    }
+
+    /// The native renderer, once its own thread has no work left.
     fn raw(&self) -> *mut ffi::Rdp {
         self.sender.wait();
         self.raw.as_ptr()
@@ -1040,19 +1085,7 @@ impl Rdp {
     /// order. Use [`RdramAccess::finish`] to publish host writes and check the
     /// result. Dropping the guard also attempts to publish the writes.
     pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
-        let raw = self.raw();
-        self.sender.result()?;
-        // SAFETY: `raw` is live.
-        check(unsafe { ffi::p64_rdp_begin_host_access(raw) })?;
-        // SAFETY: all renderer and coherency writes are retired, no command can be
-        // submitted while `&mut self` is borrowed, and the allocation is live.
-        let words = unsafe {
-            std::slice::from_raw_parts_mut(self.rdram.ptr.as_ptr(), self.rdram.layout.size())
-        };
-        Ok(RdramAccess {
-            words,
-            raw: Some(self.raw),
-        })
+        self.processor()?.into_rdram()
     }
 
     /// Retires all submitted work and copies hidden RDRAM in upstream's layout
@@ -1082,30 +1115,13 @@ impl Rdp {
     /// `offset` (the halfword at RDRAM byte `2 * offset`) into `out`. The range
     /// must lie within [`Rdp::hidden_rdram_len`].
     pub fn read_hidden_rdram(&mut self, offset: usize, out: &mut [u8]) -> Result<(), RdpError> {
-        self.check_hidden_range(offset, out.len())?;
-        // SAFETY: `raw` is live and `out` is valid for `out.len()` writes; the
-        // shim checks the range against its own size too.
-        check(unsafe {
-            ffi::p64_rdp_read_hidden_rdram(self.raw(), offset, out.as_mut_ptr(), out.len())
-        })
+        self.processor()?.read_hidden_rdram(offset, out)
     }
 
     /// Retires all submitted work and replaces the hidden RDRAM values from index
     /// `offset` with `values`. The range must lie within [`Rdp::hidden_rdram_len`].
     pub fn write_hidden_rdram(&mut self, offset: usize, values: &[u8]) -> Result<(), RdpError> {
-        self.check_hidden_range(offset, values.len())?;
-        // SAFETY: `raw` is live and `values` is valid for `values.len()` reads.
-        check(unsafe {
-            ffi::p64_rdp_write_hidden_rdram(self.raw(), offset, values.as_ptr(), values.len())
-        })
-    }
-
-    fn check_hidden_range(&self, offset: usize, len: usize) -> Result<(), RdpError> {
-        offset
-            .checked_add(len)
-            .filter(|&end| end <= self.hidden_rdram_len())
-            .map(|_| ())
-            .ok_or(RdpError::InvalidArgument)
+        self.processor()?.write_hidden_rdram(offset, values)
     }
 
     /// Retires all submitted work and copies TMEM in hardware byte order: index `b`
@@ -1114,11 +1130,7 @@ impl Rdp {
     /// loads leave odd lines with their 32-bit words swapped, and 32-bit and YUV
     /// loads split texels across the TMEM halves.
     pub fn tmem(&mut self) -> Result<Vec<u8>, RdpError> {
-        let mut words = vec![0; TMEM_BYTES];
-        // SAFETY: `raw` is live and `words` has exactly the TMEM size.
-        check(unsafe { ffi::p64_rdp_read_tmem(self.raw(), words.as_mut_ptr(), words.len()) })?;
-        // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
-        Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
+        self.processor()?.tmem()
     }
 
     /// Return whether the probe can run and how many copies it retired.
@@ -1345,8 +1357,9 @@ impl Rdp {
 
 impl Rdp {
     /// Scans out as [`Self::scanout`] does, into an image this renderer owns
-    /// instead of host memory, and submits the work to the queue. `None` when
-    /// VI shows nothing. The image replaces an undelivered previous one.
+    /// instead of host memory, and submits the work to the queue. A dark field
+    /// produces opaque black on a frontend device and `None` on an owned
+    /// device. The image replaces an undelivered previous one.
     pub fn scanout_image(&mut self) -> Result<Option<ScanoutImage>, RdpError> {
         self.forget_picture();
         let mut image = ffi::Image::default();
@@ -2005,6 +2018,17 @@ mod frontend_device_tests {
         assert!(reader.join().unwrap() == expected);
     }
 
+    fn send(
+        rdp: &mut Rdp,
+        commands: CommandList,
+        registers: Vec<(ViRegister, u32)>,
+    ) -> Result<PendingScanout, RdpError> {
+        rdp.send_field(move |mut processor| {
+            processor.submit(&commands)?;
+            processor.scan_out(&registers)
+        })
+    }
+
     #[test]
     fn a_sent_field_draws_and_shows_what_the_same_calls_do() {
         let mut called = Rdp::new(RDRAM_BASE_BYTES).unwrap();
@@ -2038,7 +2062,7 @@ mod frontend_device_tests {
             }
             let expected = called.scanout().unwrap();
             assert_eq!(expected.rgba.is_empty(), field == 4);
-            pictures.push((expected, sent.send_field(list, registers).unwrap()));
+            pictures.push((expected, send(&mut sent, list, registers).unwrap()));
             // Half of the fields meet a renderer that nothing waited for.
             if field % 2 == 0 {
                 assert!(sent.tmem().unwrap() == called.tmem().unwrap());
@@ -2061,18 +2085,76 @@ mod frontend_device_tests {
     }
 
     #[test]
+    fn a_sent_drawing_reaches_the_next_field() {
+        let mut called = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let mut sent = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        for rdp in [&mut called, &mut sent] {
+            draw_and_show(rdp);
+        }
+        let list = |color: u32| {
+            let mut list = CommandList::default();
+            list.command(&[0x3700_0000, color]).unwrap();
+            list.command(&[0x364f_c3bc, 0]).unwrap();
+            list
+        };
+        let before = called.scanout().unwrap();
+        called.submit(&list(0x1235_1235)).unwrap();
+        let drawing = list(0x1235_1235);
+        sent.send_drawing(move |mut processor| processor.submit(&drawing))
+            .unwrap();
+        let picture = send(&mut sent, CommandList::default(), Vec::new()).unwrap();
+        let expected = called.scanout().unwrap();
+        assert!(expected != before);
+        assert!(picture.finish().unwrap() == expected);
+        // It has no picture to scan out to, and the error stays.
+        sent.send_drawing(|mut processor| processor.scan_out(&[]))
+            .unwrap();
+        assert_eq!(sent.tmem().err(), Some(RdpError::InvalidArgument));
+    }
+
+    #[test]
     fn a_field_that_fails_stops_the_renderer_until_a_rebuild() {
         let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
         draw_and_show(&mut rdp);
-        let picture = rdp.send_field(CommandList::refused(), Vec::new()).unwrap();
-        assert_eq!(picture.finish(), Err(RdpError::InvalidArgument));
-        assert!(rdp.rdram().is_err());
-        assert!(rdp.send_field(CommandList::default(), Vec::new()).is_err());
+        let picture = send(&mut rdp, CommandList::refused(), Vec::new()).unwrap();
+        assert_eq!(picture.finish().err(), Some(RdpError::Internal));
+        assert_eq!(rdp.rdram().err(), Some(RdpError::InvalidArgument));
+        assert_eq!(rdp.tmem().err(), Some(RdpError::InvalidArgument));
+        assert!(send(&mut rdp, CommandList::default(), Vec::new()).is_err());
         let mut rdp = rdp.rebuild().unwrap();
         draw_and_show(&mut rdp);
         rdp.rdram().unwrap().finish().unwrap();
-        let picture = rdp.send_field(CommandList::default(), Vec::new()).unwrap();
+        let picture = send(&mut rdp, CommandList::default(), Vec::new()).unwrap();
         assert!(!picture.finish().unwrap().rgba.is_empty());
+        // Work can also fail behind its picture.
+        let picture = rdp
+            .send_field(|mut processor| {
+                processor.scan_out(&[])?;
+                processor.scan_out(&[])
+            })
+            .unwrap();
+        assert!(!picture.finish().unwrap().rgba.is_empty());
+        assert_eq!(rdp.tmem().err(), Some(RdpError::InvalidArgument));
+    }
+
+    #[test]
+    fn a_panic_on_the_thread_fails_its_field_and_reaches_debug_callers() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        for rebuild in [false, true] {
+            let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+            let picture = rdp.send_field(|_| panic!("a test of a panic")).unwrap();
+            assert_eq!(picture.finish().err(), Some(RdpError::Internal));
+            assert_eq!(rdp.tmem().err(), Some(RdpError::Internal));
+            let retired = catch_unwind(AssertUnwindSafe(|| {
+                if rebuild {
+                    rdp.rebuild().unwrap().tmem().unwrap();
+                } else {
+                    drop(rdp);
+                }
+            }));
+            assert_eq!(retired.is_err(), cfg!(debug_assertions));
+        }
     }
 
     #[test]
@@ -2080,7 +2162,7 @@ mod frontend_device_tests {
         let frontend = TestFrontend::new().unwrap();
         let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
         assert_eq!(
-            rdp.send_field(CommandList::default(), Vec::new()).err(),
+            send(&mut rdp, CommandList::default(), Vec::new()).err(),
             Some(RdpError::InvalidArgument)
         );
     }
@@ -2279,11 +2361,40 @@ mod frontend_device_tests {
     }
 
     #[test]
+    fn a_blank_field_clears_the_delivered_picture() {
+        let frontend = TestFrontend::new().unwrap();
+        let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
+        draw_and_show(&mut rdp);
+        rdp.scanout_image().unwrap();
+        let visible = rdp.deliver_image().unwrap();
+        let mut previous = rdp.retain_delivered_image().unwrap();
+
+        rdp.set_vi_register(ViRegister::Control, 0).unwrap();
+        rdp.scanout_image().unwrap();
+        rdp.scanout_image().unwrap();
+        let blank = rdp.deliver_image().expect("replace the visible picture");
+        let mut held = rdp.retain_delivered_image().unwrap();
+        assert_eq!(rdp.scanout_image().unwrap(), Some(blank));
+        assert!(
+            TestFrontend::read_retained_image(&mut held, &blank)
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255])
+        );
+        assert!(
+            TestFrontend::read_retained_image(&mut previous, &visible)
+                .iter()
+                .any(|p| p[..3] != [0; 3])
+        );
+    }
+
+    #[test]
     fn a_delivered_scanout_image_is_handed_over_once() {
         let frontend = TestFrontend::new().unwrap();
         let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
-        // VI_CTRL type 0 shows nothing.
-        assert_eq!(rdp.scanout_image().unwrap(), None);
+        // A frontend can still be showing a picture from a previous timeline.
+        let dark = rdp.scanout_image().unwrap().unwrap();
+        assert_eq!((dark.width, dark.height), (320, 240));
+        assert_eq!(rdp.deliver_image(), Some(dark));
         assert_eq!(rdp.deliver_image(), None);
 
         draw_and_show(&mut rdp);

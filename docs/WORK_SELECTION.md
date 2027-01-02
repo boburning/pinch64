@@ -7,7 +7,9 @@ Live issue labels own operational ordering. Edit them in
 on the issue; these are the same GitHub values. Routine changes need no
 documentation PR, snapshot refresh, runner restart or additional workflow.
 Milestones describe scope; `optional` describes release obligations. Neither
-orders execution.
+orders execution. Beta is a later release designation under the
+[owner's investment decision](DECISIONS.md#january-1-2027-investment-priority-and-release-designation),
+not an active development objective or a prerequisite for other work.
 
 ## Owner controls
 
@@ -89,12 +91,27 @@ read the current acceptance and relevant parent decision. Establish:
 3. Actual host, hardware, inputs, permissions and tools for that action, including
    the independent review and verification it needs.
 
+Use the strategic parent's current checkpoint to identify what the action could
+change: a useful capability, an important decision or uncertainty, reusable program
+understanding, or the work needed to support another game. Exploration does not
+need to prove its benefit before it starts. Supporting work should name the current
+consumer or demonstrated failure it serves; packaging, UI, CI and cleanup do not
+gain precedence merely because they were once described as necessary before beta.
+These considerations guide selection within the live ordering, without a score,
+fixed effort share or additional approval.
+
 A dated Project observation or status-request label cannot establish ownership.
 A broad parent directs work to a concrete slice; its importance does not authorize
 all its subsections. Research can be Ready with a good question and experiment,
 even when the implementation approach is unknown. Backlog, blocked, owner-decision,
 review and verification work keep their distinct next actions in the existing
 issue and claim, under the [delivery-status contract](DEVELOPMENT.md#work-tracking-and-integration).
+
+Before treating a strategic issue as device-blocked, check whether a disjoint cloud
+action can usefully advance the same question: investigate a cause, prepare a
+candidate or matched workload, review a result, or remove a concrete dependency.
+Name the observation that still needs the device; cloud evidence cannot replace it.
+Respect existing claims and avoid speculative infrastructure without a consumer.
 
 If a candidate cannot advance, state why and continue without changing its
 priority. For example, after confirming that its remaining action needs an
@@ -122,6 +139,12 @@ valid public claim takes it; later claimants release or agree a disjoint slice.
 Comment IDs break ties. Existing ownership and accepted handoffs take precedence.
 Check scope across issues and respect shared hardware, independent review and
 integration capacity. Do not impose a permanent global runner limit.
+
+Keep long-lived strategic parents useful through their existing current-work
+editor: summarize the current result, the next consequential question, active
+owners and available actions, linking the detailed evidence. Distinguish useful
+cloud actions from device observations still needed. Retain prior results as
+history instead of requiring each new runner to reconstruct the thread.
 
 If no valuable action is executable, consider specification, review, verification
 or decision preparation that unblocks the highest-priority outcome. If none is
@@ -197,7 +220,12 @@ procedure can change it.
 
 At a checkpoint summarize on the issue what was kept or ruled out and why,
 measured benefit, remaining gap and known cause, likely cost to close it
-and whether continuing is worthwhile. Inside the delegated budget an agent
+and whether continuing is worthwhile. Use that same checkpoint to ask whether
+the actual work is advancing the investment direction: what capability or
+decision changed, what can be reused, and what repeated effort remains. Redirect
+the next slice when supporting work or easy closures have displaced the important
+question. Use existing issue evidence; add no reporting cadence or dashboard.
+Inside the delegated budget an agent
 may revise exploratory methods and its own checkpoints prospectively, even
 after a miss. Record the original result, next test and why it could help.
 Exhausting the budget stops spending until authorized. It says nothing

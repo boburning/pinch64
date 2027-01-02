@@ -441,7 +441,7 @@ from a register being reserved or write-only.
 
 | Access | Console evidence and remaining limit |
 | --- | --- |
-| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Unknown instruction data or bus arbitration. Data-only replies do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
+| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Busy PI fetch admission and retry are unmodeled. Data-only replies elsewhere do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
 | Cached data miss without a readable line, dirty eviction without a writable line, cached chip-register store, LL/LLD/SC/SCD or reverse-endian transfer outside eligible RAM | [Documented](#translation-caches-and-reservations) RAM fills, writebacks, reservation and lane selection. Unknown device side effects, atomicity and line data elsewhere. |
 | LD/SD, LDL/LDR/SDL/SDR and partial transfers beyond the [supported RAM and device lanes](#direct-cartridge-execution-test), including a second word outside RAM | Unknown beat selection or reply. Word and narrow accesses can reach different devices. A word result alone cannot supply the other lanes. |
 | [MI](#mi-and-dpc) MODE EBUS commands, Upper on uncovered RAM or chip loads, Upper with Repeat merge stores, Repeat on instruction transfers, unanswered misses, unsupported register or row spans and unbacked second words | Documented EBUS accesses the ninth bits. Their transfer rules are missing. Measured inconsistent Repeat fills and unknown consumption or lane routing outside the linked probes. |
@@ -946,11 +946,19 @@ cartridge is
 [like LH and LB](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cart_memory/mod.rs)
 and measures SWL and SWR as
 [one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
-Partial stores to these targets and the start of LWR are inferred from those
-and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
+[Accu64 PRL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#pi-cpu-rom-read-starting-halfword)
+confirms both load starts through console data and the drained PI cursor.
+Partial stores to these targets remain inferred. Pinned ares reads the aligned word for LWL, so it
 differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
-outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing
-unsupported boundary outside RAM. Cached merge loads see the selected
+outside RDRAM still stop. Uncached SDL and SDR also reach SP local memory
+with ordinary MI settings. [Accu64 SLL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#sll1-cpu-store-lanes-in-halted-sp-memory)
+observed both banks through direct and uncached TLB aliases on a halted SP.
+A full mask behaves like SD and preserves the second word. A partial mask
+writes the whole shifted word at each selected address, including both
+words for SDL offsets 1–3 and SDR offsets 4–6. The model reuses ordinary
+word stores at one retirement. The probe does not resolve individual
+beat timing or races with a running RSP. Other SDL/SDR targets outside
+RAM and LDL/LDR outside RAM remain unsupported. Cached merge loads see the selected
 bytes from the data cache. Cached stores merge into the selected line and
 mark it dirty. Uncached RDRAM sees the prior bytes until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
@@ -1798,9 +1806,21 @@ which returns the latch through the usual CPU lanes and clears IO_BUSY,
 or until the nominal transfer expires. The reference uses the programmed
 domain address, pulse and release clocks for two halfwords. The ROM bytes
 remain immutable. Competing PI register writes while IO_BUSY set ERROR.
-The DMA reset command clears ERROR without consuming the ROM latch.
+A backed ROM data load while a ROM write or ROM-to-RDRAM DMA owns PI sets
+ERROR and takes the latched bus word. A DMA continues with its own
+cursor. [Accu64 PBA1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/timing-state.md#pba1-cartridge-reads-against-occupied-pi)
+observed the posted word and the previously read header respectively
+on two direct SummerCart64 orders. Narrow and merge loads use the
+same PI word request by inference. The model groups posted writes to
+unpopulated ROM space with read-only ROM writes because both drive the
+same latch without a device effect. Later DMA buffers use the
+existing latch model below. The DMA reset command clears ERROR without
+consuming the ROM latch.
 ROM fetches with a pending write, ROM doubleword reads and ROM stores
-during DMA stop before effects. The aperture and deadline model do not
+during DMA stop before effects. PBA1 also observed a posted word as
+an opcode in an early busy window. The model lacks this fetch behavior
+and the measured transition between latch and ROM replies.
+The aperture and deadline model do not
 qualify physical CPU stalls or combined bus arbitration. See
 [pinned Nemu ROM write probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs).
 
@@ -2473,7 +2493,7 @@ at the top of IMEM and stores to it while its RSP stage runs, as in the
 [N-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
 The pinned [ares bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
 also serves CPU local memory without checking HALT. Cached accesses,
-doubleword reads, doubleword merges, any RSP fetch buffering of IMEM
+doubleword reads (including LDL/LDR), any RSP fetch buffering of IMEM
 and same-cycle bank arbitration remain outside the covered behavior.
 
 The CPU accesses implemented SP DMA, status and semaphore registers
@@ -5949,7 +5969,13 @@ does not sample input. Clearing bit 6 allows a later read to use the same
 offset without configuring again. See the SM5 [channel transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L641-L658)
 and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L734-L755).
 The reference models the frame and RD64B completion. Wire pulse duration,
-device-specific reset effects and send-only transfers remain uncovered.
+device-specific reset effects and send-only transfers to connected
+devices remain uncovered. On an empty controller port a send-only
+packet clears both RX flags and leaves the next packet intact. This
+assumes successful transmission. The [SM5 transfer loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L658-L705)
+skips receive-error polling for a zero count. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181)
+sets bit 7 even then. The firmware model is the basis here, pending
+a console measurement.
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
@@ -5972,6 +5998,14 @@ above the single SRAM bank reads as zero and ignores writes with the ordinary
 CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue.
+
+A controller also accepts a write of 1–31 data bytes. The reply follows
+the transmitted prefix. It is zero, or 0xff when the accessory is absent,
+still awaiting identification or addressed with a bad CRC. A Controller
+Pak changes only the transmitted bytes of the addressed block. This follows
+the [ares controller model](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L264-L348).
+Short writes have no console measurement here and retain the fallback
+timing below.
 
 On the timed path, a frame whose only active channel is one accessory
 read (`02`, 3/33 bytes) or write (`03`, 35/1 bytes) to a connected
@@ -6903,11 +6937,16 @@ a field dark: it then finishes as an empty picture, which clears the screen
 in its turn. The UI takes only completed pixels.
 
 Such a session also doesn't wait for the field's last drawing. At the field
-start it takes the output that the machine still defers
-(`Machine::send_rdp_output`) and gives the commands, the VI registers and the
-scanout to [a thread of the renderer](../crates/pinch64-rdp/src/field.rs),
-because paraLLEl-RDP returns from a scanout only after its command thread has
-prepared all earlier drawing. The guest runs on. The commands have read their
+start it copies the pages that the machine reports as written, takes the output
+that the machine still defers (`Machine::send_rdp_output`) and gives both, with
+the VI registers, to [a thread of the renderer](../crates/pinch64-rdp/src/field.rs).
+That thread compares the pages and uploads what changed, prepares and submits
+the commands and scans out. paraLLEl-RDP returns from a scanout only after its
+command thread has prepared all earlier drawing. The thread then waits for the
+GPU, reads back what the commands can have written and finds what changed.
+Until the publication it alone has the host's copies of RDRAM and hidden RDRAM.
+Only the copy at the field start and the publication itself need the machine,
+so the guest runs on. The commands have read their
 textures from the renderer's own RDRAM, which guest writes reach only at the
 next upload, so the machine now guards only the pages and ranges that they
 write. The host publishes them before any other use of the renderer: at the
@@ -6920,10 +6959,16 @@ still in progress, a snapshot, a restore and cheats first wait for it, and
 another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
 error on the renderer's thread halts the session at the publication.
 
+Between field starts, a guest about to change what deferred commands load
+needs only that they were taken with the memory as it is. Such a session then
+gives them to the same thread without a scanout, and the access goes on. Games
+that rewrite a texture for every picture would otherwise wait there for the
+drawing. A frontend's device still waits.
+
 On a frontend's device the session does the same for every field with a
 picture. Only the thread that runs requests may use the frontend's queue, so
-it submits the commands and the scanout itself, and only the wait for the GPU
-moves to the publication. Without imported RDRAM, the renderer's mirror is
+it does the thread's work itself: all but the wait for the GPU and the readback
+at the field start, and those at the publication. Without imported RDRAM, the renderer's mirror is
 read back after each submission, so there the field start still waits.
 Skipped pictures publish at the field start, and on a private device so do
 sessions without a picture reader.
@@ -7245,7 +7290,10 @@ what the data cache would not have written back yet, or what the CPU changed
 since the time that the RSP has reached, an instruction and a line fill have
 fixed costs, and the RSP and the devices catch up with the CPU at the end of
 slices of up to 3,072 ticks, or before any instruction that they could
-notice.
+notice. While neither the RSP nor the RDP has work, a slice can take 24,576
+ticks and pass most video lines. An instruction that could start such work
+ends it. Sound samples due in it are read from RDRAM when it ends, so they can
+show what the CPU or a transfer wrote up to 262 microseconds after them.
 
 Instruction results are the exact ones, apart from the FPU Inexact flag: an
 instruction that the fast engine does not run takes the exact engine's own

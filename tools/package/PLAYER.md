@@ -34,8 +34,9 @@ If something doesn't start, see [what you need](#what-you-need) and
 
 ## Coming from an older version
 
-Save in the game before you update. This version can't load save states from
-Preview 24 or earlier. [Keep progress safe](#keep-progress-safe) has the details.
+Save in the game before you update. This version can't load save states
+or Continue points from Preview 25 or earlier. To watch a Preview 25 movie,
+use Preview 25. [Keep progress safe](#keep-progress-safe) has the details.
 
 Your saves and settings are in a folder called the profile. Close the player
 and back up that whole folder before you start another version, and keep your
@@ -223,9 +224,15 @@ a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
 Save in the game before you upgrade. **This version can't load save states
-from Preview 24 or earlier.** The layout of the saved console state has changed.
+or Continue points from Preview 25 or earlier.** The layout of the saved
+console state has changed.
 Keep the old version's executable and a full copy of its stopped profile if you
-rely on those states. Ordinary in-game saves are separate.
+rely on those states or movies. Ordinary in-game saves are separate.
+
+If any recent game remembers a Transfer Pak, even an empty one, Preview 25
+can't read the recent games list. Open the game file directly or return to
+the newer player to use that list. Keep the profile folder intact.
+
 Versions can load states from other builds with the same layout, but
 there is no promise that every state will load. If the new version refuses an
 old state or stops offering **Continue where you left off**, use the game's
@@ -341,8 +348,8 @@ The end of this guide says what to include.
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
 - **Playing over a network.** The tests use one computer or a simulated
-  network, not two real computers. Games still run the slower, older way
-  there, so a game can be slower with another player than alone.
+  network, not two real computers. Online games use the same engine as solo
+  play. A slow computer or connection can hold up everyone in the room.
 
 ## If the player won't start
 

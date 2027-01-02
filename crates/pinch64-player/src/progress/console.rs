@@ -110,6 +110,30 @@ mod tests {
     }
 
     #[test]
+    fn seeded_reader_wrong_console_records_stay_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let game = [7; 32];
+        let path = paths(profile, game).unwrap().data;
+        let choices = ConsoleChoices::default();
+        let good = record(game, choices);
+        for sample in crate::reader_cases::samples() {
+            let mut swapped = good.clone();
+            swapped.swap(sample % 6, 7 + sample % 32);
+            for bytes in [
+                swapped,
+                good[..sample % good.len()].to_vec(),
+                good.repeat(2),
+            ] {
+                fs::write(&path, &bytes).unwrap();
+                assert!(load(profile, game).is_err());
+                assert!(save(profile, game, choices, choices).is_err());
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
     fn console_settings_bind_the_game_and_refuse_stale_or_damaged_records() {
         let temp = tempfile::tempdir().unwrap();
         let profile = temp.path();

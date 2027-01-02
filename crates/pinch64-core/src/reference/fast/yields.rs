@@ -5,9 +5,10 @@
 //! The operating system saves the thread, finds it next in the queue, loads it
 //! again and returns to it, thousands of times a field. A burst can pass
 //! rounds of its own ([`super::burst`]), but this one takes exact steps for
-//! the COP0 registers, MI's interrupt mask and ERET.
+//! stores to MI's interrupt mask and some moves of COP0 registers.
 //!
-//! So this looks at the machine after an ERET. A round leads back to the same
+//! So this looks at the machine after an ERET, which also takes an exact step
+//! while rounds are followed or about to be. A round leads back to the same
 //! PC and repeats if it changed nothing that it can read, met no device and
 //! took only the steps that [`repeats`] names. Then every later round does the
 //! same up to the next edge of a device, the timer or the request, and passes
@@ -16,8 +17,8 @@
 //! A running RSP goes ahead for this, and rounds pass up to the first word that
 //! could be noticed. The round that meets it runs. What repeats after it is the
 //! same as before, unless the word wrote or drew over memory that a round
-//! reads. A round that fills no line and creates none reads only lines that the
-//! caches hold.
+//! reads. A round that fills no line, creates none and runs no word from outside
+//! them reads only lines that the caches hold.
 
 use std::ops::Range;
 
@@ -47,7 +48,7 @@ pub(crate) struct Yields {
     /// ERETs that can still lead elsewhere, or back with a change.
     tries: u32,
     /// When to follow another PC, and how long to wait after that one fails.
-    due: u64,
+    pub(super) due: u64,
     pause: u64,
     gpr: [u64; 32],
     kept: Option<Box<Kept>>,
@@ -183,6 +184,12 @@ impl Yields {
         &self.written
     }
 
+    /// For how long an ERET needs no look at the machine, if at all.
+    pub(super) fn ignores_returns_for(&self, now: u64) -> Option<u64> {
+        let time = self.due.checked_sub(now)?;
+        (time != 0 && !self.follows()).then_some(time)
+    }
+
     pub(super) fn follows(&self) -> bool {
         self.pc != Self::NOWHERE
     }
@@ -247,7 +254,7 @@ pub(super) fn repeats(word: u32, gpr: &[u64; 32]) -> bool {
                     && matches!(word >> 11 & 31, 12 | 14)
         }
         0x11 => true,
-        0x23 | 0x2b => super::names_interrupt_mask(word, gpr),
+        0x23 | 0x2b => super::burst::names_interrupt_mask(word, gpr),
         _ => false,
     }
 }
@@ -493,8 +500,9 @@ impl Machine {
             && pages(&kept.written)
                 .all(|page| page.end <= playing.start || playing.end <= page.start);
         let now = self.cpu.time.ticks();
+        let rests = self.rcp_rests(self.cpu.time);
         let mut edge = self
-            .slice_edge(self.cpu.time)
+            .slice_edge(self.cpu.time, rests)
             .min(request.event_at.map_or(u64::MAX, GuestTime::ticks));
         if !passes_samples {
             edge = edge.min(self.device_deadlines.idle);

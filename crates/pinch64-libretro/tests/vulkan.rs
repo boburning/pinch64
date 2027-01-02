@@ -461,7 +461,7 @@ unsafe extern "C" fn input(_: c_uint, _: c_uint, _: c_uint, _: c_uint) -> i16 {
 /// list and shows it with an NTSC VI (formats as in pinch64-host's restore
 /// tests). It either blanks the VI after a number of visible fields or
 /// keeps the AI queue fed with two stereo samples so the fields pass audio.
-fn image(blank_after: Option<u16>) -> Vec<u8> {
+fn image(blank_after: Option<(u16, u16)>) -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const LIST: u32 = 0x900;
     const PCM: u32 = 0xa00;
@@ -493,7 +493,7 @@ fn image(blank_after: Option<u16>) -> Vec<u8> {
     ] {
         store(&mut code, register, value);
     }
-    if let Some(fields) = blank_after {
+    if let Some((fields, register)) = blank_after {
         // Bit 8 of VI_CURRENT rises once per field, after visible scanout
         // has begun. Wait for its rise and fall before counting each field.
         code.extend([
@@ -509,8 +509,8 @@ fn image(blank_after: Option<u16>) -> Vec<u8> {
             0x254a_ffff, // addiu t2, t2, -1
             0x1540_fff6, // bnez t2, high
             0,
-            0xad00_0000, // sw zero, VI_CONTROL
-            0x1000_ffff, // idle: b idle
+            0xad00_0000 | u32::from(register), // sw zero, register(t0)
+            0x1000_ffff,                       // idle: b idle
             0,
         ]);
     } else {
@@ -780,7 +780,7 @@ fn context_reset() {
 
 fn hardware_images(frames: &[Frame]) -> Vec<(u64, u64, u32)> {
     let images = std::mem::take(&mut frontend().images);
-    // Blank fields before the guest programs VI are dupes.
+    // Runs without a usable device can be dupes.
     let hardware = frames.iter().filter(|&&frame| frame != Frame::Dupe);
     assert!(
         hardware
@@ -1191,11 +1191,58 @@ fn repeated_device_negotiation_abandons_the_old_context() {
 }
 
 #[test]
+fn a_blank_field_clears_the_software_picture() {
+    static LIT: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    unsafe extern "C" fn capture(data: *const c_void, _: u32, height: u32, pitch: usize) {
+        if !data.is_null() && data as usize != HW_FRAME_BUFFER_VALID {
+            // SAFETY: the core supplies height tightly packed XRGB8888 rows for this call.
+            let pixels = unsafe {
+                std::slice::from_raw_parts(data.cast::<u32>(), pitch / 4 * height as usize)
+            };
+            LIT.lock()
+                .unwrap()
+                .push(pixels.iter().any(|p| p & 0xffffff != 0));
+        }
+    }
+
+    // Zero VI_H_START. Fields keep starting with no visible area.
+    let core = Core::load_rom(Some(0), false, &image(Some((8, 0x24))));
+    // SAFETY: the callback remains valid through unload.
+    unsafe { retro_set_video_refresh(Some(capture)) };
+    core.run(16);
+    let lit = LIT.lock().unwrap();
+    assert_eq!(lit.len(), 16);
+    assert!(lit.contains(&true));
+    assert_eq!(lit.last(), Some(&false));
+}
+
+#[test]
+fn a_dark_field_after_restore_replaces_the_frontends_image() {
+    let core = Core::load_rom(Some(1), true, &image(Some((8, 0x24))));
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    let early = serialize();
+    let frames = core.run(16);
+    assert!(frames.contains(&Frame::Hardware(640, 240)));
+    assert_eq!(frames.last(), Some(&Frame::Hardware(320, 240)));
+    let dark = serialize();
+
+    assert!(unserialize(&early));
+    assert!(core.run(4).contains(&Frame::Hardware(640, 240)));
+    assert!(unserialize(&dark));
+    frontend().images.clear();
+    assert_eq!(core.run(1), [Frame::Hardware(320, 240)]);
+    assert_eq!(frontend().images.len(), 1);
+    instance.destroy_context();
+}
+
+#[test]
 fn presentations_wait_for_the_current_sparse_sync_index() {
     const INITIAL_MASK: u32 = (1 << 3) | (1 << 11) | (1 << 17) | (1 << 29);
     const CHANGED_MASK: u32 = (1 << 5) | (1 << 11) | (1 << 31);
 
-    let core = Core::load_rom(Some(1), true, &image(Some(8)));
+    let core = Core::load_rom(Some(1), true, &image(Some((8, 0))));
     let mut instance = Instance::new();
     {
         let mut frontend = frontend();
@@ -1274,7 +1321,7 @@ fn presentations_wait_for_the_current_sparse_sync_index() {
     assert_ne!(high, shared);
     assert_ne!(shared, last);
 
-    // Blanking VI leaves no new scanout. The same image is handed off
+    // Zero VI_CONTROL stops field starts. The same image is handed off
     // under different sync indices, and each handoff still needs a wait.
     assert_eq!(run(CHANGED_MASK, 31), Some(last));
     assert_eq!(run(CHANGED_MASK, 11), Some(last));
@@ -1733,4 +1780,63 @@ fn a_state_rebuilds_the_renderer_on_the_frontend_device() {
 
     instance.destroy_context();
     drop(core);
+}
+
+#[test]
+fn a_live_pak_removal_survives_a_run_without_a_vulkan_context() {
+    // Signal the change for one run only. The slot starts with the legacy
+    // Controller Pak because the ordinary test frontend supplies no options.
+    unsafe extern "C" fn remove_pak(command: c_uint, data: *mut c_void) -> bool {
+        const GET_VARIABLE: c_uint = 15;
+        const GET_VARIABLE_UPDATE: c_uint = 17;
+        #[repr(C)]
+        struct Variable {
+            key: *const c_char,
+            value: *const c_char,
+        }
+        // SAFETY: the core passes a writable bool or retro_variable with a
+        // NUL-terminated key. Forward all other queries unchanged.
+        unsafe {
+            match command {
+                GET_VARIABLE_UPDATE => {
+                    *data.cast::<bool>() = true;
+                    true
+                }
+                GET_VARIABLE => {
+                    let variable = &mut *data.cast::<Variable>();
+                    if std::ffi::CStr::from_ptr(variable.key) != c"pinch64_pak1" {
+                        return false;
+                    }
+                    variable.value = c"none".as_ptr();
+                    true
+                }
+                _ => environment(command, data),
+            }
+        }
+    }
+
+    let core = Core::load(Some(1), true);
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    core.run(4);
+    let with_card = serialize();
+    assert!(unserialize(&with_card));
+    instance.destroy_context();
+    let paused = serialize();
+    // SAFETY: both callbacks implement the test frontend's ABI.
+    unsafe { retro_set_environment(Some(remove_pak)) };
+    assert_eq!(core.run(1), [Frame::Dupe]);
+    // SAFETY: restore the usual callback with no further updates.
+    unsafe { retro_set_environment(Some(environment)) };
+    assert_eq!(core.run(1), [Frame::Dupe]);
+    assert!(serialize() == paused, "the detached guest must not advance");
+    instance.negotiate();
+    context_reset();
+    core.run(1);
+    let resumed = serialize();
+    assert!(unserialize(&resumed));
+    // A port 1 Controller Pak state cannot load into an empty slot.
+    assert!(!unserialize(&with_card), "the card should have come out");
+    instance.destroy_context();
 }

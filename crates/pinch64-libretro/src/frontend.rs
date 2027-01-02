@@ -2609,6 +2609,13 @@ pub unsafe extern "C" fn retro_run() {
             }
             #[cfg(feature = "rdp")]
             Some(Content::Cartridge(cartridge)) if cartridge.awaiting_context() => {
+                // GET_VARIABLE_UPDATE may only report this change once. Keep
+                // the latest request for the usual slot and SI checks before
+                // the next guest field, without touching the paused machine.
+                if let Some(requested) = updated_paks {
+                    cartridge.pending_paks = requested;
+                    cartridge.report_paks = true;
+                }
                 // The renderer waits for the frontend's next Vulkan context;
                 // the frontend gets dupes, never software frames.
                 hardware = cartridge.hardware_context;
@@ -2636,8 +2643,12 @@ pub unsafe extern "C" fn retro_run() {
                         || before != cartridge.pak
                         || pak_notice.is_some())
                 {
-                    // A settled report without an option change has no request.
-                    let requested = (!settled || updated_paks.is_some()).then_some(requested);
+                    // A request can predate this run if the frontend sent it
+                    // while rebuilding its Vulkan context.
+                    let requested = (!settled
+                        || updated_paks.is_some()
+                        || requested.iter().any(Option::is_some))
+                    .then_some(requested);
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
                 }
                 // RetroPad already combines the frontend's input devices.
@@ -2898,11 +2909,7 @@ pub unsafe extern "C" fn retro_run() {
             // No accepted scanout since load, reset or restore. Publish black
             // through the usual buffers: a frontend may still hold a pointer
             // from the previous timeline, even across a successful restore.
-            let pixels = (BASE_WIDTH * BASE_HEIGHT) as usize;
-            reserve(pixels, &mut state.pending, &mut state.retired);
-            state.pending.clear();
-            state.pending.resize(pixels, 0);
-            Some((BASE_WIDTH as u16, BASE_HEIGHT as u16))
+            Some(black_frame(&mut state.pending, &mut state.retired))
         });
         if let Some(size) = frame {
             std::mem::swap(&mut state.pending, &mut state.shown);
@@ -2927,6 +2934,14 @@ pub unsafe extern "C" fn retro_run() {
         };
     }
     frontend().shown = shown;
+}
+
+fn black_frame(pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) -> (u16, u16) {
+    let pixels = (BASE_WIDTH * BASE_HEIGHT) as usize;
+    reserve(pixels, pending, retired);
+    pending.clear();
+    pending.resize(pixels, 0);
+    (BASE_WIDTH as u16, BASE_HEIGHT as u16)
 }
 
 /// Convert a scanout into `pending`. An allocation too small for it is moved
@@ -2954,16 +2969,18 @@ fn reserve(pixels: usize, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
 /// The renderer's scanout of the field start a cartridge request just
 /// reached, converted into `pending` as XRGB8888, and its size.
 ///
-/// Interim (#33): the renderer is a headless Vulkan device this core owns,
-/// and its image reaches the frontend through the software `video_refresh`.
-/// M3-06 replaces this with rendering on the frontend's negotiated device.
+/// On the software path a completed dark field replaces the previous
+/// picture. Only a missing scanout leaves the previous picture in place.
 #[cfg(feature = "rdp")]
 fn cartridge_frame(
     session: &CartridgeSession,
     pending: &mut Vec<u32>,
     retired: &mut Vec<Vec<u32>>,
 ) -> Option<(u16, u16)> {
-    let frame = session.frame().filter(|frame| frame.width > 0)?;
+    let frame = session.frame()?;
+    if frame.width == 0 {
+        return Some(black_frame(pending, retired));
+    }
     let size = (
         u16::try_from(frame.width).ok()?,
         u16::try_from(frame.height).ok()?,
@@ -4630,13 +4647,13 @@ mod tests {
         assert_eq!(timing_report(Exact, Exact), "exact v1");
         assert_eq!(
             timing_report(Fast, Exact),
-            "fast v7 requested, exact v1 active"
+            "fast v8 requested, exact v1 active"
         );
-        assert_eq!(timing_report(Fast, Fast), "fast v7");
+        assert_eq!(timing_report(Fast, Fast), "fast v8");
         // A state of the other engine, before the next run.
         assert_eq!(
             timing_report(Exact, Fast),
-            "exact v1 requested, fast v7 active"
+            "exact v1 requested, fast v8 active"
         );
     }
 
@@ -4739,7 +4756,7 @@ mod tests {
         // The first restore, retry and load after reset must each report.
         // The repeat and refusal add no success message.
         let expected = if FAST_ENGINE {
-            "fast v7 requested, exact v1 active"
+            "fast v8 requested, exact v1 active"
         } else {
             "exact v1"
         };
@@ -4756,7 +4773,7 @@ mod tests {
             .collect();
         assert_eq!(counts, [1, 1, 1, 2, 3], "{lines:?}");
         let before = format!("Pinch64: loaded state, timing {expected}\n");
-        let running = if FAST_ENGINE { "fast v7" } else { "exact v1" };
+        let running = if FAST_ENGINE { "fast v8" } else { "exact v1" };
         let after = format!("Pinch64: loaded state, timing {running}\n");
         assert_eq!(loads, [&before, &before, &before, &after]);
     }

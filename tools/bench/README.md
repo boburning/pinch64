@@ -1199,7 +1199,7 @@ functions and the relocation fields above. It compiles functions wholly
 inside KSEG0, the KSEG1 alias of possible RDRAM (`a0000000` through
 `a07fffff`), or TLB space (below `80000000` or from `c0000000`).
 Direct entries check installed memory and read permissions through the
-actual segment. Fast 7 charges the same instruction line fills through
+actual segment. Fast 8 charges the same instruction line fills through
 either alias. Exact steps retain their bus costs.
 The JSON `functions` and `words` totals include all three kinds and
 `mapped_functions` counts the TLB kind. When `left_out` is nonzero,
@@ -1214,7 +1214,7 @@ function can span several entries. Two variants count separately in the input to
 an entry when the entire part has the same address, words and relocation masks.
 
 The version subdirectory identifies the generator, flags, headers, timing
-profile and Clang version output. Its `profile` records `fast 7`, the same
+profile and Clang version output. Its `profile` records `fast 8`, the same
 name and version as the interpreted machine. The `index` lists the SHA-256
 of the complete plan and then the library names without extensions. Each
 `.functions` file records the version, the words for each exported function in order
@@ -1603,14 +1603,14 @@ uneven stops, independently computed answers and the complete recording.
 
 A shallow plan can leave functions out. The
 [omitted callee](../../research/pinch64-hybrid/src/cartridge_tests/functions/fallback.rs)
-runs in the same Fast v7 machine. Its arithmetic runs in the interpreter
+runs in the same Fast v8 machine. Its arithmetic runs in the interpreter
 and a device read takes a reference step. A timer armed by the caller
 can fire in the callee. The guest handler changes the MI masks before
 the read, then the callee returns to generated code. Check the actual
 retirement paths on both sides, the ordered recording, device-free
 replay and continuation from a checkpoint with the timer armed.
 
-Fast v7 sees a guest store to code immediately. If the callee changes
+Fast v8 sees a guest store to code immediately. If the callee changes
 the next target, the old part must fail its word check even after a
 successful earlier call. An unsupported word still stops at that word.
 This fallback neither changes timing profiles nor transfers state to
@@ -1890,7 +1890,7 @@ Call `CartridgeCpu::start_bus_log` with a private writer. The first
 segment starts at takeover or immediately on an active CPU. It contains
 CPU state and all installed RDRAM. **Treat the entire stream as private
 guest data.** Keep it, the identity and any traces outside Git. Use
-trusted inputs from the same build. Recording covers the Fast v7
+trusted inputs from the same build. Recording covers the Fast v8
 profile after takeover. Use `Engine::Fast.timing_profile()` for its costs.
 The stream omits the exact boot interval.
 
@@ -2301,7 +2301,7 @@ byte order or repeat `--derived-image` with the original derived bytes.
 ```
 
 The builder checks the bytes against the separate report, including the
-runtime source identity. It requires Fast v7 with the recorded costs and
+runtime source identity. It requires Fast v8 with the recorded costs and
 100% drawing. It rebuilds the original map, regenerates the plan and
 compares both byte digests. Keep the seed recipe yourself. Different
 recipes can produce identical bytes. These checks cannot authenticate
@@ -2362,7 +2362,7 @@ word after 64 occurrences. Two or three files are the intended use.
 
 For the public check on Linux x86-64, use a one-field exact recording
 to build the seed and a two-field exact recording as a fixed route. On
-the same cartridge the Fast v7 research run reaches a new indirect call.
+the same cartridge the Fast v8 research run reaches a new indirect call.
 The check isolates its new function, executes it live and in replay, and
 changes one word to check stale-code refusal.
 
@@ -2445,7 +2445,7 @@ Keep the JSON, inputs and work directory private. The tool removes
 `PINCH64*` settings from child environments and builds the plan once
 with the same Rust map reader. It records the interpreter, runs the same workload with fresh CPU
 functions and replays the recording with a fresh build of that plan.
-Each live report must declare Fast v7 with full drawing cost, 3 half
+Each live report must declare Fast v8 with full drawing cost, 3 half
 ticks per RSP word, 44 ticks for either kind of fill and 1 tick (4
 quarter ticks) per burst instruction. The receipt must name this same
 contract. Successful replay must report untimed execution and return
@@ -3203,6 +3203,117 @@ byte count and SHA-256 of the whole. It names no path.
 - The whole may not exceed 64 MiB, the readers' limit.
 
 A dump and a derived image of a private game are private.
+
+### Carry a cheat file to another version
+
+A cheat file names addresses of one version of a game. Another region or
+revision keeps the same variables elsewhere, so the player refuses a file
+made for a version that its `cartridge` lines do not name. `carry` writes the
+file for the other version from the main memory of both:
+
+```sh
+for version in FIRST SECOND; do
+  target/release/pinch64 cartridge run --fields 2100 --input "$work/start.script" \
+    --memory 0:0x400000 --memory-out "$work/$version.bin" "$version.z64"
+done
+cargo xtask program carry --out "$work/second.cht" \
+  "$work/FIRST.bin" "$work/SECOND.bin" first.cht
+```
+
+It aligns the code that both versions hold and reads which address each
+aligned pair of instructions forms. Such a pair says where one variable went.
+It needs no symbols and nothing about the game. An address is carried by one
+of these, or left out with the reason:
+
+| Evidence | The address |
+| --- | --- |
+| `code` | is in or next to code that both versions hold |
+| `reference` | is formed by code that both versions hold |
+| `neighbors` | lies between two known variables, at most 16 KiB apart, that moved by the same distance |
+| `contents` | is surrounded by equal contents, which moved like a nearest known variable |
+
+- **A cheat is carried whole or left out.** All places that a repeater
+  stores to must move together. Values stay as they are, so a cheat is also
+  left out if it stores or compares an address of the first version: a
+  pointer, a jump, or either half of an instruction pair that forms one.
+- **Repeated code is left out** where the versions show a different number of
+  repeats, since nothing says which repeat is which. The tool can't see that a
+  version has as many repeats in another order. Where several changes are
+  close together, or little code around the repeats matches, a repeat can
+  still be taken for its neighbor.
+- **The output has the form of the input**, one code per line with `[NAME]`
+  lines, or a RetroArch `.cht` file with its cheats numbered again. Comments
+  are not kept. `cartridge` lines name the first version, so the output has
+  none. Add the line for the second version by hand.
+- **Take both memory files at about the same point** of the game, in play if
+  possible. Code that only one of them holds can't be aligned. Objects that
+  the game places while it runs have no fixed address, and their cheats are
+  mostly left out.
+- **Carried is not tested.** The report says how each address was found, not
+  that the cheat works. Try it, as with any cheat file.
+
+The report is one JSON object, `pinch64-carry` version 1, with the evidence or
+the reason for every cheat. It names no path, but it holds the cheats' names.
+The files of a private game are private. The
+[authored control](../../crates/pinch64-program/src/carry/tests.rs) builds two
+versions of a small program and checks each kind of evidence and each reason.
+
+### Carry a code map to another version
+
+`carry-map` does for functions what `carry` does for cheats. It takes the
+same two memory files and a code map of the first version, and writes the map
+of the second: the name, start and size of each function. The map can come from
+[the builder](#build-a-code-map-from-retire-records) or from a symbol list in
+the same form.
+
+```sh
+cargo xtask program carry-map --out "$work/second.toml" \
+  "$work/FIRST.bin" "$work/SECOND.bin" first.toml
+```
+
+A function's start comes from one or more of these. If they disagree, the
+function is left out:
+
+| `start_by` | What says where it starts |
+| --- | --- |
+| `aligned` | its first word, in code that both versions hold. Without other evidence, a return must come right before it in the second version |
+| `called` | the calls to it in code that both versions hold |
+| `pointed` | instruction pairs there that form its address |
+| `between` | the known functions on both sides, when everything between them is the same but for addresses |
+
+- **`alike` functions** have the same words but for the addresses in them, and
+  those don't contradict what is known of the variables and functions there.
+  Another constant or structure offset makes a function changed.
+- **A changed function** ends at the first return or endless jump that no branch
+  before it passes, if that rule also gives the right end in the first version.
+  Otherwise, as with a switch table, its last word must be found, and the next
+  function must follow it. More than half of its words must be the same in both
+  versions.
+- **Left out** is also a function that only the first version calls, unless
+  `between` finds it, and one that shares its place with another. So list one
+  overlay for an address, the one that is loaded.
+- **Copies can be confused.** Equal functions, and those that differ only in a
+  variable or callee that nothing else tells apart, can change names if they
+  change places, or if one is removed and another stays. A changed function can
+  also be a sibling that is more than half the same. So `alike` doesn't prove a
+  name, and a function that isn't `alike` needs a check first.
+- **A changed offset or constant can cost a function.** If only alignment shows
+  where it starts, a function in which only such values changed is left out,
+  because another function may be there. A call or a pointer to it prevents
+  that.
+- **Only KSEG0.** A function at an address that the game maps through the TLB
+  is outside the memory file.
+- **The same compiler settings are needed.** Two versions that were compiled
+  with different ones have little code in common, and almost everything is left
+  out.
+- **The output has one section**, without `rom` offsets, relocations or a
+  `basis`. So `native-plan` and `map-key` can't check it against an image.
+
+The report is one JSON object, `pinch64-carry-map` version 1, with the evidence
+or the reason for every function. It holds the names and addresses of the map.
+Names from a symbol list keep that list's terms. The
+[authored control](../../crates/pinch64-program/src/carry/functions/tests.rs)
+lays out two versions of a small program and compares with the second layout.
 
 ### RSP product check
 

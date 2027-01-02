@@ -780,8 +780,8 @@ fn exact_timing() -> Value {
 /// The fixed costs of the fast engine's current profile, in guest clocks.
 fn fast_profile() -> Value {
     serde_json::json!({
-        "name": "fast", "version": 7,
-        "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
+        "name": "fast", "version": 8,
+        "costs": {"slice_ticks": 3072, "idle_slice_ticks": 24576, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
 }
@@ -940,7 +940,7 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     let exact_text = std::fs::read_to_string(&exact).unwrap();
     let text = std::fs::read_to_string(&fast).unwrap();
     assert!(!exact_text.contains("timing"));
-    assert_eq!(text.lines().nth(4), Some("timing fast 7"));
+    assert_eq!(text.lines().nth(4), Some("timing fast 8"));
 
     for extra in [&[][..], &["--roundtrip-after", "2"]] {
         let run = [&["--fast", "--movie", fast.as_str()], extra].concat();
@@ -959,16 +959,16 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let earlier = text.replacen("timing fast 7", "timing fast 6", 1);
+    let earlier = text.replacen("timing fast 8", "timing fast 7", 1);
     let earlier = scratch.file("earlier.movie", earlier.as_bytes());
-    let later = text.replacen("timing fast 7", "timing fast 8", 1);
+    let later = text.replacen("timing fast 8", "timing fast 9", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
-        (fast.as_str(), &[][..], "fast 7", "exact 1"),
-        (&exact, &["--fast"], "exact 1", "fast 7"),
-        (earlier.to_str().unwrap(), &["--fast"], "fast 6", "fast 7"),
-        (later.to_str().unwrap(), &["--fast"], "fast 8", "fast 7"),
-        (later.to_str().unwrap(), &[], "fast 8", "exact 1"),
+        (fast.as_str(), &[][..], "fast 8", "exact 1"),
+        (&exact, &["--fast"], "exact 1", "fast 8"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 7", "fast 8"),
+        (later.to_str().unwrap(), &["--fast"], "fast 9", "fast 8"),
+        (later.to_str().unwrap(), &[], "fast 9", "exact 1"),
     ] {
         let saved = path("refused.state");
         let state_out = format!("4={saved}");
@@ -8303,6 +8303,67 @@ fn flat_shape_follows_the_camera_to_only_one_triangle() {
             );
         }
     }
+}
+
+/// A byte restore has no marks, so flat artwork may stay wide at first. The
+/// game draws the same score again and again, and it returns to its shape.
+#[cfg(feature = "rdp")]
+#[test]
+fn flat_shape_returns_after_a_restored_state() {
+    let list = [
+        0x3f10027f,
+        FB,
+        0x2d000000,
+        0xa00380,
+        0x2f300000,
+        0,
+        0x37000000,
+        0x07c107c1,
+        0x369fc37c,
+        0,
+        0x27000000,
+        0,
+        0x2f000000,
+        0x0200,
+        0x3a000000,
+        0xff0000ff,
+        0x3cffffff,
+        0xfffdf6fb,
+        0x08800200,
+        0x02000100,
+        512 << 16,
+        0,
+        384 << 16,
+        0,
+        512 << 16,
+        0,
+        0x29000000,
+        0,
+    ];
+    let mut code = video();
+    let again = code.len();
+    code.extend([0x3c0a0004, 0x254affff, 0x1540fffe, 0]);
+    code.extend(submit(list.len() as u32));
+    let back = (again as i32 - code.len() as i32 - 1) as u16;
+    code.extend([0x1000_0000 | u32::from(back), 0]);
+    let scratch = Scratch::new("flat-restore");
+    let rom = scratch.file("score.z64", &image(&code, &list));
+    let picture = |extra: &[&str]| {
+        let mut args = vec!["--render", "--wider-view", "--memory", "0x100000:307200"];
+        args.extend(extra);
+        let (status, mut json) = run_json(&rom, &args);
+        assert!(status.status.success(), "{json}");
+        if extra.contains(&"--roundtrip-after") {
+            assert_restored_roundtrip(&mut json, 20);
+        }
+        json["memory"][0]["sha256"].clone()
+    };
+    let restored = ["--flat-shape", "--roundtrip-after", "20", "--fields"];
+    let wide = picture(&["--fields", "60"]);
+    let flat = picture(&["--fields", "60", "--flat-shape"]);
+    assert_ne!(wide, flat);
+    assert_eq!(picture(&[&restored[..], &["60"]].concat()), flat);
+    assert_eq!(picture(&[&restored[..], &["22"]].concat()), wide);
 }
 
 /// A texture copy large enough to request bars, then fill and flipped

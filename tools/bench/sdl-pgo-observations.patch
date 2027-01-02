@@ -45,7 +45,7 @@
      pub fn with_dump(sdl: &Sdl, dump: Option<&Path>) -> Result<Self, String> {
 --- a/crates/pinch64-host/src/render.rs
 +++ b/crates/pinch64-host/src/render.rs
-@@ -189,6 +189,9 @@
+@@ -240,6 +240,9 @@
      }
  
      fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
@@ -54,4 +54,4 @@
 +        }
          Self {
              rdp,
-             rdram: vec![0; bytes],
+             rdram_bytes: bytes,

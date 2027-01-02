@@ -300,9 +300,9 @@ impl ExpansionPakUse {
 /// Header IDs (0x3b) of games that have a small cartridge save, yet say with
 /// an empty slot or a Rumble Pak that they can't save a game. Observations:
 /// HARDWARE_RESEARCH.md, "Games with a cartridge save".
-const PROGRESS_ON_PAK: [[u8; 3]; 13] = [
-    *b"NCG", *b"NCR", *b"NDQ", *b"NGC", *b"NGL", *b"NGT", *b"NMG", *b"NMR", *b"NP2", *b"NP4",
-    *b"NRA", *b"NS3", *b"NWQ",
+const PROGRESS_ON_PAK: [[u8; 3]; 16] = [
+    *b"NCG", *b"NCR", *b"NDQ", *b"NFG", *b"NFY", *b"NGC", *b"NGL", *b"NGT", *b"NKA", *b"NMG",
+    *b"NMR", *b"NP2", *b"NP4", *b"NRA", *b"NS3", *b"NWQ",
 ];
 
 /// Header IDs (0x3b) of games that keep their progress on the cartridge, can
@@ -3390,6 +3390,22 @@ mod tests {
             let image = image(id);
             assert!(AutoPakGame::from(&image).has_save);
             assert_eq!(first(&image), PossibleSave);
+        }
+    }
+
+    #[test]
+    fn fighter_progress_needs_a_card_even_with_eeprom_and_rumble() {
+        for code in [b"NKAE", b"NFGE", b"NFYJ"] {
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            rom[0x3b..0x3f].copy_from_slice(code);
+            rom[0x3f] = 0;
+            let image = CartridgeImage::from_bytes(rom).unwrap();
+            assert_eq!(image.save_capacity(), Some(512));
+            let game = AutoPakGame::from(&image);
+            assert!(game.uses_rumble);
+            assert_eq!(AutoPak::at_launch(game)[0], AutoPak::PossibleSave);
         }
     }
 

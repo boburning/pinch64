@@ -44,7 +44,8 @@ pub(crate) struct Camera {
     accumulator: [[u16; 8]; 3],
     // The pending input and the last output of the divider.
     divider: [u32; 2],
-    // A byte snapshot or late enable has no history for existing lists.
+    // A byte snapshot or late enable has no history for existing lists,
+    // until `forget_unknown`.
     unknown_lists: bool,
     // A CPU or renderer write can replace a DMA result. Only reuse a mark
     // for intact bytes. Clones share untouched pages of the index.
@@ -123,6 +124,12 @@ impl Camera {
         self.accumulator.fill([u16::MAX; 8]);
         self.divider = [u16::MAX.into(); 2];
         self.local.write_dmem(0, &[255; 4096]);
+    }
+
+    /// Everything from before [`resume`](Self::resume) is drawn. Data that the
+    /// RSP hasn't stored since then is the CPU's, so it has no marks.
+    pub(super) fn forget_unknown(&mut self) {
+        self.unknown_lists = false;
     }
 
     // Test once on a restart. RAM marks can re-enter only by DMA,
@@ -592,6 +599,15 @@ mod tests {
             c.marked(128, false, [0; 2]),
             "copying a list cannot prove it flat"
         );
+        {
+            // Once the old lists are drawn, only what the RSP stored counts.
+            let mut c = c.clone();
+            c.forget_unknown();
+            assert!(c.marked(128, false, [0; 2]));
+            assert!(!c.marked(256, false, [0; 2]));
+            c.dma(true, 0, 256, &[0; 8]);
+            assert!(!c.marked(0, true, [0; 2]));
+        }
         c.step(0xac000000, 0); // both halves replaced with known constants
         c.step(0xac000004, 0);
         c.dma(false, 0, 128, &[0; 8]);

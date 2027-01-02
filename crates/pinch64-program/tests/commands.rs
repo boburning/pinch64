@@ -263,3 +263,83 @@ fn status_and_diagnostics_are_private() {
         assert!(parse_json(invalid.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn a_carried_cheat_file_is_new_and_reports_what_was_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let command = [
+        "carry",
+        "--out",
+        "secret out",
+        "secret first",
+        "secret second",
+        "secret cheats",
+    ];
+    // Words that occur once, and a return, align at the same place.
+    let mut memory: Vec<u8> = (1..=64_u32)
+        .flat_map(|word| (word * 0x0001_0203).to_be_bytes())
+        .collect();
+    memory[128..132].copy_from_slice(&0x03e0_0008_u32.to_be_bytes());
+    fs::write(root.join("secret first"), &memory).unwrap();
+    fs::write(root.join("secret second"), &memory).unwrap();
+    fs::write(
+        root.join("secret cheats"),
+        b"[Caf\xe9]\n80000010 0001\n[Gone]\n80001000 0001\n",
+    )
+    .unwrap();
+    let report = run(root, &command, 0);
+    assert_eq!(report["format"], "pinch64-carry");
+    assert_eq!(report["cheats_carried"], 1);
+    assert_eq!(report["cheats_left_out"], 1);
+    let out = fs::read_to_string(root.join("secret out")).unwrap();
+    assert_eq!(out, "[Caf\u{fffd}]\n80000010 0001\n");
+    // Never over an existing file.
+    run(root, &command, 2);
+    assert_eq!(fs::read_to_string(root.join("secret out")).unwrap(), out);
+    fs::remove_file(root.join("secret out")).unwrap();
+    fs::write(root.join("secret second"), &memory[1..]).unwrap();
+    run(root, &command, 2);
+    assert!(!root.join("secret out").exists());
+}
+
+#[test]
+fn a_carried_code_map_is_new_and_reports_what_was_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let command = [
+        "carry-map",
+        "--out",
+        "secret out",
+        "secret first",
+        "secret second",
+        "secret map",
+    ];
+    // One function of 32 words, 64 words further on in the second version.
+    let mut function: Vec<u8> = (1..=30_u32)
+        .flat_map(|word| (0x3085_0000 | word).to_be_bytes())
+        .collect();
+    function.extend([0x03, 0xe0, 0, 8, 0, 0, 0, 0]);
+    let memory = |at: usize| {
+        let mut memory = vec![0; 0x1000];
+        memory[at..at + 128].copy_from_slice(&function);
+        // Another function returns right before it.
+        memory[at - 8..at].copy_from_slice(&function[120..]);
+        memory
+    };
+    fs::write(root.join("secret first"), memory(0x100)).unwrap();
+    fs::write(root.join("secret second"), memory(0x200)).unwrap();
+    let map = "[[section]]\nname='s'\nvram=0x80000000\nsize=0x1000\nfunctions=[\
+        {name='one',vram=0x80000100,size=128},{name='none',vram=0x80000800,size=8}]\n";
+    fs::write(root.join("secret map"), map).unwrap();
+    let report = run(root, &command, 0);
+    assert_eq!(report["format"], "pinch64-carry-map");
+    assert_eq!(report["functions"], 2);
+    assert_eq!(report["alike"], 1);
+    assert_eq!(report["list"][0]["to"], 0x8000_0200_u32);
+    let out = fs::read_to_string(root.join("secret out")).unwrap();
+    assert!(out.contains("{ name = \"one\", vram = 0x80000200, size = 0x80 }"));
+    // Never over an existing file.
+    run(root, &command, 2);
+    assert_eq!(fs::read_to_string(root.join("secret out")).unwrap(), out);
+}

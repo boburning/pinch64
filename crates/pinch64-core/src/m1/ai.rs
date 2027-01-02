@@ -366,9 +366,8 @@ impl Ai {
         Some(start_tick.saturating_add(ticks))
     }
 
-    /// The tick at which the current buffer ends, if that is the next edge
-    /// besides samples that a slice of guest time could reach. A slice is
-    /// shorter than eight samples at every rate that games use.
+    /// The tick at which the current buffer ends, or one earlier while more
+    /// than one sample is left.
     pub(crate) fn buffer_end(&mut self) -> Option<u64> {
         let dma = self.transfer.as_ref()?;
         let left = (dma.end - dma.next_address) / 4;

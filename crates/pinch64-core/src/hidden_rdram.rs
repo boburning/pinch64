@@ -152,19 +152,22 @@ pub(crate) fn transfer(hidden: Option<&mut HiddenRdram>, ram: &[u8], range: Rang
     let Some(hidden) = hidden else {
         return;
     };
+    if range.is_empty() {
+        return;
+    }
     hidden.record(range.clone());
     let hidden = &mut hidden.values[..];
-    let mut index = range.start;
-    while index < range.end {
-        let half = index / 2;
-        let odd_lsb = ram[half * 2 + 1] & 1;
-        if index.is_multiple_of(2) && index + 1 < range.end {
-            hidden[half] = odd_lsb * 0b11;
-            index += 2;
-        } else {
-            byte(hidden, ram, index);
-            index += 1;
-        }
+    // Halfwords with both bytes in the range, and up to one byte around them.
+    let halves = range.start.div_ceil(2)..range.end / 2;
+    if !range.start.is_multiple_of(2) {
+        byte(hidden, ram, range.start);
+    }
+    let bytes = ram[2 * halves.start..2 * halves.end].as_chunks::<2>().0;
+    for (value, [_, odd]) in hidden[halves].iter_mut().zip(bytes) {
+        *value = (odd & 1) * 0b11;
+    }
+    if !range.end.is_multiple_of(2) {
+        byte(hidden, ram, range.end - 1);
     }
 }
 
@@ -208,6 +211,29 @@ mod tests {
         let mut stored = hidden(&[0b11; 4]);
         bytewise(Some(&mut stored), &ram, 0..8);
         assert_eq!(stored.values(), [0b01, 0b00, 0b01, 0b01]);
+    }
+
+    #[test]
+    fn every_edge_of_a_transfer_follows_the_rules() {
+        let ram: Vec<u8> = (0..48u32).map(|i| ((i * i * 37) >> 3) as u8).collect();
+        let before: Vec<u8> = (0..24).map(|i| (i * 7 % 4) as u8).collect();
+        for start in 0..ram.len() {
+            for end in start..=ram.len() {
+                let mut stored = hidden(&before);
+                transfer(Some(&mut stored), &ram, start..end);
+                for (half, &value) in stored.values().iter().enumerate() {
+                    let written = |byte| (start..end).contains(&byte);
+                    let odd = ram[2 * half + 1] & 1;
+                    let expected = match (written(2 * half), written(2 * half + 1)) {
+                        (true, true) => odd * 0b11,
+                        (true, false) => before[half] & 0b01,
+                        (false, true) => (before[half] & 0b10) | odd,
+                        (false, false) => before[half],
+                    };
+                    assert_eq!(value, expected, "{start}..{end}, halfword {half}");
+                }
+            }
+        }
     }
 
     #[test]

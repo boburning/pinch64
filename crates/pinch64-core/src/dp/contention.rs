@@ -139,6 +139,22 @@ pub(super) struct Delay {
     debt: Debt,
 }
 
+/// The leading edges that stay put when settling contention. Frequent END
+/// writes usually find none or just the interval in progress, even with
+/// thousands of edges queued. Keep the logarithmic bound after a long gap.
+pub(super) fn kept_prefix<T: Edge>(
+    edges: &super::edges::Edges<T>,
+    stays: impl Fn(T) -> bool,
+) -> usize {
+    if !edges.front().is_some_and(&stays) {
+        0
+    } else if !edges.get(1).is_some_and(&stays) {
+        1
+    } else {
+        edges.partition_point(stays)
+    }
+}
+
 impl Delay {
     #[cfg(test)]
     pub(super) fn of(now: u64, work: u32, intake: u32) -> Self {
@@ -197,6 +213,11 @@ impl Dpc {
     #[inline]
     fn working(&self, now: u64) -> bool {
         self.work_end() > now && self.hold == Hold::None
+    }
+
+    /// Whether no scheduled work or edge is left at `now`.
+    pub(crate) fn rests(&self, now: u64) -> bool {
+        self.hold == Hold::None && self.last_edge().max(self.work_end()) <= now
     }
 
     /// CPU ticks that a cache line fill at `now` waits for the work in progress.
@@ -455,6 +476,80 @@ mod tests {
             }
         }
         panic!("no SyncFull")
+    }
+
+    #[test]
+    fn repeated_end_settles_the_same_work_as_an_empty_status_write() {
+        use crate::dp::{Access, Deferral};
+
+        // A no-op STATUS takes the full planning path. Neither write may
+        // fetch again, but both must honor DMA and the time spent on fills.
+        let mut deferral = Deferral {
+            ram_bytes: 8 << 20,
+            dma: [None; 6],
+        };
+        let list = [&SCREEN[..4], &[FILL; 90], &[SYNC_FULL]].concat();
+        let end = 8 * list.len() as u32;
+        let mut actual = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let source = Submitter::Rsp.into();
+        assert!(actual.write(
+            4,
+            end,
+            GuestTime::from_ticks(0),
+            |at, _| Some(list[at as usize / 8].to_be_bytes()),
+            source,
+            Some(&deferral),
+        ));
+        assert_eq!(actual.stage, OutputStage::Deferred);
+        let mut planned = actual.clone();
+        for at in [1, 55, 56, 57, 115, 500, 1_000, 2_000] {
+            if at == 2_000 {
+                deferral.dma[0] = Some((0x0010_0000, 8, Access::Read));
+            }
+            if at % 2 == 0 {
+                assert_eq!(
+                    actual.contend(at, DATA_FILL),
+                    planned.contend(at, DATA_FILL)
+                );
+            }
+            let time = GuestTime::from_ticks(at);
+            let no_fetch = |_, _| panic!("already fetched");
+            assert!(actual.write(4, end, time, no_fetch, source, Some(&deferral)));
+            assert!(planned.write(0x0c, 0, time, no_fetch, source, Some(&deferral)));
+            assert_eq!(actual.next_due(), planned.next_due());
+            assert_eq!(seen(&actual, at), seen(&planned, at));
+            // Cloning materializes the lazy shifts before serialization.
+            assert_eq!(
+                postcard::to_allocvec(&actual.clone()).unwrap(),
+                postcard::to_allocvec(&planned.clone()).unwrap(),
+                "after write at tick {at}"
+            );
+        }
+        assert_eq!(actual.stage, OutputStage::Pending { tail_owed: false });
+    }
+
+    #[test]
+    fn short_prefix_matches_the_full_search_across_a_shifted_queue() {
+        let mut edges = super::super::edges::Edges::default();
+        for i in 0..64 {
+            edges.push_back(Plain {
+                start: 2 * i,
+                end: 2 * i + 1,
+            });
+        }
+        edges.delay(3, 11);
+        for _ in 0..=64 {
+            for at in 0..=140 {
+                let reached = |edge: Plain| edge.start <= at;
+                assert_eq!(kept_prefix(&edges, reached), edges.partition_point(reached));
+            }
+            if edges.len() != 0 {
+                edges.drop_front(1);
+            }
+        }
     }
 
     #[test]

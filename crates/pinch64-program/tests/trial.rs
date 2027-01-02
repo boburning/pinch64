@@ -12,8 +12,8 @@ use std::{fs, path::PathBuf, process::Command};
 
 fn trial() -> (Trial, Run) {
     let at = json!({"retired":1000,"faults":3});
-    let timing = json!({"name":"fast","version":7,"costs":{
-        "line_fill_ticks":44,"slice_ticks":3072,"burst_instruction_ticks":1,"rsp_half_ticks":3}});
+    let timing = json!({"name":"fast","version":8,"costs":{
+        "line_fill_ticks":44,"slice_ticks":3072,"idle_slice_ticks":24576,"burst_instruction_ticks":1,"rsp_half_ticks":3}});
     let receipt = json!({"at":at,"starts":1,"checkpoints":1,"sha256":vec![7;32],
         "contract":{"timing":timing,"drawing_percent":100}});
     let report = json!({"state_digest":"a".repeat(64),"rom_sha256":"b".repeat(64),

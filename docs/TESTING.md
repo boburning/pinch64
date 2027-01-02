@@ -181,6 +181,24 @@ negotiation. Cross-compilation does not prove native ARM64 execution. The table
 describes evidence for the corresponding claim, under the current host scope;
 missing non-PC evidence leaves that claim pending without blocking PC work.
 
+## Repeating the file reader checks
+
+The ordinary tests run a short fixed sequence against authored files.
+For a longer pass on Linux x86-64 with the player build inputs, run
+
+    (
+      export PINCH64_READER_CASES=256
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 90s prlimit --as=1073741824 --"
+      cargo test --locked -p pinch64-host -p pinch64-player -p pinch64-artifacts --lib seeded_reader -- --test-threads=1 --nocapture &&
+      cargo test --locked -p pinch64-core --test snapshot_bytes seeded_reader -- --nocapture
+    )
+
+The runner limits each test executable to 90 seconds and 1 GiB of address
+space. Compilation is separate. Each test prints its case number and seed
+before the read. Repeat through that case with the same build and case count.
+The checks sample format and recovery behavior. They do not qualify an
+installed player or establish an upper bound for every possible file.
+
 ## Evidence and independent expectations
 
 Use hardware observations, reliable primary specifications, and independently
@@ -1772,7 +1790,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 7`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 8`,
 the name and version of the [timing profile](#guest-timing) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2336,14 +2354,15 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 7 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 8 | `slice_ticks: 3072` maximum CPU slice, `idle_slice_ticks: 24576` the same while neither the RSP nor the RDP has work, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
 
 Fast 6 added a check for interrupts from a running RSP before Status writes
 or ERET change whether the CPU can take them. Fast 7 synchronizes there only
 if the RSP owes a word that the CPU or a device could notice or that depends on
-one, other than a DPC_CURRENT read. Fast 5 added synchronization before a CPU
-write to MI_INTR_MASK.
-The fixed costs are unchanged. Movies and headless states need the build's own
+one, other than a DPC_CURRENT read. Fast 8 excepts DPC_STATUS reads before the
+next SyncFull as well, and lets a slice without RSP or RDP work run longer. Fast
+5 added synchronization before a CPU write to MI_INTR_MASK.
+The other costs are unchanged. Movies and headless states need the build's own
 profile. A player's own states can [go on from an earlier
 one](ARCHITECTURE.md#fast-engine). Exact remains at version 1.
 
@@ -4010,7 +4029,7 @@ target/release/pinch64 cartridge run \
   ignored
 - the Vulkan device and both RDRAM modes named in the rendered logs
 - every nemu64-test entry equal to `baseline.json`, with no skips
-- the RSP block run exits 0, its output says `Failed 0 of 4742 tests`, and its
+- the RSP block run exits 0, its output says `Failed 0 of 4773 tests`, and its
   `rsp_blocks` has nonzero `compiled` and `segment_calls`
 
 Anything missing leaves its row open.
@@ -5217,6 +5236,17 @@ the transition between them. Moving through the warning must leave Cancel
 or Stay paused selected. Hold the opening press across the delay and resize.
 Move to the other answer, check the full warning with a reader and cancel
 without changing any saves. Check Replace with and without its preview.
+
+On Linux X11 with Orca and a fresh profile, pause the authored
+`player-probe` fill-input game at 1060 × 690. Tab to Game progress and
+press Enter. Expect Back to pause menu. Check that Empty belongs to the
+slot and the preview, never to the outgoing button’s AT-SPI path. Save
+a state and repeat with its picture. Visit Game setup, Paks, Controls,
+Keyboard and Gamepads in order, leaving each with Escape. Open Picture.
+Record the focused Picture settings path and press Escape. No unrelated
+menu command may take that path. Check Orca’s settled speech log for
+Picture alone, even if the final focus was correct. Repeat after changing
+scope and at 420 × 400 with double text.
 
 When changing a shared action, check focus separately from invocation.
 On a fresh Home, ask AT-SPI (`Component.GrabFocus`) or Windows UI Automation

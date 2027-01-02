@@ -35,13 +35,18 @@ fn fast(case: &Sample) -> (bool, State) {
         cop1: case.cop1,
         full_fpr: case.cop1,
         fast_fp: case.cop1 && actual.fcsr & 0x83 == 0,
-        converts: false,
-        converted: None,
+        other_mode: case.cop1 && burst::has_other_mode(actual.fcsr),
+        computed: None,
         stepped_banks: 0,
-        created: false,
+        rsp_is_current: false,
+        breaks_round: false,
         fcsr: &mut actual.fcsr,
         status: 0,
         write_latch: 0,
+        epc: 0,
+        returned: false,
+        returns_above: i64::MAX,
+        interrupt_mask: 0,
         cause: 0,
         pc: actual.pc,
         slot: None,
@@ -67,6 +72,7 @@ fn fast(case: &Sample) -> (bool, State) {
         data_fills: 0,
         stalls: 0,
         left: 1,
+        count: &|_| panic!("unexpected read of Count"),
     };
     let end = b.run();
     assert_eq!((b.slot, b.publish, b.data_fills), (None, None, 0));
@@ -91,7 +97,7 @@ fn fast(case: &Sample) -> (bool, State) {
 #[test]
 fn fast_burst_observes_each_word() {
     let profile = crate::Engine::Fast.timing_profile();
-    assert_eq!((profile.name, profile.version), ("fast", 7));
+    assert_eq!((profile.name, profile.version), ("fast", 8));
     assert_eq!(profile.costs["line_fill_ticks"], u64::from(LINE_FILL));
     for case in words::samples() {
         // The ordinary debug view has no FPR bank or cache tags. Check
@@ -121,6 +127,6 @@ fn fast_burst_observes_each_word() {
             case.name
         );
         assert!(m.ram.as_ref() == case.ram());
-        case.compare("Rust fast v7", fast(&case)).unwrap();
+        case.compare("Rust fast v8", fast(&case)).unwrap();
     }
 }

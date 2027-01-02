@@ -4,9 +4,10 @@
 //!
 //! Bounded bursts of ordinary instructions run over this machine's registers
 //! and RDRAM in [`burst`]. Anything that a burst does not implement, including
-//! every device register, exception, unusual arithmetic case and COP0 operation
-//! but the usual moves of Status, goes to [`Machine::step`]. Nothing recognizes
-//! a title, a library or a routine.
+//! every exception, unusual arithmetic case, device register but MI's interrupt
+//! mask in a load, and COP0 operation but the usual moves of Status, reads of
+//! Count, writes of EPC and ERET, goes to [`Machine::step`]. Nothing recognizes a
+//! title, a library or a routine.
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
@@ -42,13 +43,19 @@
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
-//!   and the CVT.W after one that selects another rounding mode. Those two, and
-//!   the moves of Status, run in a burst only to save host time, and cost and
-//!   record what an exact step would;
+//!   and for computations in another rounding mode than nearest. Those two, the
+//!   moves of Status, the reads of Count, the writes of EPC, ERET and the loads
+//!   of MI's interrupt mask run in a burst only to save host time, and cost and
+//!   record what an exact step would, but for a result that the next word can't
+//!   wait for;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
 //!   the RSP raises can reach the CPU a slice late, 33 microseconds;
+//! * a slice that begins with no work for the RSP or the RDP can take
+//!   [`IDLE_SLICE`], and goes on over video lines that the CPU could notice
+//!   only by reading a register. What starts that work ends the slice. Of the
+//!   lines that it passed, the VI makes the RDRAM reads of the last alone;
 //! * every exact step first brings the RSP and then the devices to the CPU's
 //!   time, and ends the slice. An interrupt that this raises comes before the
 //!   step. The step costs its own tick and stall time;
@@ -58,7 +65,8 @@
 //! * a Status write or ERET that opens or closes the CPU's gate for the RCP's
 //!   interrupts ends the slice first, if MI admits those of a running RSP and
 //!   it owes a word that the CPU or a device could notice or that depends on
-//!   one. A read of DPC_CURRENT is no such word ([`ahead`]);
+//!   one. A read of DPC_CURRENT, or of DPC_STATUS before the next SyncFull,
+//!   is no such word ([`ahead`]);
 //! * a CPU that only waits for an interrupt goes on to the next edge above,
 //!   which can be past the slice's end;
 //! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at
@@ -106,14 +114,17 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number, and a new look at [`CONTINUES`].
-const PROFILE: u8 = 7;
+const PROFILE: u8 = 8;
 /// The earliest version whose states this one goes on from, under its own
-/// timing. Versions 5 to 7 changed when the RSP and the devices catch up, not
+/// timing. Versions 5 to 8 changed when the RSP and the devices catch up, not
 /// what [`FastState`] or other stored state means. Set this to [`PROFILE`] if
 /// a change to the timing does change that.
 const CONTINUES: u8 = 4;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
+/// The same while neither the RSP nor the RDP has work. Until it ends, the AI
+/// has not read the samples due in it, which the CPU could still change.
+const IDLE_SLICE: u64 = 8 * SLICE;
 /// More ticks than a slice, the instruction at its end and what that owes can
 /// put a running RSP and the devices behind the CPU. It only refuses damaged
 /// states, which would make them catch up without end.
@@ -147,6 +158,7 @@ impl Engine {
                 version: PROFILE,
                 costs: [
                     ("slice_ticks", SLICE),
+                    ("idle_slice_ticks", IDLE_SLICE),
                     ("burst_instruction_ticks", 1),
                     ("line_fill_ticks", u64::from(LINE_FILL)),
                     ("rsp_half_ticks", RSP_WORD),
@@ -236,7 +248,7 @@ impl FastState {
                 held & burst::UNWRITTEN == 0 || line != 0 && (line - 1) % DATA_LINES == index
             })
             && now < u64::MAX / 4
-            && self.slice_end <= now + SLICE
+            && self.slice_end <= now + IDLE_SLICE
             && self.rsp_time <= 2 * now
             && (!rsp_active || self.rsp_time / 2 >= now.saturating_sub(MOST_BEHIND))
     }
@@ -286,13 +298,31 @@ impl FastState {
         span: std::ops::Range<usize>,
         mut each: impl FnMut(&mut u32, &mut [u8; 16], usize),
     ) {
-        let lines = span.start >> 4..span.end.div_ceil(16);
-        for line in lines.clone().take(DATA_LINES) {
-            let index = line % DATA_LINES;
-            let held = &mut self.data[index];
-            let line = ((*held & burst::LINE) as usize).wrapping_sub(1);
-            if *held & burst::UNWRITTEN != 0 && lines.contains(&line) {
-                each(held, &mut self.unwritten[index], line << 4);
+        let lines = Lines::new(&span);
+        // Few spans hold such a line, so look at many records at once.
+        const AT_ONCE: usize = 16;
+        let first = lines.first as usize % DATA_LINES;
+        let end = first + (lines.count as usize).min(DATA_LINES);
+        for part in [
+            first..end.min(DATA_LINES),
+            0..end.saturating_sub(DATA_LINES),
+        ] {
+            let records = self.data[part.clone()].chunks_mut(AT_ONCE);
+            let kept = self.unwritten[part].chunks_mut(AT_ONCE);
+            for (records, kept) in records.zip(kept) {
+                let within = |held: u32| {
+                    // Without a line, this is beyond every span.
+                    let line = (held & burst::LINE).wrapping_sub(1);
+                    (held & burst::UNWRITTEN != 0) & lines.contains(line)
+                };
+                if records.iter().fold(false, |any, &held| any | within(held)) {
+                    for (held, kept) in records.iter_mut().zip(kept) {
+                        if within(*held) {
+                            let line = (*held & burst::LINE) as usize - 1;
+                            each(held, kept, line << 4);
+                        }
+                    }
+                }
             }
         }
     }
@@ -300,17 +330,30 @@ impl FastState {
     /// Put what the RSP finds in this span into RDRAM.
     fn hide(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
         self.swap_unwritten(ram, span.clone());
-        for index in (0..self.posts as usize).rev() {
-            self.swap_posted(ram, &span, index);
+        if self.posts_within(&span) {
+            for index in (0..self.posts as usize).rev() {
+                self.swap_posted(ram, &span, index);
+            }
         }
     }
 
     /// Undo [`Self::hide`].
     fn reveal(&mut self, ram: &mut [u8], span: std::ops::Range<usize>) {
-        for index in 0..self.posts as usize {
-            self.swap_posted(ram, &span, index);
+        if self.posts_within(&span) {
+            for index in 0..self.posts as usize {
+                self.swap_posted(ram, &span, index);
+            }
         }
         self.swap_unwritten(ram, span);
+    }
+
+    /// Whether any posted line lies in this span.
+    fn posts_within(&self, span: &std::ops::Range<usize>) -> bool {
+        let lines = Lines::new(span);
+        let posted = &self.posted[..self.posts as usize];
+        posted
+            .iter()
+            .fold(false, |any, &line| any | lines.contains(line))
     }
 
     fn swap_posted(&mut self, ram: &mut [u8], span: &std::ops::Range<usize>, index: usize) {
@@ -372,11 +415,13 @@ impl FastState {
     /// RDRAM in this span is written by a device or an exact step, and shows
     /// all that the CPU stored there before.
     pub(crate) fn show_unwritten(&mut self, span: std::ops::Range<usize>) {
-        let lines = span.start >> 4..span.end.div_ceil(16);
+        let lines = Lines::new(&span);
         for line in &mut self.posted[..self.posts as usize] {
-            if lines.contains(&(*line as usize)) {
-                *line = NOTHING;
-            }
+            *line = if lines.contains(*line) {
+                NOTHING
+            } else {
+                *line
+            };
         }
         let mut any = false;
         self.for_unwritten(span, |held, _, _| {
@@ -387,18 +432,42 @@ impl FastState {
     }
 }
 
+/// The 16-byte lines of RDRAM that a span touches. One comparison finds
+/// whether a line is among them. Scans look at every entry and store without a
+/// condition, so that the compiler tests several at once.
+#[derive(Clone, Copy)]
+struct Lines {
+    first: u32,
+    count: u32,
+}
+
+impl Lines {
+    fn new(span: &std::ops::Range<usize>) -> Self {
+        let (first, end) = (span.start >> 4, span.end.div_ceil(16));
+        Self {
+            first: first as u32,
+            count: end.saturating_sub(first) as u32,
+        }
+    }
+
+    #[inline(always)]
+    fn contains(self, line: u32) -> bool {
+        line.wrapping_sub(self.first) < self.count
+    }
+}
+
 /// An entry of [`FastState::posted`] that names no line of RDRAM.
 const NOTHING: u32 = u32::MAX;
 
-/// Only these local instructions can change whether IP2 is visible.
-/// can_burst excludes ERL, so ERET clears EXL.
-fn changes_rcp_delivery(word: u32, gpr: &[u64; 32], status: u32) -> bool {
-    let after = match word {
-        Cop0::ERET => status & !2,
-        _ if word & 0xffe0_ffff == 0x4080_6000 => gpr[(word >> 16 & 31) as usize] as u32,
-        _ => return false,
-    };
-    burst::changes_rcp_gate(status, after)
+/// What ERET or MTC0 to Status leaves there. Only these local instructions
+/// can change whether IP2 is visible. can_burst excludes ERL, so ERET clears
+/// EXL.
+fn status_after(word: u32, gpr: &[u64; 32], status: u32) -> Option<u32> {
+    match word {
+        Cop0::ERET => Some(status & !Cop0::EXL),
+        _ if word & 0xffe0_ffff == 0x4080_6000 => Some(gpr[(word >> 16 & 31) as usize] as u32),
+        _ => None,
+    }
 }
 
 /// After checking for a change to the RCP interrupt gate, whether
@@ -416,16 +485,10 @@ fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
             word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
         0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
-        _ if word >> 26 == 0x23 => names_interrupt_mask(word, gpr),
+        _ if word >> 26 == 0x23 => burst::names_interrupt_mask(word, gpr),
         _ if word >> 26 == 0x2f => matches!(word >> 16 & 31, 4 | 5),
         _ => word >> 26 == 0x11,
     }
-}
-
-/// Whether a load or store names MI_INTR_MASK.
-fn names_interrupt_mask(word: u32, gpr: &[u64; 32]) -> bool {
-    let base = gpr[(word >> 21 & 31) as usize];
-    base.wrapping_add(word as i16 as u64) == 0xffff_ffff_a430_000c
 }
 
 /// Host translations for bursts, derived from the machine and not guest
@@ -628,7 +691,8 @@ impl Machine {
     /// reported at the end of its slice, `stop_at` does not stop at a delay
     /// slot that runs with its branch, and a request can retire one instruction
     /// more than its budget. An event that ends a wait starts a slice there, so
-    /// the next event can be reported later than it would be alone.
+    /// the next event can be reported later than it would be alone. It can
+    /// also change which video reads count toward the open RDRAM rows.
     ///
     /// This is host policy. Snapshots carry the state of either engine, and
     /// [`Self::restore`] keeps the choice made here.
@@ -981,9 +1045,20 @@ impl Machine {
         }
     }
 
+    /// Whether neither the RSP nor the RDP has anything to do. Only an exact
+    /// step that brings them to its time can change that.
+    fn rcp_rests(&self, time: crate::GuestTime) -> bool {
+        !self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+            && self.dp.as_ref().is_none_or(|dp| dp.rests(time.ticks()))
+    }
+
     /// The next device edge that the CPU could observe through an interrupt
-    /// or memory: every one but video reads and audio samples.
-    fn next_fast_edge(&mut self) -> u64 {
+    /// or memory: every one but video reads and audio samples. If the RCP
+    /// `rests` or the CPU waits, only some video lines count.
+    fn next_fast_edge(&mut self, rests: bool) -> u64 {
         [
             self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
             self.cartridge_si.as_ref().and_then(Si::next_due),
@@ -994,25 +1069,33 @@ impl Machine {
             self.disk_drive
                 .as_ref()
                 .and_then(crate::disk_drive::DiskDrive::next_due),
-            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+            self.vi.as_ref().map(|vi| {
+                if rests {
+                    vi.next_telling_line_tick()
+                } else {
+                    vi.next_line_tick()
+                }
+            }),
         ]
         .into_iter()
         .fold(u64::MAX, |edge, tick| edge.min(tick.unwrap_or(u64::MAX)))
     }
 
     /// The next edge at which a slice from `time` ends.
-    fn slice_edge(&mut self, time: crate::GuestTime) -> u64 {
+    fn slice_edge(&mut self, time: crate::GuestTime, rests: bool) -> u64 {
         let timer = self
             .cop0
             .as_ref()
             .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
-        self.next_fast_edge().min(timer)
+        self.next_fast_edge(rests).min(timer)
     }
 
     fn start_slice(&mut self, time: crate::GuestTime) {
-        let edge = self.slice_edge(time);
+        let rests = self.rcp_rests(time);
+        let edge = self.slice_edge(time, rests);
         let now = time.ticks();
-        self.fast_state().slice_end = edge.min(now + SLICE).max(now + 1);
+        let most = if rests { IDLE_SLICE } else { SLICE };
+        self.fast_state().slice_end = edge.min(now + most).max(now + 1);
         self.yields.slice = now;
     }
 
@@ -1242,6 +1325,12 @@ impl Machine {
             })
     }
 
+    /// Whether the guest has yet to bring the RSP through a whole word.
+    fn owes_rsp_word(&self) -> bool {
+        let reached = self.fast.as_ref().expect("the fast engine runs").rsp_time;
+        2 * self.cpu.time.ticks() >= reached + RSP_WORD
+    }
+
     /// Run a burst toward the slice's end.
     fn burst_fast(&mut self, request: &RunRequest, retired: u64) -> Progress {
         if !self.can_burst() {
@@ -1274,6 +1363,11 @@ impl Machine {
                 left = left.min(quiet);
             }
         }
+        let rsp_is_current = rsp_can_signal && !self.owes_rsp_word();
+        let returns_above = self
+            .yields
+            .ignores_returns_for(now)
+            .map_or(i64::MAX, |time| left.saturating_sub_unsigned(time));
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
@@ -1313,6 +1407,7 @@ impl Machine {
         {
             hits.clear();
         }
+        let result = self.cpu_stall.as_ref().and_then(|stall| stall.cop1_result);
         let mut burst = Burst {
             gpr: &mut self.cpu.gpr,
             fpr,
@@ -1341,6 +1436,10 @@ impl Machine {
                 .delay_slot
                 .map(|slot| (slot.branch_pc.0, slot.resume_pc.0)),
             left,
+            count: &|now_left| {
+                let taken = (left - now_left).cast_unsigned();
+                cop0.count(crate::GuestTime::from_ticks(now + taken))
+            },
             fetched: fast.fetched.as_mut_slice().try_into().expect("valid"),
             data: fast.data.as_mut_slice().try_into().expect("valid"),
             unwritten: fast.unwritten.as_mut_slice().try_into().expect("valid"),
@@ -1349,20 +1448,25 @@ impl Machine {
             posts: &mut fast.posts,
             rsp_runs,
             rsp_can_signal,
+            rsp_is_current,
             cached_segment,
             fills: 0,
             data_fills: 0,
             stalls: 0,
             cop1,
             fast_fp: cop1 && burst::has_fast_fp(*fcsr),
-            converts: false,
-            converted: None,
+            other_mode: cop1 && burst::has_other_mode(*fcsr),
+            computed: result.map(|fd| (fd, pc)),
             stepped_banks: 0,
-            created: false,
+            breaks_round: false,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             status: cop0.status,
             write_latch: cop0.write_latch,
+            epc: cop0.epc.0,
+            returned: false,
+            returns_above,
+            interrupt_mask: self.mi.as_ref().map_or(0, MipsInterface::mask),
             cause: cop0.cause(rcp_interrupt),
             publish: None,
             turn: None,
@@ -1377,13 +1481,14 @@ impl Machine {
             ),
         };
         let end = burst.run();
-        // As the exact step leaves it, if a conversion came last.
+        // As the exact step leaves it, if the next word can wait for it.
         let result = burst
-            .converted
-            .and_then(|(fd, left)| (left == burst.left).then_some(fd));
+            .computed
+            .and_then(|(fd, next)| (next == burst.pc).then_some(fd));
         let stepped_banks = burst.stepped_banks;
-        self.yields.broken |= burst.created;
+        self.yields.broken |= burst.breaks_round;
         let (status, write_latch) = (burst.status, burst.write_latch);
+        let (epc, returned) = (VirtualAddress(burst.epc), burst.returned);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -1399,7 +1504,8 @@ impl Machine {
         });
         if count != 0 {
             let cop0 = self.cop0.as_mut().expect("checked");
-            (cop0.status, cop0.write_latch) = (status, write_latch);
+            (cop0.status, cop0.write_latch, cop0.epc) = (status, write_latch, epc);
+            cop0.ll_bit &= !returned;
             cop0.tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = result;
             if stepped_banks != 0
@@ -1454,15 +1560,20 @@ impl Machine {
         if self.cpu.delay_slot.is_some() {
             return false;
         }
+        let cop0 = self.cop0.as_ref().expect("checked");
+        if let Some(after) = status_after(word, &self.cpu.gpr, cop0.status) {
+            let cause = cop0.cause(self.rcp_interrupt_requested());
+            let now = self.cpu.time.ticks();
+            return !burst::only_sets_mask(cop0.status, after, cause)
+                || word == Cop0::ERET && self.yields.ignores_returns_for(now).is_none();
+        }
         match word >> 26 {
-            0x10 if word & 0xffe0_ffff == 0x4080_6000 => {
-                let cop0 = self.cop0.as_ref().expect("checked");
-                let value = self.cpu.gpr[(word >> 16 & 31) as usize] as u32;
-                let cause = cop0.cause(self.rcp_interrupt_requested());
-                !burst::only_sets_mask(cop0.status, value, cause)
-            }
-            // MFC0 of Status.
-            0x10 => word & 0xffe0_ffff != 0x4000_6000,
+            // MFC0 of Count or Status, MTC0 to EPC.
+            0x10 => !matches!(
+                word & 0xffe0_ffff,
+                burst::READS_COUNT | 0x4000_6000 | burst::WRITES_EPC
+            ),
+            0x23 if burst::names_interrupt_mask(word, &self.cpu.gpr) => false,
             0x20..=0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
                 let base = self.cpu.gpr[(word >> 21 & 31) as usize];
                 let address = base.wrapping_add(word as i16 as u64) as u32;
@@ -1481,17 +1592,23 @@ impl Machine {
             .fast_map
             .as_ref()
             .and_then(|map| map.word(&self.ram, pc));
-        if word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
+        let after = word.and_then(|word| status_after(word, &self.cpu.gpr, status));
+        if after.is_some_and(|after| burst::changes_rcp_gate(status, after))
             && self.rsp_can_signal()
             && self.rsp_ahead.quiet_ticks(now) == 0
-            && 2 * now - self.fast_state().rsp_time >= RSP_WORD
-            && !self.owed_rsp_words_are_quiet()
+            && self.owes_rsp_word()
         {
-            // End the slice before catching up. If its last RSP word
-            // needs drawing, the retry still has to sample interrupts
-            // even though the RSP now owes no whole word.
-            self.fast_state().slice_end = 0;
-            return Progress::Used(0);
+            if !self.owed_rsp_words_are_quiet() {
+                // End the slice before catching up. If its last RSP word
+                // needs drawing, the retry still has to sample interrupts
+                // even though the RSP now owes no whole word.
+                self.fast_state().slice_end = 0;
+                return Progress::Used(0);
+            }
+            if self.rsp_ahead.quiet_ticks(now) > 0 && !self.needs_step() {
+                // A burst can run the word now.
+                return Progress::Used(0);
+            }
         }
         let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
         let fast = self.fast_state();
@@ -1529,7 +1646,8 @@ impl Machine {
                 .cop0
                 .as_ref()
                 .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
-            let edge = self.next_fast_edge().min(timer);
+            // A CPU that only waits notices no more lines beside drawing.
+            let edge = self.next_fast_edge(true).min(timer);
             if edge != u64::MAX {
                 end = edge;
             }
