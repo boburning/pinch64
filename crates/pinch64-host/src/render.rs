@@ -139,8 +139,8 @@ struct Drawn {
     targets: Vec<Range<usize>>,
     /// Each target's [`changed_span`] within it.
     changes: Vec<Option<Range<usize>>>,
-    /// The runs of hidden values that changed.
-    hidden_changes: Vec<Range<usize>>,
+    /// As `changes`, for the targets' hidden values.
+    hidden_changes: Vec<Option<Range<usize>>>,
     tmem: Box<[u8; RDP_TMEM_BYTES]>,
 }
 
@@ -1065,7 +1065,7 @@ impl Mirrors {
                 .expect("targets lie within RDRAM");
         }
         access.finish().map_err(RenderError::Renderer)?;
-        let mut hidden_changes = Vec::new();
+        let mut hidden_changes = Vec::with_capacity(targets.len());
         for range in &targets {
             let values = hidden_range(range);
             let first = values.start;
@@ -1084,10 +1084,7 @@ impl Mirrors {
                     .write_hidden_rdram(first, readback)
                     .map_err(RenderError::Renderer)?;
             }
-            hidden_changes.extend(
-                changed_runs(&self.hidden[values], readback)
-                    .map(|run| first + run.start..first + run.end),
-            );
+            hidden_changes.push(changed_span(&self.hidden[values], readback));
         }
         #[cfg(debug_assertions)]
         self.check_targets(processor, &targets)?;
@@ -1140,14 +1137,19 @@ impl Mirrors {
                 filtered,
             )?;
         }
-        let hidden_writes: Vec<_> = drawn
-            .hidden_changes
-            .into_iter()
-            .map(|run| RdpHiddenWrite {
-                address: 2 * run.start as u32,
-                values: &self.hidden_scratch[run],
-            })
-            .collect();
+        let mut hidden_writes = Vec::new();
+        for (range, change) in drawn.targets.iter().zip(drawn.hidden_changes) {
+            let values = hidden_range(range);
+            let address = 2 * values.start as u32;
+            let after = &self.hidden_scratch[values.clone()];
+            let stored = machine.observe_hidden_rdram(address, values.len());
+            for run in runs_to_write(&self.hidden[values], after, change, stored) {
+                hidden_writes.push(RdpHiddenWrite {
+                    address: address + 2 * run.start as u32,
+                    values: &after[run],
+                });
+            }
+        }
         machine
             .finish_rdp_submission(RdpCompletion {
                 writes: &writes,
@@ -1582,20 +1584,40 @@ fn append_data_writes<'a>(
         {
             return Err(RenderError::AmbiguousRdramWrite);
         }
-    } else if let Some(stored) = raw {
-        let Some(span) = change else {
-            return Ok(());
-        };
-        // Copy across gaps only if they still hold their synchronized
-        // values. The machine can then map and copy the span once.
-        if stored[span.clone()] == before[span.clone()] {
-            writes.push(write(span));
-            return Ok(());
-        }
     }
-    // An intervening write can make a gap newer than the mirror.
-    writes.extend(changed_runs(before, after).map(write));
+    let stored = raw.filter(|_| !filtered);
+    writes.extend(runs_to_write(before, after, change, stored).map(write));
     Ok(())
+}
+
+/// The ranges of `after` that bring its changes since `before` to the machine,
+/// which now holds `stored`, if that can be told. `change` is their
+/// [`changed_span`].
+fn runs_to_write<'a>(
+    before: &'a [u8],
+    after: &'a [u8],
+    change: Option<Range<usize>>,
+    stored: Option<&'a [u8]>,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    change.into_iter().flat_map(move |span| {
+        let (before, after) = (&before[span.clone()], &after[span.clone()]);
+        let start = span.start;
+        // Copy across gaps only if they still hold their synchronized values.
+        // The machine can then map and copy the span once. An intervening
+        // write can make a gap newer than the mirror.
+        let whole = stored
+            .is_some_and(|stored| stored[span] == *before)
+            .then_some(0..after.len());
+        let runs = whole
+            .is_none()
+            .then(|| changed_runs(before, after))
+            .into_iter()
+            .flatten();
+        whole
+            .into_iter()
+            .chain(runs)
+            .map(move |run| start + run.start..start + run.end)
+    })
 }
 
 const COMPARE_BYTES: usize = 64;
@@ -2004,13 +2026,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn publish_normalizes_wide_hidden_readback() {
+    const ROW: usize = 0x0010_0000;
+
+    /// A machine that waits for four pixels to be filled at [`ROW`], a renderer
+    /// that holds its memory, and what the sync said about the storage. The
+    /// hidden values from there on are 3, 3, 3, 3 and 1.
+    fn synced_for_a_filled_row() -> (Machine, Renderer, bool) {
         use pinch64_core::{
             CartridgeImage, ExecutionExit, PhysicalAddress, RdpOutput, RunRequest, VirtualAddress,
         };
 
-        const BASE: usize = 0x0010_0000;
+        const BASE: usize = ROW;
         const LIST: u32 = 0x500;
         let commands: [[u32; 2]; 5] = [
             [0x3f10_0003, BASE as u32], // RGBA16, four pixels wide
@@ -2061,6 +2087,33 @@ mod tests {
         let mut values = [0xff; 5];
         assert!(machine.read_hidden_rdram_for_rdp(BASE as u32, &mut values));
         assert_eq!(values, [3, 3, 3, 3, 1]);
+        (machine, renderer, filtered)
+    }
+
+    #[test]
+    fn a_newer_hidden_value_between_drawn_ones_survives_publication() {
+        // The draw changes the outer two of four values. What lies between
+        // comes back as the renderer got it, but the machine's has changed.
+        for (renderers, published) in [([3, 3], [3, 3]), ([3, 0], [3, 3])] {
+            let (mut machine, mut renderer, filtered) = synced_for_a_filled_row();
+            renderer.mirrors().hidden[ROW / 2 + 1..][..2].copy_from_slice(&renderers);
+            let drawn = [2, renderers[0], renderers[1], 1];
+            renderer.rdp.write_hidden_rdram(ROW / 2, &drawn).unwrap();
+            let target = ROW..ROW + 8;
+            renderer
+                .publish(&mut machine, vec![target], filtered)
+                .unwrap();
+            let mut values = [0xff; 5];
+            assert!(machine.read_hidden_rdram_for_rdp(ROW as u32, &mut values));
+            assert_eq!(values, [2, published[0], published[1], 1, 1]);
+        }
+    }
+
+    #[test]
+    fn publish_normalizes_wide_hidden_readback() {
+        const BASE: usize = ROW;
+        let (mut machine, mut renderer, filtered) = synced_for_a_filled_row();
+        let mut values = [0xff; 5];
 
         // Inject the draw's hidden readback. The wider values exercise both a
         // changed pair of ninth bits and a pair that already matches the machine.
