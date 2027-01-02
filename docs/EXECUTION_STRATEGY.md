@@ -512,7 +512,9 @@ support claim. The adoption decision identifies what remains shared and which
 engines or compiler forks coexist, converge or retire; it does not precommit to
 two engines, a universal IR or a plugin framework. Useful observations, fixes,
 knowledge and regressions return to the ordinary product even if a candidate is
-rejected. Default-player performance, compatibility and beta delivery continue.
+rejected. Default-player performance, compatibility and qualified previews continue
+as supporting work under the [investment direction](PRODUCT_ROADMAP.md#current-investment-priority).
+Beta is a later owner designation of a concrete build and supported scope.
 
 ### Preparation across scene changes
 
