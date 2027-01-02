@@ -3204,6 +3204,60 @@ byte count and SHA-256 of the whole. It names no path.
 
 A dump and a derived image of a private game are private.
 
+### Carry a cheat file to another version
+
+A cheat file names addresses of one version of a game. Another region or
+revision keeps the same variables elsewhere, so the player refuses a file
+made for a version that its `cartridge` lines do not name. `carry` writes the
+file for the other version from the main memory of both:
+
+```sh
+for version in FIRST SECOND; do
+  target/release/pinch64 cartridge run --fields 2100 --input "$work/start.script" \
+    --memory 0:0x400000 --memory-out "$work/$version.bin" "$version.z64"
+done
+cargo xtask program carry --out "$work/second.cht" \
+  "$work/FIRST.bin" "$work/SECOND.bin" first.cht
+```
+
+It aligns the code that both versions hold and reads which address each
+aligned pair of instructions forms. Such a pair says where one variable went.
+It needs no symbols and nothing about the game. An address is carried by one
+of these, or left out with the reason:
+
+| Evidence | The address |
+| --- | --- |
+| `code` | is in or next to code that both versions hold |
+| `reference` | is formed by code that both versions hold |
+| `neighbors` | lies between two known variables, at most 16 KiB apart, that moved by the same distance |
+| `contents` | is surrounded by equal contents, which moved like a nearest known variable |
+
+- **A cheat is carried whole or left out.** All places that a repeater
+  stores to must move together. Values stay as they are, so a cheat is also
+  left out if it stores or compares an address of the first version: a
+  pointer, a jump, or either half of an instruction pair that forms one.
+- **Repeated code is left out** where the versions show a different number of
+  repeats, since nothing says which repeat is which. The tool can't see that a
+  version has as many repeats in another order. Where several changes are
+  close together, or little code around the repeats matches, a repeat can
+  still be taken for its neighbor.
+- **The output has the form of the input**, one code per line with `[NAME]`
+  lines, or a RetroArch `.cht` file with its cheats numbered again. Comments
+  are not kept. `cartridge` lines name the first version, so the output has
+  none. Add the line for the second version by hand.
+- **Take both memory files at about the same point** of the game, in play if
+  possible. Code that only one of them holds can't be aligned. Objects that
+  the game places while it runs have no fixed address, and their cheats are
+  mostly left out.
+- **Carried is not tested.** The report says how each address was found, not
+  that the cheat works. Try it, as with any cheat file.
+
+The report is one JSON object, `pinch64-carry` version 1, with the evidence or
+the reason for every cheat. It names no path, but it holds the cheats' names.
+The files of a private game are private. The
+[authored control](../../crates/pinch64-program/src/carry/tests.rs) builds two
+versions of a small program and checks each kind of evidence and each reason.
+
 ### RSP product check
 
 `rsp-products` sums four 16.16 products in each of eight lanes. The
