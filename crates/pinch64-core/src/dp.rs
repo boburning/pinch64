@@ -980,6 +980,8 @@ impl Dpc {
         // Commands are fetched only here, during a register write: RSP leads
         // rely on that to run while XBUS reads DMEM.
         if !freeze {
+            // Whether deferred commands write none of the rest of a transfer.
+            let mut untouched = None;
             loop {
                 let pending = cursor.start_pending;
                 let Some(address) = cursor.next() else { break };
@@ -987,7 +989,17 @@ impl Dpc {
                 // Deferred commands may write the command memory: publish them
                 // before this fetch reads it.
                 let range = address as usize..address as usize + 8;
-                if deferred && !xbus && self.blocks(&range, Access::Read) {
+                if promoted {
+                    untouched = None;
+                }
+                if deferred
+                    && !xbus
+                    && !*untouched.get_or_insert_with(|| {
+                        let rest = address as usize..cursor.run_end as usize;
+                        !self.blocks(&rest, Access::Read)
+                    })
+                    && self.blocks(&range, Access::Read)
+                {
                     self.publish_requested = true;
                     self.sent_only = !self.footprint.blocks(&range, Access::Read);
                     return false;
@@ -2044,15 +2056,20 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         sp_dma: [Option<DmaSpan>; 2],
     ) -> bool {
         let (ram, layout) = (self.ram, self.rdram_map());
+        let identity = layout.is_identity(ram.len());
         let deferral = self
             .devices
-            .filter(|_| layout.is_identity(ram.len()))
+            .filter(|_| identity)
             .and_then(|devices| devices.deferral(ram.len(), sp_dma));
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
-        let fetch =
-            |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
+        let fetch = |address: u32, xbus: bool| {
+            if identity && !xbus {
+                return ram.get(address as usize..)?.first_chunk().copied();
+            }
+            fetch_doubleword(address, xbus, Some(dmem), ram, layout)
+        };
         let accepted = dp.write_with_window(
             register,
             value,
@@ -2546,6 +2563,107 @@ mod capture_capacity_witness {
                     assert_eq!(pages >> (page % 64) & 1 != 0, held, "{at:#x} {access:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_fetch_waits_for_output_over_any_part_of_its_list() {
+        const IMAGE: u32 = 0x10_0000;
+        let fill = [
+            0x3f10_000f_0000_0000 | u64::from(IMAGE),
+            0x2d00_0000_0000_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000,
+        ];
+        let fetch =
+            |at: u32, _| Some((fill.get(at as usize / 8).copied().unwrap_or(0)).to_be_bytes());
+        let deferral = Deferral {
+            ram_bytes: 4 << 20,
+            dma: [None; 6],
+        };
+        let write = |dp: &mut Dpc, register, value| {
+            let now = GuestTime::from_ticks(10);
+            let source = Submitter::Rsp.into();
+            dp.write(register, value, now, fetch, source, Some(&deferral))
+        };
+        let mut drawn = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(write(&mut drawn, 0, 0) && write(&mut drawn, 4, 8 * fill.len() as u32));
+        assert_eq!(drawn.stage, OutputStage::Deferred);
+        let end = (IMAGE..)
+            .step_by(8)
+            .find(|&at| !drawn.output_blocks(&(at as usize..at as usize + 8), Access::Read));
+        let end = end.unwrap();
+        for (list, free) in [
+            (IMAGE - 0x100..IMAGE, true),
+            (IMAGE - 0x100..IMAGE + 8, false),
+            (IMAGE..IMAGE + 8, false),
+            (end - 8..end + 0x100, false),
+            (end..end + 0x100, true),
+        ] {
+            let mut dp = drawn.clone();
+            assert!(write(&mut dp, 0, list.start));
+            assert_eq!(write(&mut dp, 4, list.end), free, "{list:x?}");
+            assert_eq!(dp.take_publish_request(), !free, "{list:x?}");
+
+            // The same list behind one that FREEZE holds.
+            let mut dp = drawn.clone();
+            assert!(write(&mut dp, 0xc, 1 << 3)); // SET_FREEZE
+            for (register, value) in [(0, 0x1000), (4, 0x1010), (0, list.start), (4, list.end)] {
+                assert!(write(&mut dp, register, value));
+            }
+            assert_eq!(write(&mut dp, 0xc, 1 << 2), free, "{list:x?}"); // CLR_FREEZE
+            assert_eq!(dp.take_publish_request(), !free, "{list:x?}");
+        }
+    }
+
+    #[test]
+    fn a_list_comes_from_the_chip_that_answers_its_address() {
+        use crate::{Machine, PhysicalAddress, VirtualAddress, rsp::DpcPort};
+        const CHIP: usize = 1 << 21;
+        for swapped in [false, true] {
+            let mut machine = Machine::with_ram(VirtualAddress(0), Machine::BASE_RDRAM_BYTES);
+            for (chip, color) in [(0, 0x1111_1111_u32), (1, 0x2222_2222)] {
+                let words = [0x3700_0000_u32.to_be_bytes(), color.to_be_bytes()];
+                machine.ram[chip * CHIP..][..8].copy_from_slice(words.as_flattened());
+            }
+            let ri = machine.ri.insert(Default::default());
+            ri.enable_chip_routing();
+            for (offset, value) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+                assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), value));
+            }
+            let at = PhysicalAddress(0x03f8_0008);
+            assert!(ri.write_broadcast_delay(at, 0x1808_2838, Some(16)));
+            // Move chip 0 aside, enable both and give each its place.
+            let [first, second] = if swapped {
+                [0x0800_0000, 0]
+            } else {
+                [0, 0x0800_0000]
+            };
+            let enable = if swapped { 0x03f0_000c } else { 0x03f0_080c };
+            for (address, value) in [
+                (0x03f0_0004, 0x1000_0000),
+                (0x03f0_100c, 0x4600_0000),
+                (0x03f0_0004, second),
+                (enable, 0x4600_0000),
+                (0x03f0_1004, first),
+            ] {
+                assert!(ri.write_chip_word(PhysicalAddress(address), value));
+            }
+            let map = machine.rdram_map();
+            assert_eq!(map.is_identity(machine.ram.len()), !swapped);
+            machine.dp = Some(Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            });
+            machine.rsp = Some(Default::default());
+            let (rsp, mut bus) = machine.rsp_with_dpc().unwrap();
+            let dmem = rsp.local_memory();
+            assert!(bus.write(0, 0, dmem, [None; 2]) && bus.write(4, 8, dmem, [None; 2]));
+            let color = machine.dp.unwrap().state.register(0x37).unwrap()[1];
+            assert_eq!(color, if swapped { 0x2222_2222 } else { 0x1111_1111 });
         }
     }
 

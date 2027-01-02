@@ -461,15 +461,17 @@ impl Dpc {
     /// How many leading intakes no longer change CURRENT at `now`: each is
     /// complete or followed by one already shown.
     fn retired(&self, now: u64) -> usize {
-        let intakes = &self.intakes;
-        intakes
-            .iter()
-            .enumerate()
-            .take_while(|&(at, intake)| {
-                let next_shown = || intakes.get(at + 1).is_some_and(|next| next.tick <= now);
-                intake.tick <= now && (intake.last_arrival() <= now || next_shown())
-            })
-            .count()
+        let shown = |intake: &Intake| intake.tick <= now;
+        let mut retired = 0;
+        let mut front = self.intakes.front().filter(shown);
+        while let Some(intake) = front {
+            front = self.intakes.get(retired + 1).filter(shown);
+            if front.is_none() && intake.last_arrival() > now {
+                break;
+            }
+            retired += 1;
+        }
+        retired
     }
 
     /// When the latest fetch or START shows in full after `delay`.
