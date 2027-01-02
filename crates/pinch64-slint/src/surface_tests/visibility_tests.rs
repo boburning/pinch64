@@ -5101,10 +5101,19 @@ fn repeated_setting_changes_stay_on_their_row() {
             ..paused.clone()
         });
         draw(&ui);
-        let label = format!("Game resolution · {value}");
+        let label = if value.ends_with("when reopened") {
+            format!("Game resolution · {value}")
+        } else {
+            format!("Game resolution (changes on reopening) · {value}")
+        };
         let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
         let row = row.unwrap_or_else(|| panic!("no {label}"));
         assert_eq!(row.accessible_enabled(), Some(true), "{label}");
+        assert!(
+            row.accessible_description()
+                .unwrap()
+                .contains("faster graphics card")
+        );
     }
     show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {

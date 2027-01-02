@@ -191,6 +191,20 @@ fn movie_picker_and_pause_work_at_double_text_with_controller_and_keyboard() {
     assert_eq!(log.get(), Intent::Watch);
     ui.set_screen(Screen {
         picking_movie: true,
+        ..paused.clone()
+    });
+    settle();
+    inside(&ui, "Back");
+    assert_eq!(
+        button(&ui, "Back").accessible_description().as_deref(),
+        Some("No recordings found in the movies folder.")
+    );
+    navigate(&ui, Phase::Paused, Pending::None, vec![Activate]);
+    assert_eq!(log.get(), Intent::Back);
+    ui.set_screen(paused.clone());
+    settle();
+    ui.set_screen(Screen {
+        picking_movie: true,
         movie_choice: 9999,
         more_movies: true,
         ..paused.clone()

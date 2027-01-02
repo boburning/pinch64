@@ -75,19 +75,24 @@ export component PictureRows inherits VerticalLayout {
         ? root.wider-height + root.note-height + 2 * root.spacing : 0px;
     spacing: 8px;
 
-    if root.scoped : MenuButton {
-        caption: @tr("Picture settings");
-        value: root.screen.picture-scope == PictureScope.this-game ? @tr("This game")
-            : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept
-                || root.unavailable != "" ? @tr("Every game")
-            : root.repairable ? @tr("Repair this game’s…")
-            : @tr("Couldn’t use this game’s");
-        enabled: root.enabled && (root.problem == "" || root.repairable);
-        description: root.note;
-        preferred: root.preferred == Intent.picture-scope;
-        viewport: root.viewport;
-        reveal(position, size) => { root.reveal(position, size); }
-        clicked => { root.request(Intent.picture-scope); }
+    // Slint can reuse a removed component's accessibility id for the
+    // next component's same item index. Keep the focused scope off the
+    // root index shared by the pause menu commands.
+    if root.scoped : VerticalLayout {
+        MenuButton {
+            caption: @tr("Picture settings");
+            value: root.screen.picture-scope == PictureScope.this-game ? @tr("This game")
+                : root.screen.picture-scope == PictureScope.every-game || root.screen.picture-scope == PictureScope.own-kept
+                    || root.unavailable != "" ? @tr("Every game")
+                : root.repairable ? @tr("Repair this game’s…")
+                : @tr("Couldn’t use this game’s");
+            enabled: root.enabled && (root.problem == "" || root.repairable);
+            description: root.note;
+            preferred: root.preferred == Intent.picture-scope;
+            viewport: root.viewport;
+            reveal(position, size) => { root.reveal(position, size); }
+            clicked => { root.request(Intent.picture-scope); }
+        }
     }
     if root.note != "" && root.unavailable == "" : Text {
         text: root.note;
@@ -166,13 +171,18 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-flashing); }
     }
     if root.resolution : MenuButton {
-        caption: @tr("Game resolution");
+        private property <bool> explain-change: root.screen.paused && root.screen.display-editable
+            && root.screen.resolution != GameResolution.original-next
+            && root.screen.resolution != GameResolution.double-next;
+        caption: self.explain-change ? @tr("Game resolution (changes on reopening)") : @tr("Game resolution");
         value: root.screen.resolution == GameResolution.original ? @tr("Original")
             : root.screen.resolution == GameResolution.double ? @tr("Double")
             : root.screen.resolution == GameResolution.original-next ? @tr("Original when reopened")
             : root.screen.resolution == GameResolution.double-next ? @tr("Double when reopened")
             : @tr("Double couldn’t start");
-        description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
+        description: root.screen.paused && root.screen.display-editable
+            ? @tr("Double draws the game more finely and needs a faster graphics card.")
+            : @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
         read-below: root.skipped-wider;
         enabled: root.enabled && root.screen.display-editable;
         viewport: root.viewport;

@@ -2217,6 +2217,12 @@ impl Desktop {
             more_movies: self.movie_choices.as_ref().is_some_and(|v| v.len() > 1),
             movie: match view.movie {
                 MovieStatus::Watching => MovieState::Watching,
+                MovieStatus::Recording => MovieState::Recording,
+                // Watch closes the picker before the worker has replaced the
+                // last result. Showing it again would repeat its live notice.
+                _ if view.phase == Phase::Paused && view.pending == Pending::Pausing => {
+                    MovieState::Off
+                }
                 MovieStatus::Complete => MovieState::Complete,
                 MovieStatus::Differs(_) => MovieState::Differs,
                 MovieStatus::Stopped => MovieState::Stopped,
@@ -2231,7 +2237,6 @@ impl Desktop {
                 MovieStatus::Renderer => MovieState::Renderer,
                 MovieStatus::Unreadable => MovieState::Unreadable,
                 MovieStatus::Off => MovieState::Off,
-                MovieStatus::Recording => MovieState::Recording,
                 MovieStatus::Saved(_) => MovieState::Saved,
                 MovieStatus::Limit(_) => MovieState::Limit,
                 MovieStatus::Empty => MovieState::Empty,
@@ -2853,6 +2858,34 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         desktop.view.phase = Phase::Home;
     }
     Desktop::finish(app).unwrap();
+}
+
+#[cfg(all(test, slint_inspection))]
+#[test]
+fn starting_playback_does_not_announce_the_previous_movie_result() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let (ui, app) = setup::folder::tests::connect(root.path(), false, None);
+    let mut desktop = app.borrow_mut();
+    desktop.view.phase = Phase::Paused;
+    desktop.view.movie = MovieStatus::Saved(1);
+    desktop.project(&ui);
+    let saved = || {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &ui,
+            "Movie saved in movies/1",
+        )
+        .next()
+        .is_some()
+    };
+    assert!(saved());
+    desktop.movie_choices = Some(vec![1]);
+    desktop.project(&ui);
+    assert!(!saved());
+    desktop.movie_choices = None;
+    desktop.view.pending = Pending::Pausing;
+    desktop.project(&ui);
+    assert!(!saved());
 }
 
 #[cfg(all(test, slint_inspection))]

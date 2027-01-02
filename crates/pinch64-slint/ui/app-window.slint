@@ -1537,8 +1537,10 @@ export component AppWindow inherits Window {
                                 padding: 4px;
                                 padding-right: 18px;
                                 spacing: 8px;
-                                if root.screen.picking-movie && root.screen.movie-choice == 0 : Text {
-                                    text: @tr("No recordings found in the movies folder.");
+                                property <string> empty-message: root.screen.picking-movie && root.screen.movie-choice == 0
+                                    ? @tr("No recordings found in the movies folder.") : "";
+                                if movie-items.empty-message != "" : Text {
+                                    text: movie-items.empty-message;
                                     wrap: word-wrap;
                                     color: Theme.text;
                                     accessible-role: text;
@@ -1559,7 +1561,8 @@ export component AppWindow inherits Window {
                                         : item == Intent.return-to-movie ? @tr("Return to movie")
                                         : item == Intent.resume && root.screen.practicing ? @tr("Resume practice")
                                         : item == Intent.resume ? @tr("Resume movie") : @tr("Stop movie");
-                                    description: item == Intent.next-movie ? @tr("Selected movie {}", root.screen.movie-choice)
+                                    description: item == Intent.back ? movie-items.empty-message
+                                        : item == Intent.next-movie ? @tr("Selected movie {}", root.screen.movie-choice)
                                         : item == Intent.resume || item == Intent.practice ? movie-help.text : "";
                                     read-below: item == Intent.stop-movie ? movie-help.height + movie-items.spacing : 0px;
                                     enabled: !root.busy;
