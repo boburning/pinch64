@@ -6,6 +6,7 @@ mod trial;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::{Parser, Subcommand};
+use pinch64_program::carry::{Versions, carry_cheats};
 use pinch64_program::{
     BuildOptions, CodeMap, FALLBACK_LIMIT, Fallback, LIMIT, MapKey, RetireRecord, Sweep, build,
     code_origin, derive_image, measure, parse_json, read_input, rebuild, write_new,
@@ -25,6 +26,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Carry a cheat file from one version of a game to another.
+    Carry {
+        /// New cheat file for the second version, in the same form.
+        #[arg(long)]
+        out: PathBuf,
+        /// Main memory of the version that the cheats are for, from address
+        /// zero, as `cartridge run --memory 0:0x400000 --memory-out` has it.
+        from_memory: PathBuf,
+        /// The same of the other version, at about the same point of the game.
+        to_memory: PathBuf,
+        cheats: PathBuf,
+    },
     /// Search for additional observed code with deterministic controller scripts.
     Explore(explorer::Request),
     /// Compare instruction-cache fills with PI loads and the z64 image.
@@ -154,6 +167,22 @@ fn private_outputs() {
 
 fn run(command: Task) -> Result<(u8, Value)> {
     match command {
+        Task::Carry {
+            out,
+            from_memory,
+            to_memory,
+            cheats,
+        } => {
+            let versions = Versions::compare(
+                &read("first memory file", &from_memory)?,
+                &read("second memory file", &to_memory)?,
+            )?;
+            let cheats = read("cheat file", &cheats)?;
+            // Published lists also come in older encodings. Only names differ.
+            let (text, report) = carry_cheats(&versions, &String::from_utf8_lossy(&cheats))?;
+            write_new(&out, text.as_bytes(), "cheat file")?;
+            Ok((0, report))
+        }
         Task::Explore(request) => request.run(),
         Task::CodeOrigin {
             record,

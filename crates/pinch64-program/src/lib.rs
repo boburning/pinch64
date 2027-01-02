@@ -5,6 +5,7 @@
 //! dependency. The research runner checks the emitted plan against live words.
 
 mod build;
+pub mod carry;
 pub mod explore;
 mod fallback;
 use pinch64_artifacts as input;
