@@ -48,7 +48,7 @@ jobs:
   lookup:
     name: Look up advisories for the current lock
     if: github.repository == 'boburning/pinch64'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
