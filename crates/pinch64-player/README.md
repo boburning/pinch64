@@ -394,7 +394,11 @@ but no single source digest (a multi-game ZIP), its four records are
 followed by the 32-byte SHA-256 of the selected N64 image before patching.
 Choosing another member refuses the launch. Forget the entry to start
 with another member. Versions 1–7 have no bindings.
-An older player cannot read version 8. Forgetting a game removes the binding
+The player writes version 7 when no entry has a Transfer Pak binding,
+so Preview 25 can still list those games and offer Continue for compatible
+states. An unchanged list keeps its existing format until rewritten.
+Even one empty Transfer Pak binding requires version 8 for the list.
+Preview 25 cannot read that list. Forgetting a game removes the binding
 and leaves its cartridge save alone.
 
 - [Setup](../pinch64-sdl/src/setup.rs) begins with `P64SET`, a version,

@@ -53,7 +53,7 @@ impl Favorites {
 
     /// Add or remove one game. Returns the favorites as written.
     pub fn set(profile: &Path, game: [u8; 32], favorite: bool) -> Result<Self, WriteStateError> {
-        SETTINGS.update(
+        SettingsFile::update(
             profile,
             || Self::load(profile),
             |current| {
@@ -65,7 +65,7 @@ impl Favorites {
                 }
                 Ok(next)
             },
-            |next| next.games.iter().flatten().copied().collect(),
+            |next| (SETTINGS, next.games.iter().flatten().copied().collect()),
         )
     }
 }

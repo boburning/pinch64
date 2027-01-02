@@ -158,11 +158,10 @@ impl SettingsFile<'_> {
     /// instead of replacing it. A writer holding the lock is retried briefly
     /// too. Returns the list as written.
     pub fn update<T: PartialEq>(
-        &self,
         profile: &Path,
         load: impl Fn() -> io::Result<T>,
         change: impl Fn(&T) -> io::Result<T>,
-        encode: impl Fn(&T) -> Vec<u8>,
+        encode: impl Fn(&T) -> (Self, Vec<u8>),
     ) -> Result<T, WriteStateError> {
         let mut attempts = 0;
         loop {
@@ -171,7 +170,8 @@ impl SettingsFile<'_> {
             if next == current {
                 return Ok(next);
             }
-            match self.save(profile, &encode(&next), || Ok(load()? == current)) {
+            let (file, payload) = encode(&next);
+            match file.save(profile, &payload, || Ok(load()? == current)) {
                 Err(WriteStateError::BeforeReplacement(error))
                     if attempts < 4
                         && matches!(
