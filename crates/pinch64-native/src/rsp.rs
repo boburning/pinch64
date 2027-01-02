@@ -1123,9 +1123,8 @@ mod tests {
         let left = [0x8000, 0x7fff, 0xffff, 0x8000, 0x7fff, 0xffff, 1, 0];
         let right = [0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 1, 0xffff, 1];
         let prior: [i64; 8] = [
-            // The first two doubled products wrap past MAX and MIN respectively.
-            (1 << 47) - 1,
             -(1 << 47),
+            (1 << 47) - 1,
             0xffff,
             0x7fff_ffff,
             -0x8000_0001,
@@ -1134,6 +1133,11 @@ mod tests {
             -(1 << 32),
         ];
         for kind in [L, M, N, H, F, U] {
+            let mut prior = prior;
+            if kind == U {
+                // The first two doubled products wrap past MAX and MIN respectively.
+                prior.swap(0, 1);
+            }
             for accumulate in [false, true] {
                 // Overwrite VS. Every accumulator slice is observable.
                 let op = Vector {
