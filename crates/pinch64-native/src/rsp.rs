@@ -1132,7 +1132,7 @@ mod tests {
             1 << 32,
             -(1 << 32),
         ];
-        for kind in [L, M, N, H, F] {
+        for kind in [L, M, N, H, F, U] {
             for accumulate in [false, true] {
                 // Overwrite VS. Every accumulator slice is observable.
                 let op = Vector {
@@ -1154,7 +1154,7 @@ mod tests {
                     let (a, b) = (left[i], right[i]);
                     let signed = |x: u16| i64::from(x as i16);
                     let product = match kind {
-                        F => 2 * signed(a) * signed(b) + if accumulate { 0 } else { 0x8000 },
+                        F | U => 2 * signed(a) * signed(b) + if accumulate { 0 } else { 0x8000 },
                         L => (i64::from(a) * i64::from(b)) >> 16,
                         M => signed(a) * i64::from(b),
                         N => i64::from(a) * signed(b),
@@ -1164,6 +1164,8 @@ mod tests {
                     let acc = (sum << 16) >> 16;
                     let expected = match kind {
                         M | H | F => (acc >> 16).clamp(-32768, 32767) as u16,
+                        U if acc > 0x7fff_ffff => 0xffff,
+                        U => (acc.max(0) >> 16) as u16,
                         L | N if acc < -0x8000_0000 => 0,
                         L | N if acc > 0x7fff_ffff => 0xffff,
                         L | N => acc as u16,
