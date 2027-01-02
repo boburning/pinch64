@@ -7,7 +7,7 @@
 //! [`Operation::Call`]s to the host, in program order. The code runs to
 //! completion with no guest pointers or persistent entry points.
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, mem::MaybeUninit};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
@@ -19,6 +19,7 @@ use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, CompileError, finish_code, host_module};
 
+mod marks;
 mod vectors;
 pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
 
@@ -130,6 +131,13 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    fn validate(self) -> Result<(), String> {
+        if self.vector >= 32 || self.element >= 16 || !self.kind.supported() {
+            return Err("invalid RSP vector transfer".to_owned());
+        }
+        Ok(())
+    }
+
     fn is_store(self) -> bool {
         matches!(self.kind, TransferKind::Store(_))
     }
@@ -162,6 +170,85 @@ pub enum Control {
     Vco,
     Vcc,
     Vce,
+}
+
+/// What one vector word leaves in a slice of the accumulator or in VD.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Slice {
+    Keep,
+    Clear,
+    Join,
+}
+
+/// Words that write one lane of VD.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lane {
+    Move,
+    /// Take the last output and leave an input for a double word.
+    High,
+    Single,
+    Double,
+}
+
+/// An update of the host's second banks. A scalar mask is a word, and
+/// register zero has none. Addresses come from the guest's registers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mark {
+    Join {
+        output: u8,
+        left: u8,
+        right: u8,
+    },
+    /// Any mark in the bytes marks the whole register.
+    Load {
+        output: u8,
+        base: u8,
+        offset: i16,
+        width: Width,
+    },
+    Store {
+        source: u8,
+        base: u8,
+        offset: i16,
+        width: Width,
+    },
+    Transfer(Transfer),
+    ReadVector {
+        output: u8,
+        source: VectorByte,
+    },
+    WriteVector {
+        input: u8,
+        destination: VectorByte,
+    },
+    ReadControl {
+        output: u8,
+        source: Control,
+    },
+    /// Join the masks of VS and the routed VT, of the accumulator, or of both.
+    /// `high` names the two upper slices, which always hold the same mask.
+    Vector {
+        vd: u8,
+        vs: u8,
+        vt: u8,
+        element: u8,
+        sources: bool,
+        accumulator: bool,
+        high: Slice,
+        low: Slice,
+        output: Slice,
+    },
+    Lane {
+        kind: Lane,
+        vd: u8,
+        lane: u8,
+        vt: u8,
+        element: u8,
+    },
+    ReadAccumulator {
+        vd: u8,
+        element: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -222,6 +309,8 @@ pub enum Operation {
     SaveBase(u8),
     /// Pass two addresses to the host, earlier one in the low half.
     CallPair { index: u32, input: u8 },
+    /// Update the banks of [`Host::marks`]. No effect on the guest's.
+    Mark(Mark),
 }
 
 /// The disjoint storage a block borrows between host calls. Lane zero is
@@ -242,12 +331,24 @@ pub struct Banks<'a> {
     pub divider: &'a mut [u32; 2],
 }
 
+/// Banks for [`Operation::Mark`] and one mask for each scalar register.
+/// The divider holds the masks of its pending input and of its last output.
+pub struct MarkBanks<'a> {
+    pub banks: Banks<'a>,
+    pub scalars: &'a mut [u32; REGISTERS],
+}
+
 /// The state a compiled block borrows beyond the scalar registers.
 pub trait Host {
     /// What the call indices of one block mean.
     type Calls;
     /// The current banks, which may move during a call.
     fn banks(&mut self) -> Banks<'_>;
+    /// The second banks, disjoint from the first ones. Required to run a block
+    /// with an [`Operation::Mark`].
+    fn marks(&mut self) -> Option<MarkBanks<'_>> {
+        None
+    }
     /// Run call `index` with its input register's value and return the
     /// value for its output register. It is called from generated code, so a
     /// panic here aborts the process.
@@ -284,9 +385,29 @@ impl<H: Host> Frame<H, H::Calls> {
     }
 }
 
+/// The guest's banks and, once a block uses them, the second ones. Generated
+/// code reaches all of it from the address of the guest's frame.
+#[repr(C)]
+struct Frames<H, C = ()> {
+    guest: Frame<H, C>,
+    /// Initialized unless `scalars` is null. Its calls are never used.
+    marks: MaybeUninit<Frame<H, C>>,
+    scalars: *mut u32,
+}
+
+impl<H: Host> Frames<H, H::Calls> {
+    /// Take the current second banks from `host`, which is the guest frame's.
+    fn take_marks(&mut self, host: &mut H) {
+        let MarkBanks { banks, scalars } = host.marks().expect("a host with marks");
+        let frame = Frame::new(self.guest.host, banks, self.guest.calls);
+        self.marks.write(frame);
+        self.scalars = scalars.as_mut_ptr();
+    }
+}
+
 /// Called from generated code with the block's frame.
 extern "C" fn call_host<H: Host, const REFRESH: bool>(
-    frame: *mut Frame<H, H::Calls>,
+    frame: *mut Frames<H, H::Calls>,
     index: u32,
     operand: u32,
 ) -> u32 {
@@ -296,11 +417,14 @@ extern "C" fn call_host<H: Host, const REFRESH: bool>(
     // writes before a call. If generated code can access any bank again, REFRESH is
     // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
-    let host = unsafe { &mut *frame.host };
-    let calls = unsafe { &*frame.calls };
+    let host = unsafe { &mut *frame.guest.host };
+    let calls = unsafe { &*frame.guest.calls };
     let result = host.call(calls, index, operand);
     if REFRESH {
-        *frame = Frame::new(frame.host, host.banks(), frame.calls);
+        frame.guest = Frame::new(frame.guest.host, host.banks(), frame.guest.calls);
+        if !frame.scalars.is_null() {
+            frame.take_marks(host);
+        }
     }
     result
 }
@@ -326,6 +450,7 @@ pub struct CompiledBlock {
     refresh_banks: bool,
     /// Whether a callback may move the banks without refreshing the frame.
     leaves_banks: bool,
+    marks: bool,
 }
 
 impl CompiledBlock {
@@ -344,6 +469,7 @@ impl CompiledBlock {
             entry,
             code_bytes,
             refresh_banks,
+            marks: operations.iter().any(|op| matches!(op, Operation::Mark(_))),
             leaves_banks: !refresh_banks
                 && operations
                     .iter()
@@ -371,7 +497,7 @@ impl CompiledBlock {
 /// Runs blocks one after another on the same borrowed state.
 pub struct Runner<'a, H: Host> {
     registers: &'a mut [u32; REGISTERS],
-    frame: Frame<H, H::Calls>,
+    frame: Frames<H, H::Calls>,
     status: u32,
     /// Whether the last block may have left the frame's bank pointers behind.
     stale: bool,
@@ -385,7 +511,12 @@ impl<'a, H: Host> Runner<'a, H> {
     pub fn new(registers: &'a mut [u32; REGISTERS], host: &'a mut H, status: u32) -> Self {
         let host: *mut H = host;
         // SAFETY: `host` comes from a live exclusive reference.
-        let frame = Frame::new(host, unsafe { &mut *host }.banks(), std::ptr::null());
+        let guest = Frame::new(host, unsafe { &mut *host }.banks(), std::ptr::null());
+        let frame = Frames {
+            guest,
+            marks: MaybeUninit::uninit(),
+            scalars: std::ptr::null_mut(),
+        };
         Self {
             registers,
             frame,
@@ -402,12 +533,18 @@ impl<'a, H: Host> Runner<'a, H> {
         if self.stale {
             // SAFETY: The runner still holds the exclusive borrow of the host,
             // and no other reference to it is live between runs.
-            let banks = unsafe { &mut *self.frame.host }.banks();
-            self.frame = Frame::new(self.frame.host, banks, calls);
+            let banks = unsafe { &mut *self.frame.guest.host }.banks();
+            self.frame.guest = Frame::new(self.frame.guest.host, banks, calls);
         }
-        self.frame.calls = calls;
+        self.frame.guest.calls = calls;
+        if block.marks {
+            // SAFETY: As above.
+            let host = unsafe { &mut *self.frame.guest.host };
+            self.frame.take_marks(host);
+        }
         self.stale = block.leaves_banks;
-        let call: extern "C" fn(*mut Frame<H, H::Calls>, u32, u32) -> u32 = if block.refresh_banks {
+        let call: extern "C" fn(*mut Frames<H, H::Calls>, u32, u32) -> u32 = if block.refresh_banks
+        {
             call_host::<H, true>
         } else {
             call_host::<H, false>
@@ -419,7 +556,8 @@ impl<'a, H: Host> Runner<'a, H> {
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
         // SIMD alignment. VCO and VCC accesses each use one aligned u16.
-        // VCE accesses only its single byte.
+        // VCE accesses only its single byte. The second banks have the same
+        // layout, and a block that uses them has just had them taken.
         // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
         // the code can use them, and the next run otherwise.
@@ -511,9 +649,7 @@ fn lower(
             }
             Operation::Transfer(op) => {
                 read(op.base)?;
-                if op.vector >= 32 || op.element >= 16 || !op.kind.supported() {
-                    return Err("invalid RSP vector transfer".to_owned());
-                }
+                op.validate()?;
                 continue;
             }
             Operation::Vector(op) => {
@@ -521,6 +657,12 @@ fn lower(
                 continue;
             }
             Operation::Boundary { .. } => continue,
+            Operation::Mark(mark) => {
+                if let Some(base) = mark.validate()? {
+                    read(base)?;
+                }
+                continue;
+            }
             Operation::ReadVector { output, source } => {
                 source.validate()?;
                 output
@@ -613,6 +755,10 @@ fn lower(
         written: [false; REGISTERS],
     };
     let mut vectors = vectors::Vectors::default();
+    let mut marks = operations
+        .iter()
+        .any(|op| matches!(op, Operation::Mark(_)))
+        .then(|| marks::Marks::new(&mut emitter, frame));
     let mut segment = 0;
     let mut saved = None;
     for &operation in operations {
@@ -620,6 +766,9 @@ fn lower(
             Operation::Boundary { needs } => {
                 saved = None;
                 vectors.flush(&mut emitter.builder);
+                if let Some(marks) = &mut marks {
+                    marks.flush(&mut emitter.builder);
+                }
                 let builder = &mut emitter.builder;
                 let [leave, stay] = [builder.create_block(), builder.create_block()];
                 let decision = builder.use_var(taken);
@@ -658,28 +807,14 @@ fn lower(
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
             }
-            Operation::Transfer(op) => match op.kind {
-                TransferKind::Lpv | TransferKind::Luv => {
-                    let address = emitter.address(op.base, op.offset);
-                    // Each half must fit in DMEM even when the second
-                    // starts at zero. Never read through the bank end.
-                    let first = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !7);
-                    let next = emitter.builder.ins().iadd_imm_s(first, 8);
-                    let next = emitter.builder.ins().band_imm_u(next, DMEM_MASK);
-                    let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
-                    vectors.packed(&mut emitter.builder, frame, halves, address, op);
-                }
-                TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
-                    let address = emitter.address(op.base, op.offset);
-                    let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
-                    let dmem = emitter.dmem_address(row);
-                    vectors.quad(&mut emitter.builder, frame, dmem, address, op);
-                }
-                TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
-                    vectors.before_transfer(&mut emitter.builder, op.vector, op.is_store());
-                    emitter.transfer(frame, op, bytes);
-                }
-            },
+            Operation::Transfer(op) => {
+                let address = emitter.address(op.base, op.offset);
+                emitter.move_row(&mut vectors, frame, address, op);
+            }
+            Operation::Mark(mark) => marks
+                .as_mut()
+                .expect("declared above")
+                .emit(&mut emitter, mark),
             Operation::Vector(op) => {
                 vectors.emit(&mut emitter.builder, frame, op);
             }
@@ -694,6 +829,9 @@ fn lower(
             Operation::SaveBase(input) => saved = Some(emitter.register(input)),
             Operation::Call { index, input, .. } | Operation::CallPair { index, input } => {
                 vectors.flush(&mut emitter.builder);
+                if let Some(marks) = &mut marks {
+                    marks.flush(&mut emitter.builder);
+                }
                 let mut operand = emitter.register(input);
                 let output = if let Operation::Call { output, .. } = operation {
                     output
@@ -721,12 +859,18 @@ fn lower(
                             .ins()
                             .load(pointer_type, MemFlagsData::trusted(), frame, 0);
                     emitter.builder.def_var(dmem, pointer);
+                    if let Some(marks) = &mut marks {
+                        marks.refresh(&mut emitter);
+                    }
                 }
             }
             _ => emitter.operation(operation),
         }
     }
     vectors.flush(&mut emitter.builder);
+    if let Some(marks) = &mut marks {
+        marks.flush(&mut emitter.builder);
+    }
     emitter.leave(registers, segment, taken, jump);
     emitter.builder.finalize(target);
     Ok((id, refresh_banks))
@@ -870,6 +1014,7 @@ impl Emitter<'_> {
             | Operation::ReadVector { .. }
             | Operation::WriteVector { .. }
             | Operation::Transfer(_)
+            | Operation::Mark(_)
             | Operation::Vector(_) => {
                 unreachable!("emitted by the block")
             }
@@ -1002,14 +1147,43 @@ impl Emitter<'_> {
         self.builder.seal_block(join);
     }
 
-    fn transfer(&mut self, frame: Value, op: Transfer, bytes: u8) {
+    /// Move bytes between a vector register and DMEM at `address`.
+    fn move_row(
+        &mut self,
+        vectors: &mut vectors::Vectors,
+        frame: Value,
+        address: Value,
+        op: Transfer,
+    ) {
+        match op.kind {
+            TransferKind::Lpv | TransferKind::Luv => {
+                // Each half must fit in DMEM even when the second
+                // starts at zero. Never read through the bank end.
+                let first = self.builder.ins().band_imm_u(address, DMEM_MASK & !7);
+                let next = self.builder.ins().iadd_imm_s(first, 8);
+                let next = self.builder.ins().band_imm_u(next, DMEM_MASK);
+                let halves = [self.dmem_address(first), self.dmem_address(next)];
+                vectors.packed(&mut self.builder, frame, halves, address, op);
+            }
+            TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
+                let row = self.builder.ins().band_imm_u(address, DMEM_MASK & !15);
+                let dmem = self.dmem_address(row);
+                vectors.quad(&mut self.builder, frame, dmem, address, op);
+            }
+            TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
+                vectors.before_transfer(&mut self.builder, op.vector, op.is_store());
+                self.transfer(frame, address, op, bytes);
+            }
+        }
+    }
+
+    fn transfer(&mut self, frame: Value, address: Value, op: Transfer, bytes: u8) {
         let vectors = self.builder.ins().load(
             self.pointer_type,
             MemFlagsData::trusted(),
             frame,
             std::mem::offset_of!(Frame<()>, vectors) as i32,
         );
-        let address = self.address(op.base, op.offset);
         // Both banks hold bytes in guest order except that each vector
         // lane is a native u16. Resolve the element mapping at compile time.
         let count = if op.is_store() {
@@ -1278,6 +1452,106 @@ mod tests {
             ]
         );
         assert_eq!(bank.vco, 0);
+    }
+
+    /// Two sets of banks that move on every call.
+    struct MarkedBank {
+        guest: Bank,
+        marks: Box<Bank>,
+        scalars: Box<[u32; 32]>,
+    }
+
+    impl Host for MarkedBank {
+        type Calls = ();
+
+        fn banks(&mut self) -> Banks<'_> {
+            self.guest.banks()
+        }
+
+        fn marks(&mut self) -> Option<MarkBanks<'_>> {
+            Some(MarkBanks {
+                banks: self.marks.banks(),
+                scalars: &mut self.scalars,
+            })
+        }
+
+        fn call(&mut self, calls: &(), index: u32, operand: u32) -> u32 {
+            // Spoil the old banks, which stay allocated until all are replaced.
+            let (mut marks, mut scalars) = (Box::new(Bank::new()), self.scalars.clone());
+            marks.dmem.copy_from_slice(&*self.marks.dmem);
+            marks.vectors = self.marks.vectors;
+            std::mem::swap(&mut self.marks, &mut marks);
+            std::mem::swap(&mut self.scalars, &mut scalars);
+            marks.dmem.fill(0);
+            marks.vectors = [[0; 8]; 32];
+            scalars.fill(0);
+            self.guest.call(calls, index, operand)
+        }
+    }
+
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
+    #[test]
+    fn marks_stay_in_their_own_banks_when_a_call_moves_them() {
+        let transfer = |offset, kind| {
+            Mark::Transfer(Transfer {
+                base: 1,
+                offset,
+                vector: 3,
+                element: 0,
+                kind,
+            })
+        };
+        let [load, store] = [(4, true), (16, false)].map(|(offset, load)| {
+            let (base, width) = (1, Width::Halfword);
+            if load {
+                let output = 2;
+                Mark::Load {
+                    output,
+                    base,
+                    offset,
+                    width,
+                }
+            } else {
+                let source = 2;
+                Mark::Store {
+                    source,
+                    base,
+                    offset,
+                    width,
+                }
+            }
+        });
+        let block = CompiledBlock::compile(&[
+            Operation::Mark(load),
+            Operation::Mark(transfer(8, TransferKind::Load(8))),
+            Operation::Call {
+                index: 7,
+                input: 0,
+                output: 4,
+            },
+            Operation::Mark(store),
+            Operation::Mark(transfer(24, TransferKind::Store(8))),
+        ])
+        .unwrap();
+        let mut host = MarkedBank {
+            guest: Bank::new(),
+            marks: Box::new(Bank::new()),
+            scalars: Box::new([0; 32]),
+        };
+        // One marked byte marks the whole scalar. A vector keeps its bytes.
+        host.marks.dmem[0x105] = 1;
+        host.marks.dmem[0x108..0x110].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut registers = [0; 32];
+        registers[1] = 0x100;
+        block.run(&mut registers, &mut host, &(), 0, u32::MAX);
+        assert_eq!(host.scalars[2], u32::MAX);
+        assert_eq!(host.marks.dmem[0x110..0x113], [255, 255, 0]);
+        assert_eq!(host.marks.dmem[0x118..0x120], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(host.guest.dmem[1..], [0; DMEM_BYTES - 1]);
+        assert_eq!((registers[2], registers[4]), (0, 1));
     }
 
     #[test]
