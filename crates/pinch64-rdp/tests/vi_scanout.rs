@@ -302,6 +302,25 @@ fn double_scale_scanout_follows_hidden_only_changes() {
         .count();
     assert_eq!(mismatches, 0);
 
+    // Several ranges in one write, and another write right behind it, with
+    // values that are wrong until the second one.
+    rdp.set_hidden_rdram(&vec![0b11; len]).unwrap();
+    let (start, half) = (FB as usize / 2, len / 2);
+    let mut processor = rdp.processor().unwrap();
+    processor
+        .write_hidden_spans([
+            (0, &partial[..start]),
+            (start, &vec![0b11; 64][..]),
+            (start + 64, &partial[start + 64..half]),
+            (half, &partial[half..]),
+        ])
+        .unwrap();
+    processor
+        .write_hidden_rdram(start, &partial[start..start + 64])
+        .unwrap();
+    drop(processor);
+    assert!(rdp.scanout().unwrap() == expected);
+
     // The first host write to a new renderer must follow its initial fill
     // of the scaled hidden copy (all 3s) rather than be overwritten by it.
     let mut first = double();

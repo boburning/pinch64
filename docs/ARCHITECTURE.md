@@ -5969,7 +5969,13 @@ does not sample input. Clearing bit 6 allows a later read to use the same
 offset without configuring again. See the SM5 [channel transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L641-L658)
 and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L734-L755).
 The reference models the frame and RD64B completion. Wire pulse duration,
-device-specific reset effects and send-only transfers remain uncovered.
+device-specific reset effects and send-only transfers to connected
+devices remain uncovered. On an empty controller port a send-only
+packet clears both RX flags and leaves the next packet intact. This
+assumes successful transmission. The [SM5 transfer loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L658-L705)
+skips receive-error polling for a zero count. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181)
+sets bit 7 even then. The firmware model is the basis here, pending
+a console measurement.
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
@@ -5992,6 +5998,14 @@ above the single SRAM bank reads as zero and ignores writes with the ordinary
 CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue.
+
+A controller also accepts a write of 1–31 data bytes. The reply follows
+the transmitted prefix. It is zero, or 0xff when the accessory is absent,
+still awaiting identification or addressed with a bad CRC. A Controller
+Pak changes only the transmitted bytes of the addressed block. This follows
+the [ares controller model](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L264-L348).
+Short writes have no console measurement here and retain the fallback
+timing below.
 
 On the timed path, a frame whose only active channel is one accessory
 read (`02`, 3/33 bytes) or write (`03`, 35/1 bytes) to a connected
