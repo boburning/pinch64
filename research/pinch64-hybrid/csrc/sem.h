@@ -828,7 +828,7 @@ AI int fp_move(FIELDS) {
 }
 AI int op_10(FIELDS) {
   DECODE
-  // MFC0 and MTC0 of Status, as the Fast engine's burst runs them. A write
+  // MFC0 and MTC0 of Status, fewer than the Fast engine's burst runs. A write
   // may only enable or disable interrupts. One that lets an interrupt in goes
   // to the exact step, which ends the slice for it.
   enum { STATUS = 12 << 11, IE = 1, EXL_ERL = 6, INTERRUPTS = 0xff00 };

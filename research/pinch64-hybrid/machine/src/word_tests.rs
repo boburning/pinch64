@@ -43,6 +43,7 @@ fn fast(case: &Sample) -> (bool, State) {
         fcsr: &mut actual.fcsr,
         status: 0,
         write_latch: 0,
+        epc: None,
         cause: 0,
         pc: actual.pc,
         slot: None,
