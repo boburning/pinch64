@@ -5993,6 +5993,14 @@ CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue.
 
+A controller also accepts a write of 1–31 data bytes. The reply follows
+the transmitted prefix. It is zero, or 0xff when the accessory is absent,
+still awaiting identification or addressed with a bad CRC. A Controller
+Pak changes only the transmitted bytes of the addressed block. This follows
+the [ares controller model](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L264-L348).
+Short writes have no console measurement here and retain the fallback
+timing below.
+
 On the timed path, a frame whose only active channel is one accessory
 read (`02`, 3/33 bytes) or write (`03`, 35/1 bytes) to a connected
 controller completes 132,000 CPU ticks (66,000 Count) after RD64B issue

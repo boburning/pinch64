@@ -2424,6 +2424,31 @@ mod tests {
     }
 
     #[test]
+    fn short_pak_writes_reply_after_the_sent_prefix() {
+        let mut si = Si::cartridge(None);
+        si.attach_controller_pak(Box::new([0x55; CONTROLLER_PAK_BYTES]));
+        // A three-byte write to block zero, followed by one reply byte.
+        let write = [6, 1, 3, 0, 0, 0x12, 0x34, 0x56, 0xaa, 0xfe];
+        let mut reply = write;
+        let mut ram = issue_reply(&mut si, &write, 0, 10, false);
+        reply[8] = 0xff; // Still waiting for identification.
+        complete_reply(&mut si, &mut ram, 12, &reply);
+        assert_eq!(&si.controller_pak_contents().unwrap()[..4], &[0x55; 4]);
+
+        let info = [1, 3, 0, 0, 0, 0, 0xfe];
+        let mut ram = issue_reply(&mut si, &info, 20, 30, false);
+        complete_reply(&mut si, &mut ram, 32, &[1, 3, 0, 5, 0, 3, 0xfe]);
+
+        let mut ram = issue_reply(&mut si, &write, 40, 50, false);
+        reply[8] = 0;
+        complete_reply(&mut si, &mut ram, 52, &reply);
+        assert_eq!(
+            &si.controller_pak_contents().unwrap()[..4],
+            &[0x12, 0x34, 0x56, 0x55]
+        );
+    }
+
+    #[test]
     fn timed_pak_block_reads_and_writes_take_their_wire_time() {
         // libultra's frames: a NOP, the TX and RX lengths, the command, the
         // block address, 32 data bytes and the data CRC slot. 0xd1 is the

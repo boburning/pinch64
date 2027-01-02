@@ -121,7 +121,7 @@ fn supported(
     match channel {
         port if port < PORTS && ports[port] == PortDevice::Controller => matches!(
             (tx, rx, command),
-            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3) | (11, 1, GAME_ID)
+            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (4..=35, 1.., 3) | (11, 1, GAME_ID)
         ),
         // A mouse answers Info, reset and reads. It gives Pak commands no
         // answer.
