@@ -122,6 +122,10 @@ impl Placement {
     /// Use backward branches as a cheap proxy for hot code. Include the
     /// delay slot. This needs no run-time instrumentation or recompilation.
     fn sites(&self, function: &Function) -> Vec<bool> {
+        // Respect the same host restriction as access::compile.
+        if cfg!(target_endian = "big") {
+            return Vec::new();
+        }
         let count = function.words.len();
         match self {
             Self::Shared => Vec::new(),
