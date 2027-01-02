@@ -100,7 +100,20 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
     assert_eq!(ports.map(|port| port.is_some()), [true, true, false, false]);
     assert_eq!(ports[1], Some(ControllerState::default()), "a neutral pad");
 
+    // Keep the open request pending while identical pads return in reverse
+    // order. Neither may claim a seat by arriving first.
     for id in ids {
+        detach(id);
+    }
+    player.observe(true);
+    let returning = [attach(1), attach(0)];
+    let opening = player.observe(true);
+    assert_eq!(opening.pending, Pending::Opening);
+    assert_eq!(opening.missing_gamepads, 0b11);
+    for id in returning {
+        let candidates = &player.sdl.as_ref().unwrap().unassigned;
+        assert!(candidates.iter().any(|pad| pad.id == JoystickId::from(id)));
+        assert_eq!(port_of(&player, id), None);
         detach(id);
     }
     take(0);
