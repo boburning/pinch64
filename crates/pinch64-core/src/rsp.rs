@@ -399,6 +399,42 @@ impl Rsp {
             | (u16::from(self.signals) << 7)
     }
 
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn halted(&self) -> bool {
+        self.halted
+    }
+
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn observe_tasks(&mut self, tasks: crate::graphics_tasks::Tap) {
+        self.memory.tasks = tasks;
+    }
+
+    /// A copy that only its owner follows.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn unobserved(&self) -> Self {
+        let mut copy = self.clone();
+        copy.memory.tasks = Default::default();
+        copy.memory.camera = None;
+        copy
+    }
+
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn dmem_and_registers(
+        &mut self,
+    ) -> (&mut [u8; crate::sp_memory::BANK_BYTES], &[u32; 32]) {
+        (self.memory.dmem_mut(), &self.registers)
+    }
+
+    /// Complete DMA up to and including the next transfer whose last row
+    /// lands in DMEM, or all of it if there is none.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn finish_dma_to_landing(
+        &mut self,
+        dram: &mut [u8],
+    ) -> Option<crate::sp_dma::Landing> {
+        self.dma.finish_to_landing(&mut self.memory, dram)
+    }
+
     pub(crate) fn interrupt_pending(&self) -> bool {
         self.interrupt_pending
     }
@@ -1435,6 +1471,8 @@ impl Rsp {
         self.taken_slot = taken;
         self.halted |= self.single_step || broke;
         if broke {
+            #[cfg(feature = "graphics-tasks")]
+            self.memory.tasks.broke(self.signals);
             self.broke = true;
             self.interrupt_pending |= self.interrupt_on_break;
         }

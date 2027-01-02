@@ -10,6 +10,8 @@ native-rsp = ["dep:pinch64-native"]
 # The player and the libretro core enable it on Linux and Windows x86-64.
 compiled-cpu = ["dep:pinch64-native"]
 rdp-output-window = []
+# Record graphics tasks and run them again (#420). No player enables it.
+graphics-tasks = []
 
 [build-dependencies]
 proc-macro2.workspace = true

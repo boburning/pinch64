@@ -23,6 +23,19 @@ pub fn interpreter() -> Result<()> {
         ]),
         &["reference::fast::tests::compiled_words_match_the_exact_step_at_edge_operands"],
     )?;
+    passed(
+        test(&[
+            "-p",
+            "pinch64-core",
+            "--features",
+            "graphics-tasks,native-rsp",
+            "--lib",
+            "--test",
+            "fast_engine",
+            "graphics_tasks",
+        ]),
+        &["graphics_tasks::a_task_gives_its_commands_again_once_its_late_list_is_known"],
+    )?;
     // The same filter matches a rollback case without native RSP support.
     passed(
         test(&[

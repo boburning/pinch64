@@ -104,6 +104,13 @@ impl HiddenRdram {
         &mut self.moved
     }
 
+    /// The pages written since [`Self::take_written`], or `None` when every
+    /// page counts.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn pending_pages(&self) -> Option<&[u64]> {
+        (!self.all_written).then_some(&self.written)
+    }
+
     /// The RAM ranges written since the previous call, in page units and in
     /// order, or `None` when every page counts. Clears the record.
     ///

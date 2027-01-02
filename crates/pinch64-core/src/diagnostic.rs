@@ -1174,6 +1174,8 @@ impl Machine {
         );
         self.fast.clone_from(&snapshot.fast);
         self.fast_restored(snapshot.ram.len());
+        #[cfg(feature = "graphics-tasks")]
+        self.graphics_tasks_restored();
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.

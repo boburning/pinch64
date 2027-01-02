@@ -177,6 +177,12 @@ impl Yields {
     /// A context, the thread's stack and the queues.
     const PAGES: u32 = 8;
 
+    /// The pages kept out of the record of written ones.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn pages_aside(&self) -> &[u64] {
+        &self.written
+    }
+
     pub(super) fn follows(&self) -> bool {
         self.pc != Self::NOWHERE
     }

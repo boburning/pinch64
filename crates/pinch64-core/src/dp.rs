@@ -615,6 +615,10 @@ impl Clone for GuardsFollowed {
 pub(crate) struct Dpc {
     #[serde(skip)]
     flat: Option<Box<flat::Layer>>,
+    /// Host observation, which a copy shares.
+    #[cfg(feature = "graphics-tasks")]
+    #[serde(skip)]
+    tasks: crate::graphics_tasks::Tap,
     cursor: Cursor,
     xbus: bool,
     freeze: bool,
@@ -757,17 +761,33 @@ impl Dpc {
         if self.output_pending() || self.output_deferred() {
             return None;
         }
-        let state = &self.state;
         Some(RdpStateRecord {
-            commands: (0..STATE_SLOTS)
-                .filter(|slot| state.framed & 1 << slot != 0)
-                .map(|slot| {
-                    let word = state.words[slot];
-                    [(word >> 32) as u32, word as u32]
-                })
-                .collect(),
-            tmem: &state.tmem,
+            commands: self.state_commands(),
+            tmem: &self.state.tmem,
         })
+    }
+
+    /// See [`RdpStateRecord::commands`].
+    pub(crate) fn state_commands(&self) -> Vec<[u32; 2]> {
+        let state = &self.state;
+        (0..STATE_SLOTS)
+            .filter(|slot| state.framed & 1 << slot != 0)
+            .map(|slot| {
+                let word = state.words[slot];
+                [(word >> 32) as u32, word as u32]
+            })
+            .collect()
+    }
+
+    /// Whether commands come from DMEM.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn xbus(&self) -> bool {
+        self.xbus
+    }
+
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn observe_tasks(&mut self, tasks: crate::graphics_tasks::Tap) {
+        self.tasks = tasks;
     }
 
     /// The register offset for a physical address in the DPC window. The eight
@@ -1247,6 +1267,8 @@ impl Dpc {
         if let Some(layer) = &mut self.flat {
             layer.camera.push(std::mem::take(&mut layer.edge));
         }
+        #[cfg(feature = "graphics-tasks")]
+        self.tasks.command(command);
         self.state.record(command);
         if opcode == SYNC_FULL {
             self.pipe_open = false;
@@ -1657,6 +1679,8 @@ impl crate::Machine {
     /// would hide writes from it.
     pub fn take_rdram_writes_for_rdp(&mut self) -> Option<Vec<std::ops::Range<u32>>> {
         let identity = self.rdp_rdram_map().is_identity(self.ram.len());
+        #[cfg(feature = "graphics-tasks")]
+        self.graphics_tasks_note_written();
         let written = self.hidden_rdram.as_mut()?.take_written(identity)?;
         Some(
             written
@@ -1764,6 +1788,8 @@ impl crate::Machine {
                 Ok(range.start / 2..range.end / 2)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(feature = "graphics-tasks")]
+        self.graphics_tasks_note_drawn(&ranges);
         for (write, range) in writes.iter().zip(ranges) {
             if let Some(hidden) = &mut self.hidden_rdram {
                 hidden.drawn(range.clone());
@@ -2028,6 +2054,10 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
             (self.source, dmem.camera.as_deref()),
             Completion::Store(deferral.as_ref()),
         );
+        #[cfg(feature = "graphics-tasks")]
+        if accepted {
+            dp.tasks.submitted(ram);
+        }
         if accepted && let Some(due) = dp.next_due() {
             // A texture completion can follow the next VI read but
             // precede the end of an otherwise skippable interval.

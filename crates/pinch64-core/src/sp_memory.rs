@@ -9,6 +9,10 @@ pub(crate) const BANK_BYTES: usize = 0x1000;
 pub(crate) struct SpLocalMemory {
     #[serde(skip)]
     pub(crate) camera: Option<Box<crate::rsp::camera::Camera>>,
+    /// Host observation, which a copy shares.
+    #[cfg(feature = "graphics-tasks")]
+    #[serde(skip)]
+    pub(crate) tasks: crate::graphics_tasks::Tap,
     #[serde(with = "crate::snapshot::bytes")]
     banks: Box<[u8; 2 * BANK_BYTES]>,
     /// Host bookkeeping for compiled RSP blocks; not guest state.
@@ -35,6 +39,8 @@ impl Clone for SpLocalMemory {
     fn clone(&self) -> Self {
         Self {
             camera: self.camera.clone(),
+            #[cfg(feature = "graphics-tasks")]
+            tasks: self.tasks.clone(),
             banks: self.banks.clone(),
             #[cfg(feature = "native-rsp")]
             imem: self.imem,
@@ -44,6 +50,8 @@ impl Clone for SpLocalMemory {
     // Copy into the existing banks instead of allocating new ones.
     fn clone_from(&mut self, source: &Self) {
         self.camera.clone_from(&source.camera);
+        #[cfg(feature = "graphics-tasks")]
+        self.tasks.clone_from(&source.tasks);
         // Local RSP clocks can change DMEM while the same IMEM is
         // reused across many consecutive lead checkpoints.
         #[cfg(feature = "native-rsp")]
@@ -63,6 +71,8 @@ impl Default for SpLocalMemory {
     fn default() -> Self {
         Self {
             camera: None,
+            #[cfg(feature = "graphics-tasks")]
+            tasks: Default::default(),
             banks: Box::new([0; 2 * BANK_BYTES]),
             #[cfg(feature = "native-rsp")]
             imem: ImemGeneration::fresh(),
@@ -139,8 +149,8 @@ impl SpLocalMemory {
         }
     }
 
-    /// The DMEM bank, for compiled RSP blocks.
-    #[cfg(feature = "native-rsp")]
+    /// The DMEM bank, for compiled RSP blocks and what observes a task.
+    #[cfg(any(feature = "native-rsp", feature = "graphics-tasks"))]
     pub(crate) fn dmem_mut(&mut self) -> &mut [u8; BANK_BYTES] {
         (&mut self.banks[..BANK_BYTES])
             .try_into()
