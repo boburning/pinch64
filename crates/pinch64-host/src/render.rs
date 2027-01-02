@@ -126,8 +126,8 @@ struct Mirrors {
 
 /// What the machine held at a field or submission, for [`Mirrors::upload`].
 struct Upload {
-    /// The pages to compare.
-    ranges: Vec<Range<u32>>,
+    /// The pages to compare, or none if the renderer's contents are unknown.
+    ranges: Option<Vec<Range<u32>>>,
     /// The machine's memory and hidden memory, read afresh.
     #[cfg(debug_assertions)]
     expected: (Vec<u8>, Vec<u8>),
@@ -632,7 +632,7 @@ impl Renderer {
         // Both views are complete here. Compare before overwriting the
         // last scanout's source, even when alternating framebuffers.
         let repeat = picture
-            && mirrors.synced
+            && upload.ranges.is_some()
             && readback.matches(registers, factor, &mirrors.rdram, &mirrors.scratch);
         mirrors.upload(&mut processor, &upload)?;
         drop(processor);
@@ -764,9 +764,11 @@ impl Mirrors {
     fn take_memory(&mut self, machine: &mut Machine) -> Result<(Upload, bool), RenderError> {
         let written = machine.take_rdram_writes_for_rdp();
         let check_storage = written.is_none();
-        let ranges = match written {
-            Some(ranges) if self.synced => ranges,
-            _ => std::iter::once(0..self.rdram.len() as u32).collect(),
+        let all = std::iter::once(0..self.rdram.len() as u32);
+        // Until the upload, only its page list knows what differs.
+        let (synced, ranges) = match (std::mem::take(&mut self.synced), written) {
+            (true, Some(ranges)) => (true, ranges),
+            (synced, _) => (synced, all.collect()),
         };
         for range in &ranges {
             let bytes = range.start as usize..range.end as usize;
@@ -775,7 +777,6 @@ impl Mirrors {
                 || !machine.read_hidden_rdram_for_rdp(range.start, &mut self.hidden_scratch[values])
             {
                 // Nothing was sent, but the scratch buffers may have changed.
-                self.synced = false;
                 return Err(RenderError::UnmappedRdram);
             }
         }
@@ -790,7 +791,7 @@ impl Mirrors {
             expected
         };
         let upload = Upload {
-            ranges,
+            ranges: synced.then_some(ranges),
             #[cfg(debug_assertions)]
             expected,
         };
@@ -804,10 +805,9 @@ impl Mirrors {
         processor: &mut Processor<'_>,
         upload: &Upload,
     ) -> Result<(), RenderError> {
-        if std::mem::take(&mut self.synced) {
-            self.upload_changes(processor, &upload.ranges)
-        } else {
-            self.upload_all(processor)
+        match &upload.ranges {
+            Some(ranges) => self.upload_changes(processor, ranges),
+            None => self.upload_all(processor),
         }
         .map_err(RenderError::Renderer)?;
         #[cfg(debug_assertions)]
@@ -3429,7 +3429,9 @@ mod tests {
         assert!(session.take_pending_frame().unwrap().finish().is_err());
         assert!(matches!(
             session.run_field(ControllerState::default()),
-            CartridgeField::Halted(Halt::Render(RenderError::Renderer(_)))
+            CartridgeField::Halted(Halt::Render(RenderError::Renderer(
+                RdpError::InvalidArgument
+            )))
         ));
         assert!(session.snapshot().is_none());
         // The next renderer starts over.

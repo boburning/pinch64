@@ -314,8 +314,14 @@ impl Drop for Sender {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
             drop(worker.work);
-            // A panic there already failed its field.
-            let _ = worker.thread.join();
+            // A panic there already failed its field. Debug builds also pass
+            // it on, so that a failed check of theirs cannot go unnoticed.
+            if let Err(panic) = worker.thread.join()
+                && cfg!(debug_assertions)
+                && !thread::panicking()
+            {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }

@@ -1007,9 +1007,11 @@ impl Rdp {
 
     /// Runs `work` on a thread of this renderer and returns at once with the
     /// picture of its [`Processor::scan_out`]. Every other use of the renderer
-    /// waits until `work` is done. Its error is also reported by each
-    /// [`Self::processor`] and [`Self::rdram`] until a rebuild, and by the
-    /// picture if that was not scanned out yet. The picture is empty when VI
+    /// waits until `work` is done. Each [`Self::processor`] and [`Self::rdram`]
+    /// reports its error until a rebuild. A picture that it did not scan out
+    /// fails with [`RdpError::Internal`]. If `work` panics, that is its error,
+    /// and debug builds pass the panic on when this renderer is rebuilt or
+    /// dropped. The picture is empty when VI
     /// shows nothing. Needs the renderer's own device.
     pub fn send_field(
         &mut self,
@@ -2061,7 +2063,7 @@ mod frontend_device_tests {
         let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
         draw_and_show(&mut rdp);
         let picture = send(&mut rdp, CommandList::refused(), Vec::new()).unwrap();
-        assert!(picture.finish().is_err());
+        assert_eq!(picture.finish().err(), Some(RdpError::Internal));
         assert_eq!(rdp.rdram().err(), Some(RdpError::InvalidArgument));
         assert_eq!(rdp.tmem().err(), Some(RdpError::InvalidArgument));
         assert!(send(&mut rdp, CommandList::default(), Vec::new()).is_err());
@@ -2079,12 +2081,26 @@ mod frontend_device_tests {
             .unwrap();
         assert!(!picture.finish().unwrap().rgba.is_empty());
         assert_eq!(rdp.tmem().err(), Some(RdpError::InvalidArgument));
-        // And its thread can die.
-        let mut rdp = rdp.rebuild().unwrap();
-        let picture = rdp.send_field(|_| panic!("a test of a panic")).unwrap();
-        assert_eq!(picture.finish().err(), Some(RdpError::Internal));
-        assert_eq!(rdp.tmem().err(), Some(RdpError::Internal));
-        drop(rdp);
+    }
+
+    #[test]
+    fn a_panic_on_the_thread_fails_its_field_and_reaches_debug_callers() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        for rebuild in [false, true] {
+            let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+            let picture = rdp.send_field(|_| panic!("a test of a panic")).unwrap();
+            assert_eq!(picture.finish().err(), Some(RdpError::Internal));
+            assert_eq!(rdp.tmem().err(), Some(RdpError::Internal));
+            let retired = catch_unwind(AssertUnwindSafe(|| {
+                if rebuild {
+                    rdp.rebuild().unwrap().tmem().unwrap();
+                } else {
+                    drop(rdp);
+                }
+            }));
+            assert_eq!(retired.is_err(), cfg!(debug_assertions));
+        }
     }
 
     #[test]
