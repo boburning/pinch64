@@ -1332,8 +1332,9 @@ impl Rdp {
 
 impl Rdp {
     /// Scans out as [`Self::scanout`] does, into an image this renderer owns
-    /// instead of host memory, and submits the work to the queue. `None` when
-    /// VI shows nothing. The image replaces an undelivered previous one.
+    /// instead of host memory, and submits the work to the queue. A dark field
+    /// produces opaque black on a frontend device and `None` on an owned
+    /// device. The image replaces an undelivered previous one.
     pub fn scanout_image(&mut self) -> Result<Option<ScanoutImage>, RdpError> {
         self.forget_picture();
         let mut image = ffi::Image::default();
@@ -2307,11 +2308,40 @@ mod frontend_device_tests {
     }
 
     #[test]
+    fn a_blank_field_clears_the_delivered_picture() {
+        let frontend = TestFrontend::new().unwrap();
+        let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
+        draw_and_show(&mut rdp);
+        rdp.scanout_image().unwrap();
+        let visible = rdp.deliver_image().unwrap();
+        let mut previous = rdp.retain_delivered_image().unwrap();
+
+        rdp.set_vi_register(ViRegister::Control, 0).unwrap();
+        rdp.scanout_image().unwrap();
+        rdp.scanout_image().unwrap();
+        let blank = rdp.deliver_image().expect("replace the visible picture");
+        let mut held = rdp.retain_delivered_image().unwrap();
+        assert_eq!(rdp.scanout_image().unwrap(), Some(blank));
+        assert!(
+            TestFrontend::read_retained_image(&mut held, &blank)
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255])
+        );
+        assert!(
+            TestFrontend::read_retained_image(&mut previous, &visible)
+                .iter()
+                .any(|p| p[..3] != [0; 3])
+        );
+    }
+
+    #[test]
     fn a_delivered_scanout_image_is_handed_over_once() {
         let frontend = TestFrontend::new().unwrap();
         let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
-        // VI_CTRL type 0 shows nothing.
-        assert_eq!(rdp.scanout_image().unwrap(), None);
+        // A frontend can still be showing a picture from a previous timeline.
+        let dark = rdp.scanout_image().unwrap().unwrap();
+        assert_eq!((dark.width, dark.height), (320, 240));
+        assert_eq!(rdp.deliver_image(), Some(dark));
         assert_eq!(rdp.deliver_image(), None);
 
         draw_and_show(&mut rdp);
