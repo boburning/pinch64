@@ -24,6 +24,12 @@ it need not demonstrate a player benefit before it starts.
 | Keep development and ordinary play trustworthy | Fix shared correctness, ordinary progress, input/output, recovery and launch problems that prevent useful play or invalidate the work. Keep reproducible previews and perform the focused measurements and portability checks the current work needs. |
 | Broaden the product when justified | Additional platforms, packaging variants and optional polish follow the work above unless a current consumer, useful learning opportunity or concrete blocker justifies bringing a slice forward. Release qualification follows a chosen build and supported scope; an unchosen beta checklist does not generate work. |
 
+For a selected game experience, [#4](https://github.com/boburning/pinch64/issues/4)
+coordinates integration through the existing execution, enhancement and M4/M5
+owners. Keep its intended benefit, initial supported scope, integration owner
+and remaining work on the live delivery issue. Use [#3](https://github.com/boburning/pinch64/issues/3)
+for useful knowledge and the next reuse question.
+
 Honor active claims and coordinate any remaining scope with their owners.
 Finish small, nearly complete slices when that costs less than stopping.
 This order does not reopen stopped experiments, apart from exploration under
@@ -117,10 +123,15 @@ Use [existing routes](IMPLEMENTATION_PLAN.md#fn64-follow-through) to
 measure input response, stalls and sound interruptions when entering
 a new scene and on replay against current defaults. Prefer fixes that
 help several games. [D34](DECISIONS.md#d34-delivery-boundaries) adopts
-the base runtime. [D33's catalogue](DECISIONS.md#december-27-catalogue-scope)
-does not put compiled game code in the player.
+the base runtime. [Automatic CPU compilation](DECISIONS.md#december-31-automatic-compilation-is-the-current-main-route)
+is adopted in the Windows/Linux x86-64 player and core without per-game
+preparation. [D33's prepared-build catalogue](DECISIONS.md#december-27-catalogue-scope)
+remains a separate research route with its own scope and adoption conditions.
+Enhancement integration on the adopted Fast path can proceed through #4 and
+the existing feature owners without waiting for prepared builds.
 
-Before proposing production adoption, follow [D30](DECISIONS.md#d30-delivery-boundaries)
+Before proposing production adoption of a new native substitution or separate
+runtime, follow [D30](DECISIONS.md#d30-delivery-boundaries)
 and the [transfer](TESTING.md#prepared-native-gameplay-and-transfer) and
 [continuation](TESTING.md#native-continuation-before-adoption) checks.
 A shared-machine substitution must allow ordinary execution to continue
