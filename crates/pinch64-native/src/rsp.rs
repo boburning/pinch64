@@ -305,10 +305,6 @@ pub enum Operation {
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
-    /// Save the low half of an address for a later pair in this segment.
-    SaveBase(u8),
-    /// Pass two addresses to the host, earlier one in the low half.
-    CallPair { index: u32, input: u8 },
     /// Update the banks of [`Host::marks`]. No effect on the guest's.
     Mark(Mark),
 }
@@ -473,7 +469,7 @@ impl CompiledBlock {
             leaves_banks: !refresh_banks
                 && operations
                     .iter()
-                    .any(|op| matches!(op, Operation::Call { .. } | Operation::CallPair { .. })),
+                    .any(|op| matches!(op, Operation::Call { .. })),
         })
     }
 
@@ -592,7 +588,7 @@ fn lower(
     // fresh bank pointers until explicitly excluded.
     let refresh_banks = operations
         .iter()
-        .skip_while(|op| !matches!(op, Operation::Call { .. } | Operation::CallPair { .. }))
+        .skip_while(|op| !matches!(op, Operation::Call { .. }))
         .any(|op| {
             !matches!(
                 op,
@@ -602,8 +598,6 @@ fn lower(
                     | Operation::Target { .. }
                     | Operation::Boundary { .. }
                     | Operation::Call { .. }
-                    | Operation::SaveBase(_)
-                    | Operation::CallPair { .. }
             )
         });
     let mut reads = [false; REGISTERS];
@@ -673,10 +667,6 @@ fn lower(
                 continue;
             }
             Operation::ReadStatus { output } | Operation::ReadControl { output, .. } => output,
-            Operation::SaveBase(input) | Operation::CallPair { input, .. } => {
-                read(input)?;
-                continue;
-            }
             Operation::Call { input, output, .. } => {
                 read(input)?;
                 output
@@ -760,11 +750,9 @@ fn lower(
         .any(|op| matches!(op, Operation::Mark(_)))
         .then(|| marks::Marks::new(&mut emitter, frame));
     let mut segment = 0;
-    let mut saved = None;
     for &operation in operations {
         match operation {
             Operation::Boundary { needs } => {
-                saved = None;
                 vectors.flush(&mut emitter.builder);
                 if let Some(marks) = &mut marks {
                     marks.flush(&mut emitter.builder);
@@ -826,22 +814,16 @@ fn lower(
                 let value = emitter.register(input);
                 vectors.write_scalar(&mut emitter.builder, frame, destination, value);
             }
-            Operation::SaveBase(input) => saved = Some(emitter.register(input)),
-            Operation::Call { index, input, .. } | Operation::CallPair { index, input } => {
+            Operation::Call {
+                index,
+                input,
+                output,
+            } => {
                 vectors.flush(&mut emitter.builder);
                 if let Some(marks) = &mut marks {
                     marks.flush(&mut emitter.builder);
                 }
-                let mut operand = emitter.register(input);
-                let output = if let Operation::Call { output, .. } = operation {
-                    output
-                } else {
-                    let first = saved.take().ok_or("missing earlier base")?;
-                    let lo = emitter.builder.ins().band_imm_u(first, 65535);
-                    let hi = emitter.builder.ins().ishl_imm_u(operand, 16);
-                    operand = emitter.builder.ins().bor(lo, hi);
-                    0
-                };
+                let operand = emitter.register(input);
                 let index = emitter.builder.ins().iconst(types::I32, i64::from(index));
                 let inst = emitter.builder.ins().call_indirect(
                     call_signature,
@@ -1008,8 +990,6 @@ impl Emitter<'_> {
             | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
-            | Operation::SaveBase(_)
-            | Operation::CallPair { .. }
             | Operation::ReadControl { .. }
             | Operation::ReadVector { .. }
             | Operation::WriteVector { .. }
@@ -1552,64 +1532,6 @@ mod tests {
         assert_eq!(host.marks.dmem[0x118..0x120], [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(host.guest.dmem[1..], [0; DMEM_BYTES - 1]);
         assert_eq!((registers[2], registers[4]), (0, 1));
-    }
-
-    #[test]
-    fn address_pair_keeps_the_value_before_an_intervening_write() {
-        let pair = Operation::CallPair { index: 2, input: 1 };
-        let first = Operation::SaveBase(1);
-        assert!(CompiledBlock::compile(&[Operation::SaveBase(32), pair]).is_err());
-        assert!(CompiledBlock::compile(&[first, Operation::Boundary { needs: 1 }, pair]).is_err());
-        let block = CompiledBlock::compile(&[
-            first,
-            Operation::Call {
-                index: 1,
-                input: 1,
-                output: 1,
-            },
-            pair,
-        ])
-        .unwrap();
-        let mut bank = Bank::new();
-        let mut regs = [0; 32];
-        regs[1] = 0x2345_ffff;
-        block.run(&mut regs, &mut bank, &(), 0, u32::MAX);
-        assert_eq!(bank.calls, [(1, 0x2345_ffff), (2, 0x0000_ffff)]);
-        assert_eq!(regs[1], 0x2346_0000);
-        regs[1] = 0x1234_5678;
-        block.run(&mut regs, &mut bank, &(), 0, u32::MAX);
-        assert_eq!(bank.calls[3], (2, 0x5679_5678));
-    }
-
-    #[test]
-    fn paired_call_refreshes_the_host_banks() {
-        for same_block in [true, false] {
-            let mut host = Swap {
-                banks: [Bank::new(), Bank::new()],
-                active: 0,
-            };
-            host.banks[1].vce = 0x80;
-            let read = Operation::ReadControl {
-                output: 1,
-                source: Control::Vce,
-            };
-            let mut ops = vec![
-                Operation::SaveBase(0),
-                Operation::CallPair { index: 0, input: 0 },
-            ];
-            if same_block {
-                ops.push(read);
-            }
-            let block = CompiledBlock::compile(&ops).unwrap();
-            let mut regs = [0; 32];
-            let mut runner = Runner::new(&mut regs, &mut host, 0);
-            runner.run(&block, &(), u32::MAX);
-            if !same_block {
-                let second = CompiledBlock::compile(&[read]).unwrap();
-                runner.run(&second, &(), u32::MAX);
-            }
-            assert_eq!(regs[1], 0x80);
-        }
     }
 
     struct Swap {

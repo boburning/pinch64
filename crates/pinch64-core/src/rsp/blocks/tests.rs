@@ -2863,10 +2863,11 @@ fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
     assert!(blocks.stats().segment_calls > 0);
 }
 
-/// Promoted plans update marks without a call. Every word of the sets below
-/// runs there from marks of its own, next to words that read what it left.
+/// Plans update marks without a call, also beside the calls that a first plan
+/// makes for vector words. Every word of the sets below runs in both from marks
+/// of its own, next to words that read what it left.
 #[test]
-fn promoted_marks_match_steps_for_every_word() {
+fn compiled_marks_match_steps_for_every_word() {
     let mut random = Random(1);
     let mut words = Vec::new();
     // Few registers, so that words alias their own operands and others' results.
@@ -2927,7 +2928,7 @@ fn promoted_marks_match_steps_for_every_word() {
         let mut start = loaded(&program, 0);
         start.track_camera(true, false);
         let length = words.len() as u64;
-        for round in 0..8 {
+        for round in 0..12 {
             start.registers[1..].fill_with(|| random.next() as u32);
             let camera = start.memory.camera.as_mut().unwrap();
             camera.scatter(|| random.next());
@@ -2943,7 +2944,7 @@ fn promoted_marks_match_steps_for_every_word() {
             candidate.assert_matches(stepped);
             match round {
                 0 => end_cold_starts(&mut blocks),
-                1 => {
+                5 => {
                     for code in &mut blocks.code {
                         code.until_promotion = code.until_promotion.min(1);
                     }
@@ -3000,51 +3001,6 @@ fn promoted_marks_follow_links_slots_and_exits() {
         }
         assert!(!VECTOR_ARITHMETIC || blocks.stats().promotions > 0);
     }
-}
-
-#[test]
-fn camera_groups_pair_addresses_but_stop_at_exits() {
-    use super::{Call, Plan, Vector};
-    // A taken branch executes its delay slot but not the next segment.
-    let words = [
-        0x8c010000, 0x000109c0, 0x24220010, 0xac410000, 0x10000002, 0, 0x24220020, 0xac410000, 0,
-    ];
-    for promote in [false, true] {
-        let groups = |camera| {
-            let plan = Plan::lower(0, &words, promote, camera).unwrap();
-            plan.calls
-                .into_iter()
-                .filter_map(|c| match c {
-                    Call::Camera(group) => Some(group.into_vec()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert!(groups(false).is_empty());
-        // A promoted plan updates marks in place.
-        if promote && Vector::SUPPORTED {
-            assert!(groups(true).is_empty());
-        } else {
-            assert_eq!(groups(true), [words[..4].to_vec(), words[6..8].to_vec()]);
-        }
-    }
-}
-
-#[test]
-fn camera_groups_elide_only_unobservable_changes() {
-    use super::{Call, Plan, camera_words};
-    for promote in [true, false] {
-        let plan = Plan::lower(0, &[0x24210010, 0x10000001, 0], promote, true).unwrap();
-        assert!(!plan.calls.iter().any(|c| matches!(c, Call::Camera(_))));
-    }
-    // Products overwrite the full accumulator. A following add leaves
-    // its upper slices live, and a multiply-add uses all three.
-    let product = 0x4a0208c4;
-    let next = 0x4a0408c5;
-    for consumer in [0x4a0408d0, 0x4a0408cc, 0x4a0418c5] {
-        assert_eq!(&*camera_words(&[product, consumer]), &[product, consumer]);
-    }
-    assert_eq!(&*camera_words(&[product, next]), &[next]);
 }
 
 #[test]
