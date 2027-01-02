@@ -6963,13 +6963,14 @@ Between field starts, a guest about to change what deferred commands load
 needs only that they were taken with the memory as it is. Such a session then
 gives them to the same thread without a scanout, and the access goes on. Games
 that rewrite a texture for every picture would otherwise wait there for the
-drawing. A frontend's device still waits.
+drawing.
 
-On a frontend's device the session does the same for every field with a
-picture. Only the thread that runs requests may use the frontend's queue, so
-it does the thread's work itself: all but the wait for the GPU and the readback
-at the field start, and those at the publication. Without imported RDRAM, the renderer's mirror is
-read back after each submission, so there the field start still waits.
+On a frontend's device the session does both for every field with a picture.
+Only the thread that runs requests may use the frontend's queue, so it does
+the thread's work itself: all but the wait for the GPU and the readback when
+the commands are taken, and those at the publication. Without imported RDRAM,
+the renderer's mirror is read back after each submission, so there the guest
+still waits.
 Skipped pictures publish at the field start, and on a private device so do
 sessions without a picture reader.
 
