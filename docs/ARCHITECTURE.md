@@ -1806,12 +1806,14 @@ which returns the latch through the usual CPU lanes and clears IO_BUSY,
 or until the nominal transfer expires. The reference uses the programmed
 domain address, pulse and release clocks for two halfwords. The ROM bytes
 remain immutable. Competing PI register writes while IO_BUSY set ERROR.
-A ROM data load while a ROM write or ROM-to-RDRAM DMA owns PI sets
+A backed ROM data load while a ROM write or ROM-to-RDRAM DMA owns PI sets
 ERROR and takes the latched bus word. A DMA continues with its own
 cursor. [Accu64 PBA1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/timing-state.md#pba1-cartridge-reads-against-occupied-pi)
 observed the posted word and the previously read header respectively
 on two direct SummerCart64 orders. Narrow and merge loads use the
-same PI word request by inference. The later DMA buffers use the
+same PI word request by inference. The model groups posted writes to
+unpopulated ROM space with read-only ROM writes because both drive the
+same latch without a device effect. Later DMA buffers use the
 existing latch model below. The DMA reset command clears ERROR without
 consuming the ROM latch.
 ROM fetches with a pending write, ROM doubleword reads and ROM stores

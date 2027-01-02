@@ -4085,9 +4085,15 @@ impl Machine {
     }
 
     fn read_cartridge_data_word_unscheduled(&mut self, address: PhysicalAddress) -> Option<u32> {
+        // A board or an unpopulated address can share the ROM aperture.
+        let rom_word = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(address));
         if let Some(word) = self.pi.as_mut().and_then(|pi| {
             pi.read_busy_latch(
                 address,
+                rom_word.is_some(),
                 self.cartridge_save.as_mut(),
                 crate::pi::DevelopmentBoards {
                     is_viewer: self.is_viewer.as_mut(),
@@ -4111,12 +4117,7 @@ impl Machine {
             // Reading ASIC_STATUS can lower the BM interrupt.
             self.sync_cartridge_interrupt();
         }
-        if let Some(word) = self
-            .cartridge
-            .as_ref()
-            .and_then(|rom| rom.read_word(address))
-            .or(drive_word)
-        {
+        if let Some(word) = rom_word.or(drive_word) {
             if let Some(pi) = self.pi.as_mut()
                 && pi.latch_pio(address, word)
             {

@@ -1297,6 +1297,23 @@ fn occupied_pi_returns_the_latch_and_sets_error_on_a_rom_load() {
         if !dma {
             program.push(0x8d24_0004); // PI_CART_ADDR after the write drains
         }
+        if dma {
+            // The address alone cannot select a ROM word beyond this image.
+            let mut outside = program.clone();
+            let probe = outside.len() - 2;
+            outside[probe] = 0x9d02_4000; // lwu v0, $4000(t0)
+            let mut m = pio_program(&outside);
+            assert_eq!(run(&mut m, probe as u64).retired, probe as u64);
+            let before = m.state_digest();
+            assert_eq!(
+                run(&mut m, 1).exit,
+                ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_b000_4000),
+                    access: Access::Load,
+                }
+            );
+            assert_eq!(m.state_digest(), before);
+        }
         let mut machine = pio_program(&program);
         let n = program.len() as u64;
         let report = run(&mut machine, n);
