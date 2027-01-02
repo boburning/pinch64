@@ -29,6 +29,7 @@ mod game_card;
 mod input;
 #[cfg(feature = "archive-content")]
 pub mod library;
+pub mod motion_match;
 pub mod movie;
 pub mod native_path;
 mod pacing;
