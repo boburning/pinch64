@@ -671,10 +671,9 @@ pub(crate) struct Dpc {
     /// published.
     #[serde(skip)]
     sent: Option<RdpFootprint>,
-    /// Whether an access waits only for [`Self::sent`], so that later output
-    /// goes on being deferred.
+    /// What lets the access go on that made output pending.
     #[serde(skip)]
-    sent_only: bool,
+    wait: Wait,
     /// Cleared with each change of [`Self::footprint`] or [`Self::sent`].
     #[serde(skip)]
     guards_followed: GuardsFollowed,
@@ -715,6 +714,33 @@ pub(crate) enum Completion<'a, 'w> {
     #[cfg(not(feature = "rdp-output-window"))]
     #[allow(dead_code)]
     Never(std::marker::PhantomData<&'w ()>),
+}
+
+/// What an access needs from the host while output is pending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Wait {
+    /// The publication of all output.
+    #[default]
+    Publication,
+    /// Only that of [`Dpc::sent`]. Later output goes on being deferred.
+    Sent,
+    /// Only that the host takes the commands. They load what the access
+    /// changes, but write nothing that it touches.
+    Loads,
+}
+
+impl Wait {
+    /// For an access to what [`Dpc::sent`] or the later commands hold back.
+    /// `blocks` tells it for the later ones.
+    fn before(access: Access, blocks: impl Fn(Access) -> bool) -> Self {
+        if !blocks(access) {
+            Self::Sent
+        } else if blocks(Access::Read) {
+            Self::Publication
+        } else {
+            Self::Loads
+        }
+    }
 }
 
 /// Progress of a host-rendered submission's RDRAM effects.
@@ -1009,7 +1035,8 @@ impl Dpc {
                     && self.blocks(&range, Access::Read)
                 {
                     self.publish_requested = true;
-                    self.sent_only = !self.footprint.blocks(&range, Access::Read);
+                    self.wait =
+                        Wait::before(Access::Read, |access| self.footprint.blocks(&range, access));
                     return false;
                 }
                 let Some(bytes) = fetch(address, xbus) else {
@@ -1026,7 +1053,7 @@ impl Dpc {
         if deferred && capture_size > CAPTURE_DOUBLEWORDS {
             // The earlier capture must drain before this write commits.
             self.publish_requested = true;
-            self.sent_only = false;
+            self.wait = Wait::Publication;
             return false;
         }
         // A repeated END with no new words leaves the cursor and the last
@@ -1346,7 +1373,7 @@ impl Dpc {
         let blocks = self.output_blocks(range, access);
         if blocks {
             self.stage = OutputStage::Pending { tail_owed: false };
-            self.sent_only = !self.footprint.blocks(range, access);
+            self.wait = Wait::before(access, |access| self.footprint.blocks(range, access));
         }
         blocks
     }
@@ -1395,7 +1422,7 @@ impl Dpc {
         let deferred = self.stage == OutputStage::Deferred;
         if deferred {
             self.stage = OutputStage::Pending { tail_owed: false };
-            self.sent_only = false;
+            self.wait = Wait::Publication;
         }
         deferred
     }
@@ -1407,9 +1434,14 @@ impl Dpc {
 
     /// Hand the deferred commands to the host, which publishes them later.
     fn send_deferred(&mut self) -> Option<RdpCapture> {
-        if self.stage != OutputStage::Deferred || self.sent.is_some() {
+        // Only an access that stopped deferred output has this wait, so no tick
+        // is owed.
+        let waits = self.output_pending() && self.wait == Wait::Loads;
+        if !(waits || self.output_deferred()) || self.sent.is_some() {
             return None;
         }
+        self.stage = OutputStage::Deferred;
+        self.wait = Wait::Publication;
         self.unsent = false;
         self.sent = Some(self.footprint.take_writes());
         self.guards_followed.0 = false;
@@ -1418,9 +1450,11 @@ impl Dpc {
 
     /// A refused DPC write or RSP DMA start needs the deferred output first.
     pub(crate) fn take_publish_request(&mut self) -> bool {
-        let sent_only = self.sent_only;
+        let wait = self.wait;
         let published = std::mem::take(&mut self.publish_requested) && self.publish_deferred();
-        self.sent_only = published && sent_only;
+        if published {
+            self.wait = wait;
+        }
         published
     }
 
@@ -1429,12 +1463,13 @@ impl Dpc {
     /// publishes them.
     pub(crate) fn refuse_dma(&mut self, (start, bytes, access): DmaSpan) -> bool {
         let blocks = |footprint: &RdpFootprint| footprint.blocks_span(start, bytes, access);
-        let later = blocks(&self.footprint);
         let refuse = self.stage == OutputStage::Deferred
-            && (later || self.sent.as_ref().is_some_and(blocks));
+            && (blocks(&self.footprint) || self.sent.as_ref().is_some_and(blocks));
         if refuse {
             self.publish_requested = true;
-            self.sent_only = !later;
+            self.wait = Wait::before(access, |access| {
+                self.footprint.blocks_span(start, bytes, access)
+            });
         }
         refuse
     }
@@ -1856,13 +1891,14 @@ impl crate::Machine {
         if dp.sent.take().is_some() && dp.unsent {
             // Only the commands sent earlier are published. Later ones stay
             // as they are, unless they are pending because of the former.
-            if std::mem::take(&mut dp.sent_only) {
+            if dp.wait == Wait::Sent {
+                dp.wait = Wait::Publication;
                 dp.stage = OutputStage::Deferred;
             }
             return Ok(());
         }
         dp.unsent = false;
-        dp.sent_only = false;
+        dp.wait = Wait::Publication;
         dp.footprint = RdpFootprint::default();
         dp.publish_requested = false;
         dp.stage = match dp.stage {
@@ -1944,8 +1980,12 @@ impl crate::Machine {
     /// goes on. Their effects on RDRAM stay unpublished and what they write
     /// stays guarded, but the guest may change what they read. The next
     /// [`Self::finish_rdp_submission`] publishes them alone, also while later
-    /// output is deferred or pending. `None` unless output is deferred, and
-    /// while earlier commands still await that.
+    /// output is deferred or pending.
+    ///
+    /// Output that is pending because the guest is about to change what the
+    /// commands load can be taken too. It is deferred again, and the guest
+    /// goes on. `None` in every other state, and while earlier commands still
+    /// await their publication.
     pub fn send_rdp_output(&mut self) -> Option<RdpCapture> {
         self.dp.as_mut()?.send_deferred()
     }
@@ -2592,6 +2632,48 @@ mod capture_capacity_witness {
                 }
             }
         }
+    }
+
+    /// A guest that waited for the host to take commands goes on. Output that
+    /// then can't be deferred waits for its publication like any other.
+    #[test]
+    fn a_wait_for_taken_commands_ends_with_them() {
+        const IMAGE: u32 = 0x10_0000;
+        let deferral = Deferral {
+            ram_bytes: 4 << 20,
+            dma: [None; 6],
+        };
+        let list = [
+            0x3f10_000f_0000_0000 | u64::from(IMAGE),
+            0x2d00_0000_0000_0010,
+            0x2f30_0000_0000_0000,
+            0x3605_0028_0000_0000,
+            0x3d10_0000_0000_0000 | u64::from(IMAGE + 0x8000),
+            0x3300_0000_0000_0000,
+        ];
+        let fetch = |address: u32, _| Some(list[address as usize / 8].to_be_bytes());
+        let submit = |dp: &mut Dpc, deferral| {
+            for (register, value) in [(0, 0), (4, 8 * list.len() as u32)] {
+                let now = GuestTime::from_ticks(10);
+                let source = Submitter::Rsp.into();
+                assert!(dp.write(register, value, now, fetch, source, deferral));
+            }
+        };
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        submit(&mut dp, Some(&deferral));
+        let texel = IMAGE as usize + 0x8000;
+        assert!(dp.publish_before(&(texel..texel + 4), Access::Write));
+        assert!(dp.send_deferred().is_some());
+        assert!(!dp.publish_before(&(texel..texel + 4), Access::Write));
+        // The host is done with them.
+        dp.sent = None;
+        dp.stage = OutputStage::Idle;
+        submit(&mut dp, None);
+        assert!(dp.output_pending());
+        assert!(dp.send_deferred().is_none());
     }
 
     #[test]

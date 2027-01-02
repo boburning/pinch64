@@ -1017,23 +1017,48 @@ impl Rdp {
         &mut self,
         work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
     ) -> Result<PendingScanout, RdpError> {
-        if self.frontend.is_some() {
-            return Err(RdpError::InvalidArgument);
-        }
-        // Waits for the field before this one.
-        self.sender.wait();
-        self.sender.result()?;
-        self.forget_picture();
+        self.start_sending()?;
         let (picture, promise) = self.outstanding.promise();
-        // SAFETY: the renderer is live, and until the thread is done with it
-        // every use of it here, `Drop` included, waits in `Self::raw`. `work`
-        // cannot keep the processor.
-        let processor = unsafe { self.exclusive(Some(promise)) };
-        self.sender.send(Box::new(move || work(processor)))?;
+        self.send_work(Some(promise), work)?;
         Ok(picture)
     }
 
-    /// This renderer for its caller, after the work of [`Self::send_field`].
+    /// As [`Self::send_field`], for drawing without a picture.
+    /// [`Processor::scan_out`] is an error there.
+    pub fn send_drawing(
+        &mut self,
+        work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
+    ) -> Result<(), RdpError> {
+        self.start_sending()?;
+        self.send_work(None, work)
+    }
+
+    fn start_sending(&mut self) -> Result<(), RdpError> {
+        if self.frontend.is_some() {
+            return Err(RdpError::InvalidArgument);
+        }
+        // Waits for the work before this.
+        self.sender.wait();
+        self.sender.result()?;
+        self.forget_picture();
+        Ok(())
+    }
+
+    /// Only after [`Self::start_sending`].
+    fn send_work(
+        &mut self,
+        picture: Option<pending::Promise>,
+        work: impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + 'static,
+    ) -> Result<(), RdpError> {
+        // SAFETY: the renderer is live, and until the thread is done with it
+        // every use of it here, `Drop` included, waits in `Self::raw`. `work`
+        // cannot keep the processor.
+        let processor = unsafe { self.exclusive(picture) };
+        self.sender.send(Box::new(move || work(processor)))
+    }
+
+    /// This renderer for its caller, after the work of [`Self::send_field`] or
+    /// [`Self::send_drawing`].
     pub fn processor(&mut self) -> Result<Processor<'_>, RdpError> {
         self.sender.wait();
         self.sender.result()?;
@@ -1050,7 +1075,7 @@ impl Rdp {
         unsafe { Processor::new(self.raw, self.rdram.ptr, self.rdram.layout.size(), picture) }
     }
 
-    /// The native renderer, once no thread uses it for [`Self::send_field`].
+    /// The native renderer, once its own thread has no work left.
     fn raw(&self) -> *mut ffi::Rdp {
         self.sender.wait();
         self.raw.as_ptr()
@@ -2057,6 +2082,34 @@ mod frontend_device_tests {
         for (expected, picture) in pictures {
             assert!(picture.finish().unwrap() == expected);
         }
+    }
+
+    #[test]
+    fn a_sent_drawing_reaches_the_next_field() {
+        let mut called = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let mut sent = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        for rdp in [&mut called, &mut sent] {
+            draw_and_show(rdp);
+        }
+        let list = |color: u32| {
+            let mut list = CommandList::default();
+            list.command(&[0x3700_0000, color]).unwrap();
+            list.command(&[0x364f_c3bc, 0]).unwrap();
+            list
+        };
+        let before = called.scanout().unwrap();
+        called.submit(&list(0x1235_1235)).unwrap();
+        let drawing = list(0x1235_1235);
+        sent.send_drawing(move |mut processor| processor.submit(&drawing))
+            .unwrap();
+        let picture = send(&mut sent, CommandList::default(), Vec::new()).unwrap();
+        let expected = called.scanout().unwrap();
+        assert!(expected != before);
+        assert!(picture.finish().unwrap() == expected);
+        // It has no picture to scan out to, and the error stays.
+        sent.send_drawing(|mut processor| processor.scan_out(&[]))
+            .unwrap();
+        assert_eq!(sent.tmem().err(), Some(RdpError::InvalidArgument));
     }
 
     #[test]

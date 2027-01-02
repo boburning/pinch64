@@ -613,18 +613,23 @@ fn successive_draws_retain_their_submission_boundary_in_one_capture() {
 }
 
 /// A host that takes the deferred commands to draw them can publish them any
-/// time later. Wherever it takes them, the guest observes the same and leaves
-/// the same as with immediate publication.
+/// time later. Wherever it takes them, also when the guest is about to change
+/// what they load, the guest observes the same and leaves the same as with
+/// immediate publication.
 #[test]
 fn output_sent_at_any_instruction_preserves_every_observation() {
-    let (p, observed) = draws_between_accesses();
+    let (mut p, observed) = draws_between_accesses();
+    p.submit(&TEXTURE_LOAD);
+    p.store(TEXTURE, 4, 8);
+    p.submit(&[FILL_RECTANGLE]);
     let mut immediate = p.machine(false);
     run(&mut immediate, &p, &mut FakeRenderer::default());
 
     let immediate_digest = immediate.state_digest();
 
     let mut sends = 0;
-    for at in 0..=p.here() {
+    let mut sends_at_stops = 0;
+    for (at, at_stops) in (0..=p.here()).flat_map(|at| [(at, false), (at, true)]) {
         let mut machine = p.machine(true);
         let mut renderer = FakeRenderer::default();
         let mut sent = None;
@@ -655,7 +660,13 @@ fn output_sent_at_any_instruction_preserves_every_observation() {
                 assert!(!machine.rdp_output_sent());
             }
             if machine.rdp_output_pending() {
-                renderer.complete(&mut machine);
+                let capture = at_stops.then(|| machine.send_rdp_output()).flatten();
+                if let Some(capture) = capture {
+                    sent = Some(renderer.draw(&capture));
+                    sends_at_stops += 1;
+                } else {
+                    renderer.complete(&mut machine);
+                }
             }
             if finished {
                 break;
@@ -669,6 +680,67 @@ fn output_sent_at_any_instruction_preserves_every_observation() {
         }
     }
     assert!(sends > 20);
+    assert!(sends_at_stops > 20);
+}
+
+/// A guest about to change what deferred commands load waits only until the
+/// host has taken them. Any other access waits for what they write.
+#[test]
+fn a_change_of_loaded_memory_waits_only_until_the_commands_are_taken() {
+    type AddAccess<'a> = &'a dyn Fn(&mut Program) -> u64;
+    let dma = |image: u32, register: u16| {
+        move |p: &mut Program| {
+            p.store(SP, 0x00, 0);
+            p.store(SP, 0x04, image);
+            p.store(SP, register, 7)
+        }
+    };
+    let accesses: [(&str, bool, AddAccess); 7] = [
+        ("texel store", true, &|p| p.store(TEXTURE, 8, 9)),
+        ("DMA to texels", true, &dma(TEXTURE_IMAGE, 0x0c)),
+        ("load", false, &|p| p.lw(COLOR, 4).0),
+        ("store", false, &|p| p.store(COLOR, 8, 9)),
+        // The commands load this block of the color image too.
+        ("store to a loaded image", false, &|p| p.store(COLOR, 0, 9)),
+        ("DMA read", false, &dma(COLOR_IMAGE, 0x08)),
+        ("DMA write", false, &dma(COLOR_IMAGE, 0x0c)),
+    ];
+    for (name, taken, access) in accesses {
+        // Earlier commands that are still being drawn come first.
+        for earlier in [false, true] {
+            let mut p = Program::new();
+            let later = [[0x3f10_000f, COLOR_IMAGE + 0x10_8000], FILL_RECTANGLE];
+            p.submit(&[&IMAGES[1..], &later].concat());
+            let first = p.here();
+            let mut commands = vec![[0x3d10_0000, COLOR_IMAGE], [0x3300_0000, 0x0000_3000]];
+            commands.extend(TEXTURE_LOAD);
+            commands.extend([IMAGES[0], FILL_RECTANGLE]);
+            p.submit(&commands);
+            let at = access(&mut p);
+
+            let mut machine = p.machine(true);
+            assert_eq!(run_once(&mut machine, first).retired, first);
+            if earlier {
+                machine.send_rdp_output().unwrap();
+            }
+            let report = run_once(&mut machine, p.here() - first);
+            assert_eq!(report.exit, ExecutionExit::RdpOutputPending, "{name}");
+            assert_eq!(first + report.retired, at, "{name}");
+            if earlier {
+                assert!(machine.send_rdp_output().is_none(), "{name}");
+                publish(&mut machine, &[]);
+                assert!(machine.rdp_output_pending(), "{name}");
+            }
+            assert_eq!(machine.send_rdp_output().is_some(), taken, "{name}");
+            assert_eq!(machine.rdp_output_pending(), !taken, "{name}");
+            if !taken {
+                publish(&mut machine, &[]);
+            }
+            let report = run_once(&mut machine, 1);
+            assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{name}");
+            assert_eq!(machine.rdp_output_sent(), taken, "{name}");
+        }
+    }
 }
 
 /// After the host has taken a draw and a load, the guest may change what they
