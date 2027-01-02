@@ -126,14 +126,11 @@ impl State {
     fn cycle(self) -> u32 {
         (self.mode[0] >> 20) & 3
     }
-    // Preserve the scene for narrow letterbox borders and standard
+    // Preserve the scene for one-line letterbox borders and standard
     // pixel-alpha fades. FORCE_BL and IM_RD alone also allow replacement.
     fn frames_scene(self, c: &[u32]) -> bool {
-        let [top, bottom] = self.clip.map(|v| v & 4095);
-        let first = (c[1] & 4095).max(top);
-        let last = ((c[0] & 4095) + if self.cycle() >= 2 { 4 } else { 0 }).min(bottom);
-        let margin = bottom.saturating_sub(top) / 10;
-        if last <= top + margin || first >= bottom - margin {
+        // Borders can be inside the picture. Fill mode includes the last row.
+        if self.cycle() == 3 && (c[0] & 0xffc) == (c[1] & 0xffc) {
             return true;
         }
         let mode = self.mode[1];
@@ -1501,7 +1498,8 @@ mod tests {
         for (mode, fill, expected) in [
             ([0x2f300000, 0], [0x365003c0, 0], false),
             ([0x2f000000, 0], [0x365003c0, 0], false),
-            ([0x2f300000, 0], [0x36500004, 0], true),
+            ([0x2f300000, 0], [0x364fc118, 0x118], true),
+            ([0x2f300000, 0], [0x364fc11c, 0x118], false),
             ([0x2f300000, 0], [0x364fc1dc, 0], false),
             ([0x2f300000, 0], [0x364fc3bc, 0x1e0], false),
             ([0x2f000000, 0x0c084240], [0x365003c0, 0], false),
