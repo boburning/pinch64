@@ -846,13 +846,14 @@ those pixels back, it can get a different answer.
 
 Turning a choice off can’t undo what the game has already done. If play
 changes, turn it off. To try the same part again, load a state from before
-you turned it on, if you have one. The state shows its old picture until the
-game draws the next one. To compare from the beginning, choose your settings
-before restarting. Restarting loses unsaved play.
+you turned it on, if you have one. A state keeps the pixels the game drew,
+so you may see the old picture again when play resumes. To compare from the
+beginning, choose your settings before restarting. Restarting loses unsaved
+play.
 
 Saves and states work with either choice. Players sharing this computer
-can use both choices together. If the wider view setting is damaged or from a newer
-version, the row resets it and the old file is kept.
+can use both choices together. If the wider view setting is damaged or from
+a newer version, the row resets it and the old file is kept.
 
 The other picture settings don't change what the game does or its own
 filtering. Screenshots have the resolution that the game is drawn at and the
