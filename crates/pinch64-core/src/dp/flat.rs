@@ -840,7 +840,13 @@ impl Gauges {
             // center and reaches into the outer eighth of the picture.
             let at_left = left <= width / 2 && right <= 2 * width;
             let at_right = right >= 7 * width / 2 && left >= 2 * width;
-            if !at_left && !at_right {
+            // A line of glyphs can also touch a depth-tested decoration.
+            // Look for a panel at least a twelfth of the picture wide
+            // and half that tall, not just adjacent narrow letters.
+            let panel = previous[start..]
+                .iter()
+                .any(|p| 3 * p.width() >= width && 6 * (p.rows[1] - p.rows[0]) >= width);
+            if !panel || !(at_left || at_right) {
                 previous.truncate(start);
             }
         }
@@ -2181,6 +2187,7 @@ mod tests {
             for _ in 0..20 {
                 list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
             }
+            list.push(&[0x24000100 | (238 << 14), 0x80 | (206 << 14), 0, 0x04000400]);
             list.push(&[0x2f300000, 0]);
             list.push(&stroke);
             list.push(&[0x2f000000, if depth { 0x30 } else { 0 }]);
@@ -2188,7 +2195,7 @@ mod tests {
             list.push(&[0x29000000, 0]);
             // A mark on texture coordinates alone does not pin a rectangle.
             layer.camera = (0..list.len())
-                .map(|i| (3..23).contains(&i) || i == 26)
+                .map(|i| (3..23).contains(&i) || i == 27)
                 .collect();
             layer.reshape(&mut capture, &Default::default());
             capture.commands.iter().any(|c| c == stroke)
@@ -2211,6 +2218,25 @@ mod tests {
         assert!(!draw(&mut changed, false));
         layer.shown(vi, 8 << 20);
         assert!(draw(&mut layer, true));
+    }
+
+    #[test]
+    fn a_line_of_type_is_not_a_panel() {
+        for rows in [[0, 64], [0, 4]] {
+            let mut g = Gauges::default();
+            g.fixed.push(Strip {
+                left: 0,
+                right: 32,
+                rows,
+            });
+            let step = if rows[1] == 4 { 128 } else { 40 };
+            g.movable.extend((0..4).map(|i| Strip {
+                left: i * step,
+                right: (i + 1) * step,
+                rows,
+            }));
+            assert!(g.finish(320).previous.is_empty());
+        }
     }
 
     #[test]
@@ -2289,7 +2315,7 @@ mod tests {
                 .push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
         }
         let mut dial = RdpCapture::default();
-        dial.commands.push(&rect(230, 242));
+        dial.commands.push(&rect(210, 242));
         dial.commands.push(&rect(242, 254));
         dial.commands.push(&rect(30, 60));
         dial.submission_boundaries.push(1);
