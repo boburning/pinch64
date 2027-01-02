@@ -108,6 +108,7 @@ const CTC1_FCSR: u32 = 0x44c0_f800;
 const MFC0_COUNT: u32 = 0x4000_4800;
 const MFC0_STATUS: u32 = 0x4000_6000;
 const MTC0_STATUS: u32 = 0x4080_6000;
+const MTC0_EPC: u32 = 0x4080_7000;
 /// Status: interrupts are on, but not at the exception level.
 const IE: u32 = 1;
 const EXL: u32 = 2;
@@ -285,6 +286,7 @@ fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
                 MFC0_STATUS | FOR_STATUS << 16,
                 i(0x0e, FOR_STATUS, FOR_STATUS, change),
                 MTC0_STATUS | FOR_STATUS << 16,
+                MTC0_EPC | rng.pick(&[0, 1, 5, 17]) << 16,
                 MFC0_STATUS | rng.pick(&[0, 5, 6, 17]) << 16,
             ]);
         }
@@ -306,6 +308,7 @@ struct Probe {
     fcsr: u32,
     status: u32,
     write_latch: u64,
+    epc: u64,
     pc: u64,
     slot: Option<(u64, u64)>,
     ram: Vec<u8>,
@@ -322,6 +325,7 @@ impl Probe {
         machine.cop0 = Some(Cop0 {
             status: self.status,
             write_latch: self.write_latch,
+            epc: VirtualAddress(self.epc),
             cause: PENDING,
             ..Cop0::default()
         });
@@ -349,6 +353,7 @@ impl Probe {
         (self.fpr, self.fcsr) = (*fpr, *fcsr);
         let cop0 = machine.cop0.as_ref().expect("given above");
         (self.status, self.write_latch) = (cop0.status, cop0.write_latch);
+        self.epc = cop0.epc.0;
         self.pc = machine.cpu.pc.0;
         self.slot = machine
             .cpu
@@ -492,6 +497,7 @@ impl Bench {
             },
             status: probe.status,
             write_latch: probe.write_latch,
+            epc: None,
             cause: PENDING,
             pc: probe.pc,
             slot: probe.slot,
@@ -536,6 +542,7 @@ impl Bench {
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
         (probe.status, probe.write_latch) = (burst.status, burst.write_latch);
+        probe.epc = burst.epc.unwrap_or(probe.epc);
         (end, count, left)
     }
 }
@@ -564,6 +571,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> Probe {
         fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
         status,
         write_latch: rng.next(),
+        epc: rng.next(),
         pc: entry as i32 as u64,
         slot: None,
         ram: ram.to_vec(),
@@ -885,10 +893,13 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
                 }
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
-            // An exact step's words record nothing: moves of Status, CTC1 to
-            // FCSR, and CVT.W in another rounding mode than nearest.
-            let stepped = matches!(word & 0xffe0_ffff, MFC0_STATUS | MTC0_STATUS | CTC1_FCSR)
-                || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
+            // An exact step's words record nothing: moves of Status, MTC0 to
+            // EPC, CTC1 to FCSR, and CVT.W in another rounding mode than
+            // nearest.
+            let stepped = matches!(
+                word & 0xffe0_ffff,
+                MFC0_STATUS | MTC0_STATUS | MTC0_EPC | CTC1_FCSR
+            ) || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
             if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
@@ -1172,8 +1183,14 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
         (mode | PENDING, mode | PENDING | IE, false),
         (mode | IE, mode | PENDING | IE, false),
         (mode, mode | 1 << 10 | IE, false),
+        // A thread is about to return with the exception level set.
+        (mode, mode | EXL, true),
+        (mode | IE | PENDING & 0x7f00, mode | EXL | IE, true),
+        (mode | EXL, mode, true),
+        (mode | EXL | IE, mode | PENDING | IE, false),
+        // User mode below the exception level.
+        (mode | EXL | 0x10, mode | 0x10, false),
         // It changes more than interrupts.
-        (mode, mode | EXL, false),
         (mode | IE, CU1 | IE, false),
         (mode, mode | 0x80, false),
     ];
@@ -1202,6 +1219,18 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
             assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
         }
     }
+    let [mut burst, mut step] = [(); 2].map(|()| {
+        let mut machine = at_a_word(MTC0_EPC | 8 << 16, mode);
+        machine.cpu.gpr[8] = 0x1234_5678_8765_4321;
+        machine
+    });
+    assert!(matches!(burst.burst_fast(&request, 0), Progress::Used(1)));
+    assert!(step.step::<false, false>(None).is_ok());
+    step.pay_fast_stall();
+    assert_eq!(burst.state_digest(), step.state_digest());
+    // A burst that ends before such a word leaves it to the next one.
+    burst.cpu.pc = VirtualAddress(CODE as i32 as u64);
+    assert!(!burst.needs_step());
     // DMFC0 and DMTC0 of Status, and the word moves of Cause.
     for word in [0x4028_6000, 0x40a8_6000, 0x4008_6800, 0x4088_6800] {
         let mut machine = at_a_word(word, mode);
@@ -1449,6 +1478,7 @@ fn blank(pc: u32) -> Probe {
         fcsr: 0,
         status: CU1 | FR,
         write_latch: 0,
+        epc: 0,
         pc: pc as i32 as u64,
         slot: None,
         ram: vec![0; RAM],

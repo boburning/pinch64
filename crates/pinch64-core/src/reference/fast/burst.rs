@@ -27,9 +27,11 @@ pub(super) fn changes_rcp_gate(before: u32, after: u32) -> bool {
     open(before) != open(after)
 }
 
-/// Whether a new Status only enables or disables interrupts and lets in none.
+/// Whether a new Status only enables or disables interrupts, if by the
+/// exception level in kernel mode, and lets in none.
 pub(super) fn only_sets_mask(before: u32, after: u32, cause: u32) -> bool {
-    (before ^ after) & !(Cop0::IE | Cop0::INTERRUPT_MASK) == 0
+    let level = if after & Cop0::KSU == 0 { Cop0::EXL } else { 0 };
+    (before ^ after) & !(Cop0::IE | Cop0::INTERRUPT_MASK | level) == 0
         && !Cop0::interrupt_enabled(after, cause)
 }
 
@@ -80,6 +82,8 @@ pub(super) struct Burst<'a> {
     /// caller puts them back.
     pub status: u32,
     pub write_latch: u64,
+    /// What a word has written to COP0's EPC. `None` at the start.
+    pub epc: Option<u64>,
     /// COP0's Cause, which nothing in a burst changes.
     pub cause: u32,
     pub ram: &'a mut [u8],
@@ -135,8 +139,8 @@ pub(super) struct Burst<'a> {
     /// The register that such a conversion wrote, and what was left after it.
     pub converted: Option<(u8, i64)>,
     /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1,
-    /// a move of Status or a read of Count came. An exact step's fetch closes
-    /// the bank's row.
+    /// a move of Status, a read of Count or a write of EPC came. An exact
+    /// step's fetch closes the bank's row.
     pub stepped_banks: u8,
     /// Create Dirty Exclusive has added a line, which costs no fill, or a word
     /// ran that no line holds. Rounds then can't be told to repeat.
@@ -260,6 +264,9 @@ impl Rounds {
 
 /// MFC0 of Count, without the register that it sets.
 pub(super) const READS_COUNT: u32 = 0x4000_4800;
+
+/// MTC0 to EPC, without the register that it reads.
+pub(super) const WRITES_EPC: u32 = 0x4080_7000;
 
 /// Why a burst ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -702,8 +709,8 @@ impl Burst<'_> {
             && let Some(kept) = &self.rounds.kept
         {
             // No line was filled, so none will be. Nothing in a burst reads
-            // the hidden bits or COP0's last write. This round has left them
-            // as any later one would.
+            // the hidden bits, EPC or COP0's last write. This round has left
+            // them as any later one would.
             let same = !self.rounds.changed
                 && kept.fills == self.fills + self.data_fills
                 && kept.gpr == *self.gpr
@@ -1362,9 +1369,16 @@ impl Burst<'_> {
             0x0e => (word.rt(), self.a(word) ^ u64::from(word.0 as u16)),
             0x0f => (word.rt(), sign(word.0 << 16)),
             0x19 => (word.rt(), self.a(word).wrapping_add(word.immediate())),
-            // Games turn interrupts off and on around much of what they do.
+            // Games turn interrupts off and on around much of what they do, and
+            // change threads with the exception level set and a new EPC.
             // `Machine::needs_step` names the words of COP0 that run here.
             0x10 if PEEK && word.0 & 0xffe0_ffff == READS_COUNT => {
+                return Ok(Flow::Stepped(None));
+            }
+            0x10 if PEEK && word.0 & 0xffe0_ffff == WRITES_EPC => {
+                self.write_latch = self.b(word);
+                self.epc = Some(self.write_latch);
+                self.stall(1);
                 return Ok(Flow::Stepped(None));
             }
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
@@ -1799,8 +1813,8 @@ impl Burst<'_> {
         Ok(())
     }
 
-    /// MTC0 to Status that only enables or disables interrupts. One that lets an
-    /// interrupt in goes to the exact step, which ends the slice for it.
+    /// MTC0 to Status as [`only_sets_mask`] allows. One that lets an interrupt in
+    /// goes to the exact step, which ends the slice for it.
     fn write_status(&mut self, value: u64) -> Done {
         let status = value as u32;
         require(only_sets_mask(self.status, status, self.cause))?;

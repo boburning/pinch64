@@ -5,7 +5,7 @@
 //! The operating system saves the thread, finds it next in the queue, loads it
 //! again and returns to it, thousands of times a field. A burst can pass
 //! rounds of its own ([`super::burst`]), but this one takes exact steps for
-//! the COP0 registers, MI's interrupt mask and ERET.
+//! MI's interrupt mask, ERET and some moves of COP0 registers.
 //!
 //! So this looks at the machine after an ERET. A round leads back to the same
 //! PC and repeats if it changed nothing that it can read, met no device and

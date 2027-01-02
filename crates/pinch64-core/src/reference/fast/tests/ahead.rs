@@ -67,7 +67,13 @@ fn a_burst_changes_the_gate_where_nothing_can_have_been_raised() {
         stop_at: None,
         event_at: None,
     };
-    for (before, after) in [(IE | IP2, IP2), (IP2, IE | IP2)] {
+    let closed = IE | IP2 | EXL;
+    for (before, after) in [
+        (IE | IP2, IP2),
+        (IP2, IE | IP2),
+        (IE | IP2, closed),
+        (closed, IE | IP2),
+    ] {
         // MFC0 r1, DPC_STATUS can't be foreseen, NOPs can.
         for (task, due_runs) in [([0x4001_5800; 64], false), ([0; 64], true)] {
             for owed in 0..=6 {
