@@ -180,10 +180,11 @@ remembers your choice for this profile. High contrast takes priority.
 
 For finer edges on 3D shapes, pause and choose **Picture…**. Set **Picture
 settings** to **This game** if other games should stay as they are, and **Game
-resolution** to **Double**. Save in the game, choose **End game** and open the
-game again. Text and pictures that a game draws from small images stay as they
-are. Double needs more from the graphics card, so go back to **Original** if the
-game slows down. Online games always use the original resolution.
+resolution** to **Double**. Resume and save in the game, then pause, choose
+**End game** and open the game again. Text and pictures that a game draws from
+small images stay as they are. Double needs more from the graphics card, so go
+back to **Original** if the game slows down. Online games always use the
+original resolution.
 
 **Soften flashing** is off by default. On Home, choose **Settings…** and
 **Picture** before opening a game, or use the picture settings in the pause
