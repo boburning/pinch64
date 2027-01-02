@@ -114,6 +114,8 @@ pub(super) struct Burst<'a> {
     pub posts: &'a mut u32,
     pub rsp_runs: bool,
     pub rsp_can_signal: bool,
+    /// It can, but owes less than a word at the burst's start.
+    pub rsp_is_current: bool,
     /// The top three bits of a KSEG0 address, or 8 if KSEG0 is uncached, which
     /// no address has.
     pub cached_segment: u32,
@@ -133,8 +135,9 @@ pub(super) struct Burst<'a> {
     /// A bit for each MiB of RDRAM, a bank, from which such a conversion, CTC1
     /// or a move of Status came. An exact step's fetch closes the bank's row.
     pub stepped_banks: u8,
-    /// Create Dirty Exclusive has added a line, which costs no fill.
-    pub created: bool,
+    /// Create Dirty Exclusive has added a line, which costs no fill, or a word
+    /// ran that no line holds. Rounds then can't be told to repeat.
+    pub breaks_round: bool,
     pub full_fpr: bool,
     /// An access must wait for the deferred RDP output at this physical
     /// address. Whether it is a store. `None` at the start.
@@ -397,6 +400,7 @@ impl Burst<'_> {
     /// Returns also where to go on.
     fn run_from(&mut self, pc: u64) -> (End, u64) {
         if self.slot.is_none() {
+            let pc = self.change_gate_first(pc);
             return self.go_on(pc);
         }
         let word = self.fetch(pc).map(|at| (at, self.word(at)));
@@ -409,6 +413,39 @@ impl Burst<'_> {
             }
             _ => (End::Step, pc),
         }
+    }
+
+    /// Run a move to Status at the start, where the RSP owes no whole word and
+    /// so can't have raised anything since the devices last caught up. Returns
+    /// where to go on.
+    fn change_gate_first(&mut self, pc: u64) -> u64 {
+        if !self.rsp_is_current || self.map[page_of(pc)] & NO_READ != 0 {
+            return pc;
+        }
+        let Some(at) = self.fetch(pc) else {
+            return pc;
+        };
+        let word = self.word(at);
+        if word.0 & 0xffe0_ffff != 0x4080_6000 {
+            return pc;
+        }
+        let can_signal = std::mem::replace(&mut self.rsp_can_signal, false);
+        let done = self.write_status(self.b(word));
+        self.rsp_can_signal = can_signal;
+        if done.is_err() {
+            return pc;
+        }
+        self.left -= 1;
+        self.stepped(pc, at);
+        pc.wrapping_add(4)
+    }
+
+    /// The word at PC, at `at` in RDRAM, completed and leaves what the exact
+    /// step's fetch leaves, which fills no line.
+    #[inline(always)]
+    fn stepped(&mut self, pc: u64, at: u32) {
+        self.stepped_banks |= 1 << (at >> 20);
+        self.breaks_round |= self.fetched[(pc >> 5) as usize % FETCH_LINES] != (at >> 5) + 1;
     }
 
     #[inline(never)]
@@ -446,7 +483,7 @@ impl Burst<'_> {
                 let left_page = match flow {
                     Flow::Stepped(fd) => {
                         spent += 1;
-                        self.stepped_banks |= 1 << (at >> 20);
+                        self.stepped(pc, at);
                         self.converted = fd.map(|fd| (fd, self.left - spent));
                         pc = pc.wrapping_add(4);
                         at += 4;
@@ -1616,7 +1653,7 @@ impl Burst<'_> {
             },
             // Create Dirty Exclusive.
             0x0d => {
-                self.created |= !held;
+                self.breaks_round |= !held;
                 *data = if held { *data } else { data_line } | CHANGED;
                 match (changed, held) {
                     (true, true) => cpu_stall::DATA_LINE_KEPT_DIRTY,

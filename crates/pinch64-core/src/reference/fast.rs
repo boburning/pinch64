@@ -1242,6 +1242,12 @@ impl Machine {
             })
     }
 
+    /// Whether the guest has yet to bring the RSP through a whole word.
+    fn owes_rsp_word(&self) -> bool {
+        let reached = self.fast.as_ref().expect("the fast engine runs").rsp_time;
+        2 * self.cpu.time.ticks() >= reached + RSP_WORD
+    }
+
     /// Run a burst toward the slice's end.
     fn burst_fast(&mut self, request: &RunRequest, retired: u64) -> Progress {
         if !self.can_burst() {
@@ -1274,6 +1280,7 @@ impl Machine {
                 left = left.min(quiet);
             }
         }
+        let rsp_is_current = rsp_can_signal && !self.owes_rsp_word();
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
@@ -1349,6 +1356,7 @@ impl Machine {
             posts: &mut fast.posts,
             rsp_runs,
             rsp_can_signal,
+            rsp_is_current,
             cached_segment,
             fills: 0,
             data_fills: 0,
@@ -1358,7 +1366,7 @@ impl Machine {
             converts: false,
             converted: None,
             stepped_banks: 0,
-            created: false,
+            breaks_round: false,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             status: cop0.status,
@@ -1382,7 +1390,7 @@ impl Machine {
             .converted
             .and_then(|(fd, left)| (left == burst.left).then_some(fd));
         let stepped_banks = burst.stepped_banks;
-        self.yields.broken |= burst.created;
+        self.yields.broken |= burst.breaks_round;
         let (status, write_latch) = (burst.status, burst.write_latch);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
@@ -1484,14 +1492,19 @@ impl Machine {
         if word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
             && self.rsp_can_signal()
             && self.rsp_ahead.quiet_ticks(now) == 0
-            && 2 * now - self.fast_state().rsp_time >= RSP_WORD
-            && !self.owed_rsp_words_are_quiet()
+            && self.owes_rsp_word()
         {
-            // End the slice before catching up. If its last RSP word
-            // needs drawing, the retry still has to sample interrupts
-            // even though the RSP now owes no whole word.
-            self.fast_state().slice_end = 0;
-            return Progress::Used(0);
+            if !self.owed_rsp_words_are_quiet() {
+                // End the slice before catching up. If its last RSP word
+                // needs drawing, the retry still has to sample interrupts
+                // even though the RSP now owes no whole word.
+                self.fast_state().slice_end = 0;
+                return Progress::Used(0);
+            }
+            if self.rsp_ahead.quiet_ticks(now) > 0 && !self.needs_step() {
+                // A burst can run the word now.
+                return Progress::Used(0);
+            }
         }
         let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
         let fast = self.fast_state();

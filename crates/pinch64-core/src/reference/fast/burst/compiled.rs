@@ -468,7 +468,7 @@ impl Burst<'_> {
             self.write_status(self.b(word))?;
             (self.left, self.stalls) = (left, stalls);
         }
-        self.stepped_banks |= 1 << (self.code_at(pc) >> 20);
+        self.stepped(pc.into(), self.code_at(pc));
         Ok(())
     }
 
