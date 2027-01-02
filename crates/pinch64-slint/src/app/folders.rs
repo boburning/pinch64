@@ -271,8 +271,15 @@ impl Folders {
 
     /// True when the page or its rows changed.
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
+        let previous = ui.get_folders();
+        let first_projection = previous.key != self.view.key;
         self.observe();
-        if ui.get_folders() == self.view {
+        // An immediate answer renames the focused row in place. Only add
+        // its name to the live result if Reading first cleared the list.
+        if first_projection && self.view.status == FolderStatus::Ready {
+            self.view.entered_first = false;
+        }
+        if previous == self.view {
             return false;
         }
         let text = ui.global::<PlayerMessages>();
@@ -588,6 +595,55 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_result_names_the_first_file_only_after_the_list_was_cleared() {
+        use i_slint_backend_testing::{AccessibleLiveness, ElementHandle};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        let mut folders = Folders::new(|| {});
+        folders.formats = Some(vec!["gb"]);
+        folders.view.showing = true;
+        folders.view.files = true;
+        for delayed in [false, true] {
+            // Supply the same answer before or after projecting the empty list.
+            let folder = PathBuf::from("home");
+            let slot = Slot::default();
+            folders.readers = vec![(
+                (folder.clone(), folders.formats.clone()),
+                Arc::downgrade(&slot),
+            )];
+            folders.rows = vec![(Name::Home, folder)];
+            folders.folders = 1;
+            folders.view.status = FolderStatus::Ready;
+            folders.view.folder = "".into();
+            folders.view.selected = 0;
+            folders.renew();
+            folders.project(&ui);
+            folders.enter(0);
+            if delayed {
+                folders.project(&ui);
+            }
+            *slot.lock().unwrap() = Some(Ok(Listing {
+                files: vec![(Name::Own("Probe.gb".into()), "home/Probe.gb".into())],
+                ..Default::default()
+            }));
+            folders.project(&ui);
+            let expected = if delayed {
+                "1 file to choose\nProbe.gb"
+            } else {
+                "1 file to choose"
+            };
+            assert!(
+                ElementHandle::find_by_accessible_label(&ui, expected)
+                    .any(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite)),
+                "{expected}"
+            );
+        }
+        ui.hide().unwrap();
+    }
 
     #[test]
     fn a_folder_lists_its_folders_in_order_and_counts_the_games() {

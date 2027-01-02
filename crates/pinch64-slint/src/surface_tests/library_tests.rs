@@ -1028,33 +1028,17 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
         let all = ["more (folder)", "bad.z64", "Fix.BPS", "notes.txt"];
         assert_eq!(files(), all);
         assert!(shows(&ui, "3 files to choose"));
+        // A focus update can arrive alongside the live result.
+        let list = ElementHandle::find_by_element_id(&ui, "FolderPanel::list")
+            .next()
+            .unwrap();
+        assert_ne!(
+            list.accessible_description().as_deref(),
+            Some("3 files to choose")
+        );
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
     }
-
-    // Opening the first folder keeps the same list index focused. Its new
-    // name needs to reach the reader with the count, even without a focus event.
-    std::fs::write(games.join("more/Probe.z64"), ROM).unwrap();
-    press(MenuCommand::Activate);
-    files();
-    press(MenuCommand::Activate);
-    until(&ui, "the first folder opens", || {
-        ui.get_folders().status == FolderStatus::Ready && ui.get_folders().folder.ends_with("more")
-    });
-    assert!(
-        ElementHandle::find_by_accessible_label(&ui, "1 file to choose\nProbe.z64")
-            .any(|e| e.accessible_live_region()
-                == Some(i_slint_backend_testing::AccessibleLiveness::Polite))
-    );
-    // A focus update can arrive alongside the live result.
-    let list = ElementHandle::find_by_element_id(&ui, "FolderPanel::list")
-        .next()
-        .unwrap();
-    assert_ne!(
-        list.accessible_description().as_deref(),
-        Some("1 file to choose")
-    );
-    press(MenuCommand::TogglePause);
 
     // A patch, and then the game for it. Cancelling the second one opens
     // nothing and goes back to the row that asked.
