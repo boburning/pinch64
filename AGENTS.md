@@ -16,6 +16,8 @@ Skip loaded, disabled, denied and user-only skills.
   [Project #3](https://github.com/users/boburning/projects/3) for ownership,
   overlap, dependencies and acceptance. [Select by live priority](docs/WORK_SELECTION.md#select-the-next-bounded-action)
   and refresh at work boundaries and checkpoints.
+  Follow the [long-term investment direction](docs/PRODUCT_ROADMAP.md#current-investment-priority);
+  a future beta designation does not order development work.
   [Edit and verify routine roadmap changes](docs/DEVELOPMENT.md#roadmap-updates)
   directly on issues and cards.
 - For repository work, [start or resume](docs/DEVELOPMENT.md#start-or-resume)

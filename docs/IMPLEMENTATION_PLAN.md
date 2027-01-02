@@ -42,8 +42,10 @@ Open supported N64 images at intended guest speed with automatic hardware
 configuration, dependable video/audio and controls, and safe saves and
 restoration. Preserve ordinary cartridge execution and arbitrary supported RSP
 microcode across standalone, libretro, Android and headless adapters. The
-[initial scope](#initial-release-scope) and [beta gates](#11-beta-acceptance-criteria)
-define the first product.
+[initial scope](#initial-release-scope) describes the combined PC product target.
+The owner chooses a concrete release build and supported scope when useful;
+[release qualification](#11-beta-acceptance-criteria) then applies to that scope.
+Beta is not an active development objective or a prerequisite for other work.
 
 Establish generalized, increasingly automated whole-game recompilation and
 native execution as a first-class long-term objective. Users supply original
@@ -66,7 +68,7 @@ player's base runtime. Ordinary-player delivery continues in parallel.
 | Area | Commitment |
 | --- | --- |
 | Hosts | Initially 64-bit Windows (primary) and Linux. Scope [verification](TESTING.md#current-host-verification-scope) to the actual OS and backend. Use capable local or cloud runners for routine work and the PC for hardware-specific product and performance evidence. |
-| Delivery | First complete product: the qualified PC standalone/libretro paths and headless tools. Prepare a thin Android adapter through suitable PC-based checks; native Android product qualification remains later, separately scoped work. |
+| Delivery | Combined PC target: qualified standalone/libretro paths and headless tools. A nominated release may cover a narrower useful scope under Section 11. Prepare a thin Android adapter through suitable PC-based checks; native Android product qualification remains later, separately scoped work. |
 | Software | Cartridge games, homebrew, and modified images using supported hardware |
 | Console memory | Base and Expansion Pak configurations |
 | Boot | Explicit reset, PIF/CIC behavior, and cartridge boot handling for declared supported variants |
@@ -109,7 +111,7 @@ statuses, rationale and delivery boundaries. Use it with the
 [experiment register](#9-experiment-register) when evaluating a candidate.
 
 Peripheral support follows [D25's shared-machine and host contract](ARCHITECTURE.md#peripheral-state-and-host-boundaries).
-The existing beta hardware remains with M2–M5. Later modes and interfaces
+The existing baseline hardware remains with M2–M5. Later modes and interfaces
 advance under their own evidence, with research and scoped support claims
 recorded in the [hardware inventory](PERIPHERALS.md).
 
@@ -615,7 +617,7 @@ If Cranelift exposes a material limitation, preserve the machine and IR contract
 | M4-05 | Complete Android surface/audio/lifecycle, process-death recovery, and adaptive-policy integration | Early build/bridge/model slices: existing M1/M2 interfaces. Android product completion: relevant M3 resource behavior, M4-03, M4-08 and M6-27 for adaptive integration; follows initial desktop/libretro qualification. | Qualify D13's shared Rust/Slint direction with the Android-native adapter and platform services; investigate build/model boundaries early without a new PC gate. Preserve the Kotlin diagnostic until its useful behavior has a verified replacement. Ordinary background/return workflows recover without resetting unrelated guest state or losing saves. Qualify per-device multiport input and reassignment and continued or recoverable storage access after removal or suspend for Android. Consume M4-01 and recover saved effective hardware and media bindings across lifecycle changes. Integrate available thermal/power signals and qualified controls, cancel obsolete changes on resource recreation, and restrict adaptation when signals are absent. Required for the Android release, not for the first desktop/libretro beta. |
 | M4-06 | Complete libretro options, serialization, memory/device interfaces, and adaptive-policy integration | Basic options/input/memory: runnable M2/host slices. Final graphics/restore: M3-06 and applicable M4-03; M6-27 for later adaptive integration. | Consume M4-01 for automatic defaults and respect frontend selections. Frontend execution and standalone execution preserve equivalent guest behavior for matching effective configuration. Verify negotiated input/device and save ownership with real frontend support or refusal, including independently absent/connected ports and correct region/rate reporting for the claimed NTSC/PAL scope. Apply only qualified core-owned controls; respect frontend pacing/audio/shaders/geometry and available metrics, with no competing limiter. Verify startup-only or restricted operation where live controls/measurements are unavailable and freeze unqualified speculative adaptation. Honor actual frontend serialization size/buffer/lifetime constraints in the adapter without freezing the internal Rust layout or standalone format. Qualify real frontend multiplayer with four ports, persistence ownership, repeated state restore and the tested rendering context. Record actual rollback or lockstep; online remains optional for the first beta. |
 | M4-07 | Conditionally add opt-in rewind/runahead integration after restore correctness and measured benefit are demonstrated | M4-03, M4-06, E10 | Nonblocking for M4 and beta: repeated restoration is stable, speculative side effects are controlled, and resource costs justify adoption. Enable only for paths whose writes, output and external reads can be safely contained. Reuse qualified checkpoint and output-isolation behavior without making rewind/runahead a netplay dependency. |
-| M4-08 | Deliver the beta's fixed native quality setting, its explanation and bounded startup recovery | M4-04 sustained observations; qualified native configuration and capability evidence from M3-04/M3-05 | Under [D32](DECISIONS.md#d32-delivery-boundaries) the first beta renders at fixed native 1× by default with no Auto mode. In the standalone player, show the effective setting and its reason, and explain when sustained pressure persists and no picture setting can help. Keep the bounded startup policy in [Launch, output and device continuity](#launch-output-and-device-continuity). Change no guest timing, rendering or pacing. The shared automatic policy moves to M6-27. |
+| M4-08 | Deliver the fixed native quality setting, its explanation and bounded startup recovery | M4-04 sustained observations; qualified native configuration and capability evidence from M3-04/M3-05 | Retain [D32](DECISIONS.md#d32-delivery-boundaries)'s fixed native 1× default with no Auto mode; changing that default needs its existing adoption decision and qualification. In the standalone player, show the effective setting and its reason, and explain when sustained pressure persists and no picture setting can help. Keep the bounded startup policy in [Launch, output and device continuity](#launch-output-and-device-continuity). Change no guest timing, rendering or pacing. The shared automatic policy belongs to M6-27. |
 | M4-09 | Replace Qt with Slint and complete the standalone player journey | Early slice: runnable M2/M3 session/renderer behavior; full journey: usable M4-01/02/03/04 and M4-08 slices | Verify the [single Slint cutover and A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) against the integrated revision. Keep the evidence for integrated gameplay from W2 with the affected build. Use the scoped [frontend qualification](TESTING.md#frontend-integration-qualification). From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Show effective automatic and manual per-port selections, explain conflicts and unavailable modes with practical next actions, and provide accessory changes and return to Auto. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Exercise ordinary Open, drag-and-drop and positional launch with raw and ZIP games, explicit selection for multiple members, cancellation and retry. Exercise focus/exit and recoverable failures. Record interventions and the affected host/backend. |
 
 **Exit:** demonstrate the default journey through M4-09 and equivalent guest
@@ -624,17 +626,21 @@ M4-02, M4-03 and M4-04 qualify local play, data integrity and paced output.
 M4-01, M4-02 and M4-03 can advance against accepted slices of their shared
 interfaces. M4-05, M4-06 and M4-09 consume the resolver and qualify its
 adapter-specific behavior.
-M4-08 owns the beta's fixed native setting, its explanation and the bounded
-startup policy (D32). For the first beta, M4-06 keeps fixed native rendering with
+M4-08 owns the fixed native setting, its explanation and the bounded
+startup policy (D32). M4-06 keeps fixed native rendering with
 no core-owned quality control. For a release that enables Auto, M6-27 owns the
 automatic policy, which M4-06 and M4-05 then consume for their hosts, and
 qualified fixed or startup-only resolution remains valid. Android completion
 requires M4-05. M4-07 is optional.
 
-### M5 — Compatibility expansion and beta qualification
+<a id="m5--compatibility-expansion-and-beta-qualification"></a>
 
-**Outcome:** a coherent, dependable beta with demonstrated useful product value
-and a clear support envelope under the [beta criteria](#11-beta-acceptance-criteria).
+### M5 — Compatibility and release qualification
+
+**Outcome:** reusable compatibility evidence, reliable workflows and qualified
+packages with a clear support envelope. Work advances concrete development and
+player needs. Apply the [release criteria](#11-beta-acceptance-criteria) when the
+owner nominates a build and supported scope; there is no standing beta campaign.
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
@@ -644,7 +650,9 @@ and a clear support envelope under the [beta criteria](#11-beta-acceptance-crite
 | M5-04 | Qualify sustained performance, any enabled automatic quality, and workflow reliability for the declared release scope | Applicable PC M4 workflows including M4-08; M4-05 only for a later Android release | Demonstrate that the declared PC host/workload scope meets measured product budgets and disclose unsupported capabilities. The first beta qualifies fixed native 1× only ([D32](DECISIONS.md#d32-delivery-boundaries)), with the engine it ships as default ([D34](DECISIONS.md#d34-delivery-boundaries)). For a release that enables Auto, compare it with fixed qualified settings under actual pacing using guest speed, deadline/tail behavior, audio health, latency, transition cost/frequency, quality recovery, memory, and relevant sustained conditions. Preserve canonical state and visual continuation; report restricted controls honestly. Steam Deck and other-device runs are optional for now, with no mandatory handheld floor or implied support. |
 | M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Deliver M4-09's Slint player with pinned native/runtime inputs, embedded UI resources, clean setup and applicable source/notices without a Qt SDK or checkout. Retain historical Qt source obligations for published builds. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. Stage [release channels and updates](#release-channels-and-updates) and [optional portable mode](#optional-portable-mode) against the acceptance for each enabled route. |
 
-**Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
+**Exit for a nominated release:** the applicable criteria in Section 11 are met
+for its declared scope. Claims follow observed coverage. A finite test list does
+not establish universal perfection or require completion of all planned PC paths.
 
 [Optional gameplay research](#gameplay-research) can run alongside M5-01.
 Its results add no beta requirement.
@@ -870,8 +878,9 @@ Delivery: [M6-03](https://github.com/boburning/pinch64/issues/411) · [M6-04](ht
 The peripheral packages can stage evidence collection separately from product
 qualification. Dependencies
 below refer to the demonstrated behavior of the named packages unless the
-entire package is a prerequisite. No M6 package gates the initial PC beta, apart from the
-base runtime that [D34](DECISIONS.md#d34-delivery-boundaries) ships in it.
+entire package is a prerequisite. A nominated release qualifies the capabilities
+it includes; M6 adds no separate package-completion gate. The base runtime's
+adoption and release conditions remain under [D34](DECISIONS.md#d34-delivery-boundaries).
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
@@ -897,7 +906,7 @@ for the evidence required to claim a mode. Keep discontinued services and
 undocumented hardware research separate from ordinary offline play.
 
 The product expansion packages below follow the [product delivery sequence](PRODUCT_ROADMAP.md#delivery-sequence).
-Each is optional for the initial beta. A dependency means the named usable
+Each is individually optional. A dependency means the named usable
 behavior on the relevant path.
 
 | ID | Work package | Depends on | Acceptance |
@@ -911,9 +920,9 @@ behavior on the relevant path.
 | [M6-24](https://github.com/boburning/pinch64/issues/424) | Launcher integration pilot | M4-09, M5-05 and M6-19 only for patch/profile use | Demonstrate one external integration using ordinary launch, storage and process contracts with no competing settings owner. |
 | [M6-25](https://github.com/boburning/pinch64/issues/499) | Qualify opt-in game enhancements and cheats | Applicable M6-19 content preparation and M3/M4 renderer, input, progress and session behavior | Deliver scoped widescreen/FPS/control enhancements and a cheat pilot with exact applicability, baseline recovery and explicit state/replay/session compatibility. Qualify each independently; broad catalogs are not required. [Feature acceptance](ENHANCEMENTS.md#game-enhancements-and-cheats) |
 | [M6-26](https://github.com/boburning/pinch64/issues/973) | Qualify RetroAchievements through libretro, then standalone | Applicable M4-06 memory/content/lifecycle; M4-09 session/UI for standalone; M6-19/25 and M6-02 only for claimed modified-content/native paths | Demonstrate accurate N64 memory and game identity through a supported frontend, then stage an optional client in shared standalone session services. Qualify Casual, Hardcore and each execution/runtime path separately, including reset/restore, frame cadence and service failures. Preserve offline account-free play; external approval adds no beta gate. |
-| [M6-27](https://github.com/boburning/pinch64/issues/1520) | Deliver the shared automatic performance/quality policy and its standalone controls after the first beta | M3-07, M4-04, M4-08; qualified-control findings from M3-04/M3-05 and E16 | Use a pure Rust host/session policy with Auto as the default under one guest fidelity contract once a release enables it. Start new devices at qualified native settings. Keep local startup hints, session changes and user intent separate. Show effective settings, reasons and resource limits. Respect manual bounds and let users reset learning. Test missing signals and lifecycle recovery. Verify benefit against fixed settings under actual pacing with guest state, timing and fidelity preserved. A fixed scale selected at launch is valid. Keep unqualified live changes disabled. Apply [D22](DECISIONS.md#d22-delivery-boundaries) and the [staged checks](#adaptive-quality-evidence) to each enabled control. For live changes verify comparable windows, one acknowledged trial at a time, bounded emergency requests, hysteresis, slower quality recovery and safe rollback. No universal enhancement ceiling or dependency on M3-08/M3-09 or completed Android/libretro product integration. Freeze unqualified controls during multiplayer and take any future adaptive networking inputs outside the guest and the frontend-owned pacing loop. Adds no beta gate under [D32](DECISIONS.md#d32-delivery-boundaries). |
-| [M6-28](https://github.com/boburning/pinch64/issues/1946) | Retry a recorded moment and compare alternate inputs after beta | M6-21 replay checks, M4-03 restore and M6-03 effect isolation as applicable | Keep the original replay intact. Take control on a disposable branch without changing ordinary progress or sending side effects. Compare retry speed, unaided success and retention against restarting and a ghost. Keep only the simplest useful aid. |
-| [M6-29](https://github.com/boburning/pinch64/issues/1947) | Make differences between editions and execution modes playable after beta | Applicable M6-19 identity, M6-21 verification, M6-25 enhancements and M6-28 takeover capabilities | Verify each example independently. Distinguish a changed move from timing and display controls. Let another operator reproduce and try either example offline. Keep incompatible starts separate and test the benefit over video and written steps. |
+| [M6-27](https://github.com/boburning/pinch64/issues/1520) | Deliver the shared automatic performance/quality policy and its standalone controls | M3-07, M4-04, M4-08; qualified-control findings from M3-04/M3-05 and E16 | Use a pure Rust host/session policy with Auto as the default under one guest fidelity contract once a release enables it. Start new devices at qualified native settings. Keep local startup hints, session changes and user intent separate. Show effective settings, reasons and resource limits. Respect manual bounds and let users reset learning. Test missing signals and lifecycle recovery. Verify benefit against fixed settings under actual pacing with guest state, timing and fidelity preserved. A fixed scale selected at launch is valid. Keep unqualified live changes disabled. Apply [D22](DECISIONS.md#d22-delivery-boundaries) and the [staged checks](#adaptive-quality-evidence) to each enabled control. For live changes verify comparable windows, one acknowledged trial at a time, bounded emergency requests, hysteresis, slower quality recovery and safe rollback. No universal enhancement ceiling or dependency on M3-08/M3-09 or completed Android/libretro product integration. Freeze unqualified controls during multiplayer and take any future adaptive networking inputs outside the guest and the frontend-owned pacing loop. Existing defaults and adoption authority remain under [D32](DECISIONS.md#d32-delivery-boundaries). |
+| [M6-28](https://github.com/boburning/pinch64/issues/1946) | Retry a recorded moment and compare alternate inputs | M6-21 replay checks, M4-03 restore and M6-03 effect isolation as applicable | Keep the original replay intact. Take control on a disposable branch without changing ordinary progress or sending side effects. Compare retry speed, unaided success and retention against restarting and a ghost. Keep only the simplest useful aid. |
+| [M6-29](https://github.com/boburning/pinch64/issues/1947) | Make differences between editions and execution modes playable | Applicable M6-19 identity, M6-21 verification, M6-25 enhancements and M6-28 takeover capabilities | Verify each example independently. Distinguish a changed move from timing and display controls. Let another operator reproduce and try either example offline. Keep incompatible starts separate and test the benefit over video and written steps. |
 | [M6-30](https://github.com/boburning/pinch64/issues/1957) | Show remapped controls only where they apply | M4-02 bindings, M4-09 player and M6-20 presentation | Distinguish a prompt from identical art in menus and other seats. Preserve the original on uncertainty. Beat a legend or a hand-written rule on held-out scenes without off-target edits or guest effects. |
 | [M6-31](https://github.com/boburning/pinch64/issues/1958) | Check a copy of progress before an import or update | Useful E23 evidence, M4-03 persistence and applicable M6-18 or M5-05 behavior | On isolated copies test recovery and continued play separately. Show what survived and what remains unknown. Preserve originals and normal confirmation. Keep the preview alone if it works as well. |
 
@@ -922,7 +931,7 @@ geometry and supported game-native widescreen in existing M3/M4 scope.
 Optional speed controls remain separate. M6-20 can deliver a useful
 [appearance option](ENHANCEMENTS.md#resolution-and-appearance)
 through M4-09 as soon as its own checks pass. M4-04 supplies pacing and audio
-evidence. After the beta, M6-27 may select proven quality settings within the chosen appearance.
+evidence. Once separately qualified and adopted, M6-27 may select proven quality settings within the chosen appearance.
 M5-03 compares the player experience and M5-04 checks sustained costs against
 fixed choices. Optional enhancements add no beta gate.
 [Qualify features independently](ENHANCEMENTS.md#qualification-and-completion)
@@ -1092,7 +1101,7 @@ accesses. M3-08/09 retain their optional existing-machine scope. State/checkpoin
 ownership is designed early and bounded reconstruction precedes adoption, but
 complete snapshots, rewind, replay, netplay, achievements and libretro do not gate
 the first gameplay proof. Each needs evidence before it is advertised on the new
-path. The ordinary player, RSP/renderer and beta work continue alongside this
+path. The ordinary player, RSP/renderer and concrete release work continue alongside this
 experiment.
 
 Use one integration owner and an independent reviewer within existing capacity.
@@ -1138,8 +1147,8 @@ player claims active. If an execution dependency is missing, name and implement
 the smallest needed slice with its current owner. Preserve one integration owner
 for changes to shared state and scheduling.
 
-Track whether each addition improves more than its first workload. Report
-common implementation, title-specific data/adapters, false acceptance, rejected
+For claims of reuse, track whether an addition improves more than its first
+workload. Report common implementation, title-specific data/adapters, false acceptance, rejected
 near matches, withheld-case benefit and revision/compiler/timing maintenance.
 Keep useful diagnostic or compiler results even when a native substitute is
 declined. Optional research failure cannot prevent an otherwise qualified beta;
@@ -1149,20 +1158,21 @@ release prerequisite.
 ### Near-term evidence and parallel work
 
 Follow the [current investment priority](PRODUCT_ROADMAP.md#current-investment-priority):
-advance useful native execution and reusable program understanding, with a
-usable preview and shared correctness supporting the proof. Broad beta
-qualification is lower scheduling priority. The milestone IDs describe scope,
-not a requirement to finish the beta before strategic work. Start each authorized
-experiment when its inputs are usable. Keep live assignments and first failures on the owning
-issues. The [December 9](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-09-roadmap.md) and
+advance useful native execution, consequential learning, reusable program
+understanding and reduced repeated effort, with previews and shared correctness
+supporting that work. Beta is not an active development objective or campaign.
+The milestone IDs describe scope and technical dependencies, not a release-driven
+ordering of development. Start each authorized experiment when its inputs are
+usable; exploration need not establish its benefit in advance. Keep live
+assignments and first failures on the owning issues. The
+[December 9](https://github.com/boburning/pinch64/blob/a1e111e6871af6479dbe946aa1b126d616b2288e/docs/audits/2026-12-09-roadmap.md) and
 [December 11](audits/2026-12-11-architecture.md#delivery-and-experiments)
 assessments preserve earlier evidence.
 
-When PC release qualification is scheduled, use the following candidate and
-evidence procedure. All [beta criteria](#11-beta-acceptance-criteria) still apply;
-beta nomination includes the useful integrated product-value requirement.
-Qualified previews continue independently, and no particular research
-experiment must succeed.
+When the owner nominates a PC release candidate and supported scope, use the
+following candidate and evidence procedure for its actual capabilities. Apply
+the relevant [release criteria](#11-beta-acceptance-criteria), with no preselected
+native, transfer or differentiator test. Qualified previews continue independently.
 
 **Use the integrated Slint player for standalone trials.**
 Coordinate shared contracts with one integration owner. Shared service and
@@ -1180,9 +1190,11 @@ build configuration. Main can advance independently.
 | What will count as smooth play? | [M5-04 / #15](https://github.com/boburning/pinch64/issues/15) | Choose hosts, revisions, modes and objectives first. Estimate variability with unchanged controls, M4-04 paced data and relevant M5-03 comparisons. Record [budgets](TESTING.md#player-experience-measurement-and-release-budgets) and rationale before judging fresh repeats at fixed native 1×, including cold starts, sustained load and recovery. [D32](DECISIONS.md#d32-delivery-boundaries) defers Auto to [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520). |
 | Which claims survive? | [M5-02 / #39](https://github.com/boburning/pinch64/issues/39) | Link results per artifact, host and scenario. Identify the first failed observation and its owning package. On replacement, justify any carried evidence against changed inputs and rerun affected paths. Final package checks use the shipped files. |
 
-**Start small and vary the risk.** Use a common objective on Windows and Linux
-through the Slint candidate and a real libretro frontend such as RetroArch.
-Record four separate results. Use public controls while access is pending. Run the other cases where
+**Start small and vary the risk.** Use a common objective on the nominated
+configurations. For the combined PC scope, record four separate results for
+Windows and native Linux through Slint and a real libretro frontend such as
+RetroArch. A narrower nomination needs evidence for its own paths. Use public
+controls while access is pending. Run the other cases where
 they distinguish behavior and on every path making the associated claim. The
 examples guide selection alongside the [development order](SAVE_FIXTURES.md#recommended-development-order).
 They neither promise support for those titles nor require a full cross-product.
@@ -1208,8 +1220,8 @@ and [#577](https://github.com/boburning/pinch64/pull/577).
 When guest work agrees, separate execution cost from input pickup, GPU waits
 and host delivery (#2, #5, #9, #10, #11, #32). Keep a new candidate opt-in until it
 shows a repeatable paced benefit, safe fallback, invalidation and
-restore, with bounded cold and steady costs. Pursue [transfer to a withheld engine](EXECUTION_STRATEGY.md#decisions-unresolved-questions-and-next-result)
-in parallel. Test [native image clarity](TESTING.md#image-clarity-comparisons)
+restore, with bounded cold and steady costs. Evaluate [transfer to a withheld engine](EXECUTION_STRATEGY.md#decisions-unresolved-questions-and-next-result)
+when that is the development question or a claim being made. Test [native image clarity](TESTING.md#image-clarity-comparisons)
 in motion on the same routes. Evaluate [fixed higher resolution](GRAPHICS_STRATEGY.md#first-higher-resolution-trial)
 separately before live changes.
 
@@ -1632,7 +1644,7 @@ Seek a reproducible contributor capture before considering a local N64 and
 SummerCart64. That future option is independent of
 [emulating flashcart interfaces](https://github.com/boburning/pinch64/issues/404).
 No purchase or physical runner is required for M2 closure or Required CI.
-The release owner assesses outstanding gaps at beta acceptance.
+The release owner assesses outstanding gaps against each nominated release's scope.
 
 Use [save-seeded scenes](TESTING.md#save-seeded-scenes) to shorten active
 investigations from runnable M2 workloads. M5-01/#38 retains useful reproductions;
@@ -1663,28 +1675,31 @@ Preserve coverage and confirm that the intended backend actually ran.
 
 ## 11. Beta acceptance criteria
 
-Reserve the first beta for a coherent, dependable product that gives its
-intended players a practical reason to choose Pinch64 through a useful,
-integrated capability from the long-term native-execution and reusable
-program-understanding direction. Demonstrate that value through normal use of
-the installed product and show what transfers beyond its first implementation
-workload. A headless result or a promise of later value does not establish beta
-readiness.
+Beta is a future owner designation for a concrete useful, dependable build and
+its supported scope. It is not an active development objective, a named-feature
+gate or a condition for exploring ideas. No beta qualification campaign is
+active until the owner nominates a candidate. Use the
+[current investment priority](PRODUCT_ROADMAP.md#current-investment-priority)
+to select development work independently of this checklist.
 
-Timing and product scope follow demonstrated usefulness and readiness, without
-an arbitrary release date, title quota or feature quota. Qualified previews
-continue under their existing publication and announcement conditions. This
-does not require the complete catalogue, every planned feature or platform,
-compiled-only execution or success of a particular compiler experiment.
-Research stop rules, adoption approvals and the concrete requirements below
-remain in force.
+At nomination, evaluate the capabilities the build actually delivers and the
+player tasks it promises. No particular native result, transfer demonstration,
+differentiating feature, compiler experiment or comparison campaign is required.
+There is no arbitrary release date, title quota or feature quota. Qualified
+previews continue under their existing publication and announcement conditions.
+Research stop rules, feature/default adoption decisions, runtime and data
+protections, review, CI, publication conditions and explicit pauses remain in
+force. The criteria below verify the nominated release; they do not authorize
+new features or set prerequisites for unrelated development.
 
-The combined PC beta covers Windows and native Linux through the standalone
-player and a named real libretro frontend, with separate qualification for all
-four OS/frontend combinations. A narrower platform-specific beta may be
-published after an explicit [scope decision](DEVELOPMENT.md#resolving-tradeoffs),
-with every applicable gate met for its named configurations and other builds
-remaining previews. That release does not complete the combined PC beta milestone.
+The combined PC scope target covers Windows and native Linux through the
+standalone player and a named real libretro frontend, with separate qualification
+for all four OS/frontend combinations. The owner may nominate a narrower useful
+supported scope as part of choosing the release, without separate exception
+approval or completing the combined target. Apply the criteria below to its
+actual shipped configurations and capabilities; other configurations retain
+their actual evidence and release status. A narrower release does not complete
+the combined PC milestone.
 Scope claims to actual OS, backend, driver, frontend and workload evidence under
 the [host policy](TESTING.md#current-host-verification-scope). WSL evidence covers
 its tested configuration; it does not establish native Linux qualification.
@@ -1694,11 +1709,11 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 Agents may perform every check under the [validation operator rule](TESTING.md#validation-operators).
 Required endpoint observations and independent review remain part of acceptance.
 Keep one concise candidate acceptance record on [M5-04 / #15](https://github.com/boburning/pinch64/issues/15):
-source and package identities, the intended player task and benefit, a relevant
-comparison and question-specific success condition, qualified configurations,
-the declared representative cohort and objectives, predeclared windows and budgets,
-linked evidence, each gate's
-result and the owner of remaining work. Link #41's package record and #39's
+source and package identities, the nominated supported scope and player tasks,
+qualified configurations, the declared representative cohort and objectives,
+applicable predeclared measurement windows and budgets, linked evidence, each applicable
+criterion's result and the owner of remaining work. Use a comparison when it
+answers a material question about an actual claim. Link #41's package record and #39's
 compatibility evidence instead of copying their results. Carry forward unaffected
 evidence with its applicability explained; rerun affected paths when inputs change.
 Choose coverage from the claimed capabilities and risks, not a product-size target.
@@ -1708,8 +1723,9 @@ decision. It neither supplies missing evidence nor promotes a compatibility leve
 For example, the [accepted Kart course-load sound hitch](https://github.com/boburning/pinch64/issues/1264#issuecomment-7923943984)
 retains its existing audio target and does not excuse lost guest time or later
 gameplay audio gaps. Deferred physical-input observations remain pending for a
-capable runner; an agent may supply them. Any narrower device or mode promise
-needs the same explicit scope decision as other changes to accepted requirements.
+capable runner; an agent may supply them. State device and mode limits in the
+nominated scope. Changes to an already accepted requirement continue to follow
+the [tradeoff policy](DEVELOPMENT.md#resolving-tradeoffs).
 
 | Outcome | Release evidence |
 | --- | --- |
@@ -1717,20 +1733,20 @@ needs the same explicit scope decision as other changes to accepted requirements
 | Open and play with defaults | From the delivered package and clean settings, load each supported cohort case by the normal cartridge path and reach its declared playable session. With automatic hardware selection enabled by default, demonstrate required memory, cartridge save boards, standard controller ports, Controller Pak and qualified Rumble Pak selection across the declared cohorts. Verify offline defaults, generic launch, user overrides and recovery on the shipped standalone and libretro paths. Use baseline rendering and supported input. Record interventions and unavailable modes. Zero required per-title technical changes for the declared default cohort. |
 | Faithful and consistent guest behavior | Pass focused hardware-derived and renderer cases, including native framebuffer/depth/coverage effects and VI, device order and timing. Compare identical guest inputs at declared boundaries across the exact machine's qualified paths, and hold the base runtime to its own declared timing and its [check of games](DECISIONS.md#condition-for-switching-it-on). Preserve hardware slowdown and non-uniform native game cadence while sustaining 1× guest time. Publish reproducible evidence and known differences. |
 | Smooth, responsive play | Meet the scoped budgets defined with the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets). Record first usable output, deadline/tail behavior, audio underruns and sync, input-to-output latency, peak/sustained memory and session continuity for representative loads. Keep compiler and renderer stalls distinguishable. |
-| Controls and local multiplayer | Exercise documented defaults, remapping, C-buttons, analog movement, two-, three- and four-player play, controller reconnect, per-port Controller Pak ownership and rumble on the declared host paths. See [M4 input coverage](#input-and-peripherals). |
+| Controls and local multiplayer | Exercise documented defaults, remapping, C-buttons, analog movement, controller reconnect, per-port Controller Pak ownership and rumble on the declared host paths. For supported local multiplayer, exercise the declared two-, three- and four-player paths. See [M4 input coverage](#input-and-peripherals). |
 | Progress and recovery | Protect previously committed cartridge and Controller Pak data at the applicable interruption boundaries. Verify a cold restart and an update over representative existing data. Versioned snapshots reproduce continuation across the paths claimed; a failed restore leaves the session and save data intact. Verify libretro handoff with a single save owner. |
-| Standalone and libretro journeys | Verify accessible standalone controls and recovery, plus real libretro negotiation, lifecycle, callbacks, supported devices, save memory and serialization. Each host owns its documented integration and presents supported capabilities clearly. |
+| Standalone and libretro journeys | For each nominated standalone path, verify accessible controls and recovery. For each nominated libretro path, verify real frontend negotiation, lifecycle, callbacks, supported devices, save memory and serialization. Each host owns its documented integration and presents supported capabilities clearly. |
 | Safe performance controls | Verify correct fallback at execution boundaries, bounded resources and compatible restore without compiled artifacts. Rendering stays at its launch scale, native 1× by default, and reports its effective setting and sustained limits ([D32](DECISIONS.md#d32-delivery-boundaries)). Ship no automatic quality mode or live transition. Take the exact machine where the base runtime does not cover the host or a feature, and report the engine in use ([D34](DECISIONS.md#d34-delivery-boundaries)). |
 | Compatibility and updates | M5-02 reports scoped compatibility and changes against comparable releases. Resolve blockers in the declared default workflows and conformance cases, including regressions and defects that threaten progress. If an unresolved defect requires containment, qualify only the explicitly bounded scope with the affected claim removed under the tradeoff policy. |
 | Diagnostic completion | Each required case reaches its declared completion, passes its required comparisons, and exercises the actual selected backend. Failures, unsupported cases, timeouts, harness errors, skips and fallback-only runs leave the affected requirement pending. |
 | A reproducible, explainable release | M5-05 verifies install, play, save, applicable upgrade or incompatibility handling, and recovery from the shipped artifact. Test whether representative failures let a player identify an action without editing technical settings. Supply accessible local guidance, deliberate privacy-preserving diagnostic export, and documented package inputs. |
-| Useful, distinctive product value | Demonstrate a useful, repeatable benefit through the normal installed player and explain why it gives the intended player a reason to choose Pinch64 for the declared task. M6-01/#3 and M6-02/#4 identify the capability, evidence of transfer, and remaining manual or title-specific work. M5-03/M5-04 assess the delivered benefit against a relevant alternative or baseline for that task, including preparation, first use, sustained use, resource and maintenance costs where applicable. Reuse matching evidence and disclose limitations; an internal technique or an unintegrated proof alone does not qualify. Broad competitive superiority and a new external benchmark campaign are not prerequisites. |
+| Actual delivered capabilities | Evaluate whether the nominated build is useful and dependable for its declared player tasks through normal installed use. Reuse matching evidence and disclose limitations, including preparation, first use, sustained use and resource costs when relevant. Compare a baseline or alternative only where it resolves a material claim. Native execution, transfer beyond a first workload, unique features and broad competitive superiority are not separate must-pass conditions, and this evaluation creates no new benchmark campaign. |
 
 Completion of persistent compiled caches, broader AOT, native-service experiments
 or exports, rewind, netplay, automatic quality, higher internal resolution or live
-internal-resolution switching is not individually required. A capability selected
-to establish the beta's product value needs its applicable qualification and
-adoption decision; this criterion authorizes none of those implementations or
+internal-resolution switching is not individually required. Each capability
+included in the nominated scope needs its applicable qualification and adoption
+decision; this checklist authorizes none of those implementations or
 changes to their existing boundaries. Online mode claims use the
 [multiplayer qualification](TESTING.md#multiplayer-qualification) envelope.
 A published evidence level is scoped to the tested scenario and configuration. See
