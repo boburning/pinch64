@@ -230,6 +230,27 @@ fn until_ran(player: &Player, target: usize) {
     }
 }
 
+/// Wait for what the player does by itself before it ran `more` requests,
+/// however long a busy computer takes for them.
+fn until_due(player: &mut Player, more: usize, due: impl Fn(&Observation) -> bool) -> Observation {
+    let last = requests(player) + more;
+    let mut ran = (Instant::now(), requests(player));
+    loop {
+        // Count first, so that the last request's effect is still looked at.
+        let now = requests(player);
+        let view = player.observe(false);
+        if due(&view) {
+            return view;
+        }
+        assert!(now < last, "not within {more} requests: {:?}", view.room);
+        if now != ran.1 {
+            ran = (Instant::now(), now);
+        }
+        assert!(ran.0.elapsed() < Duration::from_secs(60), "the game stands");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn trace(player: &Player) -> Vec<(Ports, Option<[u8; 32]>)> {
     player.exchange.output.lock().unwrap().room_trace.clone()
 }
@@ -1642,9 +1663,10 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
     until(&mut host, |view| !unkept(view));
     assert_ne!(std::fs::read(&kept).unwrap(), ours);
     std::fs::write(&kept, "somebody else's").unwrap();
-    // In play it is told once it is due.
+    // In play it is told once it is due. This save never stands still, so
+    // that is after 600 requests.
     assert!(host.request(Action::Resume));
-    let view = until(&mut host, unkept);
+    let view = until_due(&mut host, 700, unkept);
     assert_eq!(view.phase, Phase::Playing);
     assert!(!unkept(&guest.observe(false)));
     end(&mut guest);
