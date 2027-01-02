@@ -1123,8 +1123,9 @@ mod tests {
         let left = [0x8000, 0x7fff, 0xffff, 0x8000, 0x7fff, 0xffff, 1, 0];
         let right = [0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 1, 0xffff, 1];
         let prior: [i64; 8] = [
-            -(1 << 47),
+            // The first two doubled products wrap past MAX and MIN respectively.
             (1 << 47) - 1,
+            -(1 << 47),
             0xffff,
             0x7fff_ffff,
             -0x8000_0001,
