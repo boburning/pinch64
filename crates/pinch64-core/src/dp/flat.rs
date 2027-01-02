@@ -792,16 +792,34 @@ impl Gauges {
         // Walk from fixed parts through adjacent tiles, each at most
         // once. Leave room for thin gaps in lettering and partial rows (5 pixels at 320).
         let mut previous = Vec::new();
-        while let Some(area) = self.fixed.pop() {
-            self.movable.retain(|&piece| {
-                if area.near(piece, width / 16) {
-                    self.fixed.push(piece);
-                    previous.push(piece);
-                    false
-                } else {
-                    true
-                }
-            });
+        for anchor in &self.fixed {
+            let start = previous.len();
+            let mut next = start;
+            let mut left = anchor.left;
+            let mut right = anchor.right;
+            let mut area = *anchor;
+            loop {
+                self.movable.retain(|&piece| {
+                    if area.near(piece, width / 16) {
+                        left = left.min(piece.left);
+                        right = right.max(piece.right);
+                        previous.push(piece);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let Some(&piece) = previous.get(next) else {
+                    break;
+                };
+                area = piece;
+                next += 1;
+            }
+            // Small tiles can also form a menu banner. Test the whole
+            // connected group before retaining any of its positions.
+            if right - left > 2 * width {
+                previous.truncate(start);
+            }
         }
         Self {
             previous,
@@ -2128,6 +2146,21 @@ mod tests {
         assert!(!draw(&mut changed, false));
         layer.shown(vi, 8 << 20);
         assert!(draw(&mut layer, true));
+    }
+
+    #[test]
+    fn a_tiled_banner_is_not_a_dial_even_next_to_a_fixed_piece() {
+        let tile = |left| Strip {
+            left,
+            right: left + 128,
+            rows: [0, 128],
+        };
+        for count in [3, 10] {
+            let mut g = Gauges::default();
+            g.fixed.push(tile(0));
+            g.movable.extend((0..count).map(|i| tile(128 * i)));
+            assert_eq!(g.finish(320).previous.len(), if count == 3 { 3 } else { 0 });
+        }
     }
 
     #[test]
