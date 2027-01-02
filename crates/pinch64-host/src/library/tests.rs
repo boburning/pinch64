@@ -372,3 +372,27 @@ fn odd_names_and_links_are_safe() {
     index.save(&scratch.0.join("profile")).unwrap();
     assert_eq!(scratch.index().games()[0].path, odd);
 }
+
+#[test]
+fn seeded_reader_partial_library_entry_keeps_the_game() {
+    let scratch = Scratch::new();
+    let game = scratch.put("one.z64", &game(1));
+    let original = fs::read(&game).unwrap();
+    let mut index = scratch.index();
+    scan(&mut index);
+    let good = index.encode();
+    let profile = scratch.0.join("profile");
+    index.save(&profile).unwrap();
+    let path = profile.join(NAME);
+    for sample in crate::reader_cases::samples() {
+        // Leave part of the entry, past the complete folder header.
+        let short = &good[..good.len() - 1 - sample % 32];
+        fs::write(&path, short).unwrap();
+        let mut recovered = scratch.index();
+        assert!(recovered.files.is_empty());
+        assert_eq!(scan(&mut recovered).1, 1);
+        assert_eq!(recovered, index);
+        assert_eq!(fs::read(&path).unwrap(), short);
+        assert_eq!(fs::read(&game).unwrap(), original);
+    }
+}

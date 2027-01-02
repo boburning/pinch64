@@ -386,6 +386,8 @@ pub fn trace_line(
 /// Check that `line` is a [`trace_line`] for `field`: the field number,
 /// 64 lowercase hexadecimal digits of state digest, then `-` or `WxH:SHA256`
 /// for video and `-` or `FRAMES:SHA256` for audio, separated by single spaces.
+/// Counts use the writer's decimal spelling. Dimensions fit u16 and a
+/// nonempty stereo sample slice supplies the frame count.
 pub fn check_trace_line(field: u64, line: &str) -> Result<(), String> {
     let tokens: Vec<&str> = line.split(' ').collect();
     let [number, digest, video, audio] = tokens[..] else {
@@ -411,13 +413,21 @@ fn counted(token: &str, video: bool) -> bool {
     let Some((count, digest)) = token.split_once(':') else {
         return false;
     };
-    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    // Replays compare rows as text. Only accept counts the writer can
+    // emit, including its spelling and the dash for an empty audio batch.
+    let decimal = |n: &str| n == "0" || n.starts_with(|c| matches!(c, '1'..='9'));
+    let dimension = |n: &str| decimal(n) && n.parse::<u16>().is_ok();
     let count_ok = if video {
         count
             .split_once('x')
-            .is_some_and(|(width, height)| number(width) && number(height))
+            .is_some_and(|(width, height)| dimension(width) && dimension(height))
     } else {
-        number(count)
+        // Each stereo frame takes four bytes. Even on a 64-bit recorder
+        // the complete slice must fit in isize::MAX bytes.
+        decimal(count)
+            && count
+                .parse::<u64>()
+                .is_ok_and(|frames| (1..=i64::MAX as u64 / 4).contains(&frames))
     };
     count_ok && is_sha256(digest)
 }
@@ -456,6 +466,9 @@ mod tests {
             format!("0 {} - -", digest.to_uppercase()),
             format!("0 {digest} 640:{digest} -"),
             format!("0 {digest} - x:{digest}"),
+            format!("0 {digest} - 18446744073709551615:{digest}"),
+            format!("0 {digest} - +1:{digest}"),
+            format!("0 {digest} +1x1:{digest} -"),
             format!("0 {digest}  -"),
         ] {
             assert!(check_trace_line(0, &bad).is_err(), "{bad}");
@@ -646,3 +659,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../pinch64-core/tests/support/reader_cases.rs"]
+mod reader_cases;

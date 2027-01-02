@@ -378,4 +378,18 @@ cheat8_code = "80001007 0001"
         let none = CheatFile::parse("cheats = 0\ncheat0_code = \"80001000 0001\"", MIB4);
         assert!(none.unwrap().cheats().is_empty());
     }
+
+    #[test]
+    fn seeded_reader_incomplete_store_is_never_selected() {
+        for sample in crate::reader_cases::samples() {
+            let code = format!("81000000 {:04X}", sample as u16);
+            let good = CheatFile::parse(&code, MIB4).unwrap();
+            assert_eq!(
+                good.chosen(None).unwrap().lines(),
+                std::slice::from_ref(&code)
+            );
+            let short = &code[..1 + sample % (code.len() - 1)];
+            assert!(CheatFile::parse(short, MIB4).is_err());
+        }
+    }
 }

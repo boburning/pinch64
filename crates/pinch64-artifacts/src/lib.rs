@@ -273,3 +273,7 @@ pub fn fields(value: &Value, keys: &[&str], what: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../pinch64-core/tests/support/reader_cases.rs"]
+mod reader_cases;

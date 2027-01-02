@@ -401,3 +401,39 @@ fn a_project64_eeprom_at_a_mupen64plus_length_fits_a_16kbit_game() {
     expected.resize(0x800, 0xff);
     assert_eq!(fs::read(&game.paths.data).unwrap(), expected);
 }
+
+#[test]
+fn seeded_reader_bad_imports_preserve_existing_progress() {
+    let game = Game::new("short-imports", 0x10);
+    let eeprom = eeprom_record();
+    game.recover(&game.source("good.eep", &eeprom), None)
+        .unwrap();
+    let card = pinch64_host::new_controller_pak(42);
+    assert_eq!(
+        import_card(&game.profile, &game.source("good.mpk", card.as_slice())),
+        Ok(1)
+    );
+    let first = SavePaths::pak(&game.profile, 0).data;
+    for sample in crate::reader_cases::samples() {
+        let short = &card[..sample % card.len()];
+        let source = game.source("short.mpk", short);
+        assert_eq!(
+            import_card(&game.profile, &source),
+            Err(ImportError::Invalid)
+        );
+        assert_eq!(fs::read(source).unwrap(), short);
+        assert!(!SavePaths::pak(&game.profile, 1).data.exists());
+        assert_eq!(fs::read(&first).unwrap(), card.as_slice());
+        assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom);
+
+        // Project64 permits short EEPROM files. A non-erased tail past
+        // the 4 Kbit board and short of a full 16 Kbit file cannot fit.
+        let mut long = eeprom.clone();
+        long.resize(0x201 + sample % 0x5ff, 0x55);
+        let source = game.source("long.eep", &long);
+        assert_eq!(game.recover(&source, None), Err(RecoveryError::Invalid));
+        assert_eq!(fs::read(source).unwrap(), long);
+        assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom);
+        assert_eq!(fs::read(&first).unwrap(), card.as_slice());
+    }
+}

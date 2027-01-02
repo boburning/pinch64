@@ -105,3 +105,29 @@ fn exact_upper_bound_includes_every_byte() {
         (expected.into(), expected.into())
     );
 }
+
+#[test]
+fn seeded_reader_cut_dumps_respect_swap_units() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut canonical = SIGNATURE.to_vec();
+    canonical.extend((0..=255).cycle().take(MIN_BYTES + 28));
+    for unit in [1, 2, 4] {
+        let raw: Vec<_> = canonical
+            .chunks(unit)
+            .flat_map(|w| w.iter().rev().copied())
+            .collect();
+        for sample in crate::reader_cases::samples() {
+            let len = MIN_BYTES - 8 + sample % 41;
+            std::fs::write(file.path(), &raw[..len]).unwrap();
+            if len >= MIN_BYTES && len.is_multiple_of(unit) {
+                let image = read(file.path()).unwrap();
+                assert_eq!(image.bytes, canonical[..len]);
+                assert_eq!(image.digest, digest(&canonical[..len]));
+            } else {
+                assert!(read(file.path()).is_err());
+                assert!(identify(file.path()).unwrap().is_none());
+            }
+            assert_eq!(std::fs::read(file.path()).unwrap(), raw[..len]);
+        }
+    }
+}
