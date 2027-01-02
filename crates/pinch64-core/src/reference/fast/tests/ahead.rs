@@ -111,6 +111,34 @@ fn a_burst_changes_the_gate_where_nothing_can_have_been_raised() {
     }
 }
 
+/// An ERET that opens the gate waits beside an RSP that could raise an
+/// interrupt, and runs in a burst where no word that is due could.
+#[test]
+fn an_eret_opens_the_gate_only_where_nothing_can_have_been_raised() {
+    let request = RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    };
+    for (task, due_runs) in [([0x4001_5800; 64], false), ([0; 64], true)] {
+        let mut m = at_a_word(Cop0::ERET, IE | IP2 | EXL);
+        m.set_engine(Engine::Fast);
+        m.cop0.as_mut().unwrap().epc = m.cpu.pc;
+        start_rsp(&mut m, &task);
+        m.cpu.time = crate::GuestTime::from_ticks(50);
+        m.fast_state().slice_end = 50 + SLICE;
+        m.fast_state().rsp_time = 90;
+        m.yields.due = SLICE;
+        assert!(matches!(m.burst_fast(&request, 0), Progress::Used(0)));
+        assert_eq!(m.cop0.as_ref().unwrap().status & EXL, EXL);
+        assert_eq!(m.fast_state().slice_end == 0, !due_runs);
+        if due_runs {
+            assert!(matches!(m.burst_fast(&request, 0), Progress::Used(1)));
+            assert_eq!(m.cop0.as_ref().unwrap().status & EXL, 0);
+        }
+    }
+}
+
 /// The RSP may write over a word that no line holds, so a round with one
 /// can't pass. After the first change the gate is no longer free.
 #[test]
