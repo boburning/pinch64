@@ -61,7 +61,7 @@ impl Verifier {
         })
     }
 
-    /// Check against these rows, already checked to be requests `0..` in
+    /// Check against these rows, already checked to be consecutive in
     /// the trace format.
     pub(super) fn new(flag: &'static str, lines: Vec<String>) -> Self {
         Self {
@@ -73,13 +73,23 @@ impl Verifier {
 
     /// Stop at the first difference in a row or its timing. Later
     /// requests would continue from a different state or clock.
-    pub(super) fn check(&mut self, request: u32, actual: &str, running: &Timing) -> bool {
-        debug_assert_eq!(self.trace.matched(), request);
+    pub(super) fn check(
+        &mut self,
+        request: u32,
+        actual: &str,
+        running: &Timing,
+        movie_difference: Option<&'static str>,
+    ) -> bool {
         let timing_differs = self
             .recorded_timing
             .as_ref()
             .is_some_and(|recorded| !recorded.matches_through(request, running));
-        self.trace.check(actual, timing_differs)
+        // A standalone trace has timing metadata, a movie has guest events.
+        self.trace.check_request(
+            request,
+            actual,
+            timing_differs.then_some("timing").or(movie_difference),
+        )
     }
 
     pub(super) fn result(&self) -> &'static str {
@@ -159,8 +169,13 @@ mod tests {
             ],
         );
         let timing = Timing::new(Engine::Exact);
-        assert!(!verifier.check(0, &format!("0 {DIGEST} - -"), &timing));
-        assert!(verifier.check(1, &format!("1 {other} 2x2:{DIGEST} 4:{DIGEST}"), &timing));
+        assert!(!verifier.check(0, &format!("0 {DIGEST} - -"), &timing, None));
+        assert!(verifier.check(
+            1,
+            &format!("1 {other} 2x2:{DIGEST} 4:{DIGEST}"),
+            &timing,
+            None
+        ));
         let json = verifier.json();
         assert_eq!(json["result"], "diverged");
         assert_eq!(json["matched"], 1);

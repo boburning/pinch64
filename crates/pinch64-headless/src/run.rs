@@ -566,15 +566,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .transpose()
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    let movie_checkpoint = movie
+        .as_ref()
+        .and_then(|(movie, _)| movie.checkpoint().cloned());
+    if movie.is_some() && movie_checkpoint.is_some() != options.states.input().is_some() {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(if movie_checkpoint.is_some() {
+            "--movie: this recording requires --state with the original checkpoint".into()
+        } else {
+            "--movie: this recording starts at boot, omit --state".into()
+        });
+    }
     let requests = match (options.fields, &movie) {
         (Some(fields), None) => fields,
-        (None, Some((movie, _))) => movie.requests(),
-        (Some(fields), Some((movie, _))) if fields == movie.requests() => fields,
+        (None, Some((movie, _))) => movie.end(),
+        (Some(fields), Some((movie, _))) if fields == movie.end() => fields,
         (Some(fields), Some((movie, _))) => {
             options.format.startup_failure(StartupStage::Input);
             return Err(format!(
-                "--movie covers {} requests, but --fields asks for {fields}",
-                movie.requests()
+                "--movie ends at request {}, but --fields asks for {fields}",
+                movie.end()
             ));
         }
         (None, None) => unreachable!("clap requires --fields without --movie"),
@@ -640,6 +651,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .states
         .read(requests, scale)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Resume))?;
+    let initial_state = resume.as_ref().map(state::Resume::checkpoint);
+    if movie_checkpoint.is_some() && movie_checkpoint != initial_state {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(
+            "--movie: the checkpoint does not match --state, supply the original file".into(),
+        );
+    }
     let first_request = resume.as_ref().map_or(0, state::Resume::request);
     let mut state_outs = options
         .states
@@ -1196,6 +1214,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let prepared = matches!(rsp_prepare, Some(Ok(())));
     let mut fields = Vec::new();
     let mut halt = None;
+    let mut halt_problem = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
     let mut last = None;
     let mut output = crate::viewer::Transcript::default();
@@ -1263,6 +1282,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
             break;
         }
+        let pak_start = pak_changes.len();
+        let disk_start = disk_change_reports.len();
         pak_changes.extend(paks::apply(
             &mut session,
             &mut planned_changes,
@@ -1432,10 +1453,62 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     &batches,
                 )
             });
+        // A matching final row cannot establish that a recorded stop
+        // happened. Compare it at the same boundary as state, video and PCM.
+        if let Some(recorded) = &movie_halt {
+            let expected = recorded.as_deref().filter(|_| index == requests - 1);
+            halt_problem = match (expected, &halt) {
+                (Some(kind), Some(actual)) if movie_halt_kind(actual).as_deref() == Some(kind) => {
+                    None
+                }
+                (Some(kind), Some(actual)) => Some(format!(
+                    "--movie: request {index} halted as {}{}, but the recording halted as {kind}",
+                    describe_halt(actual).0,
+                    if movie_halt_kind(actual).is_some() {
+                        ""
+                    } else {
+                        ", which depends on the host"
+                    }
+                )),
+                (Some(kind), None) => Some(format!(
+                    "--movie: the recording halted during request {index} as {kind}, but this run did not halt"
+                )),
+                (None, Some(actual)) => Some(format!(
+                    "--movie: request {index} halted as {}, but the recording did not halt there",
+                    describe_halt(actual).0
+                )),
+                (None, None) => None,
+            };
+        }
+        // A refused action can leave the guest unchanged. A busy port
+        // cannot defer a replayed change past its recorded boundary.
+        let difference = movie_paks.as_ref().and_then(|expected| {
+            if expected
+                .get(pak_changes.len())
+                .is_some_and(|event| event.request <= index)
+                || pak_changes[pak_start..]
+                    .iter()
+                    .any(|change| change.outcome != "done")
+            {
+                Some("pak")
+            } else if disk_change_reports[disk_start..]
+                .iter()
+                .any(|report| report.problem().is_some())
+            {
+                Some("disk")
+            } else if voice
+                .as_mut()
+                .is_some_and(|unit| unit.differs(&session, index == requests - 1))
+            {
+                Some("voice")
+            } else {
+                halt_problem.is_some().then_some("halt")
+            }
+        });
         let diverged = verifier
             .as_mut()
             .zip(trace_line.as_deref())
-            .is_some_and(|(verifier, line)| verifier.check(index, line, &timing));
+            .is_some_and(|(verifier, line)| verifier.check(index, line, &timing, difference));
         if recorder.is_some() {
             movie_rows.push(trace_line.clone().expect("traced for the movie"));
         }
@@ -1519,30 +1592,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         kiosk.finish();
     }
     problems.extend(verifier.as_ref().and_then(verify::Verifier::problem));
-    // A movie of a halted run is reproduced only by the same kind of halt
-    // during its last request. An earlier halt or divergence already fails.
-    let mut halt_reproduced = false;
-    if let Some(Some(recorded)) = &movie_halt {
-        let last = requests - 1;
-        let complete = verifier
-            .as_ref()
-            .is_some_and(|verifier| verifier.result() == "complete");
-        // A renderer halt depends on the host, so it never reproduces one.
-        let running = halt
-            .as_ref()
-            .map(|halt| (describe_halt(halt).0, movie_halt_kind(halt).is_some()));
-        match running {
-            Some((running, true)) if complete && running == *recorded => halt_reproduced = true,
-            Some((running, guest)) if complete => problems.push(format!(
-                "--movie: request {last} halted as {running}{}, but the recording halted as {recorded}",
-                if guest { "" } else { ", which depends on the host" }
-            )),
-            None if complete => problems.push(format!(
-                "--movie: the recording halted during request {last} as {recorded}, but this run did not halt"
-            )),
-            _ => {}
-        }
-    }
+    problems.extend(halt_problem);
+    let halt_reproduced = matches!(movie_halt, Some(Some(_)))
+        && verifier.as_ref().is_some_and(|v| v.result() == "complete");
     // `None` marks a range that is not observable guest memory, such as one
     // outside RDRAM. The report still lists it, and the command fails.
     let mut memory_written = false;
@@ -1737,12 +1789,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 .ok_or_else(|| {
                     format!(
                         "request {} halted in the renderer, which depends on the host",
-                        ran.saturating_sub(1)
+                        first_request as usize + ran.saturating_sub(1)
                     )
                 })
                 .map(Some),
-            None if ran != requests as usize => Err(format!(
-                "the run stopped after {ran} of {requests} requests"
+            None if ran != (requests - first_request) as usize => Err(format!(
+                "the run stopped after {ran} of {} requests",
+                requests - first_request
             )),
             None => Ok(None),
         }
@@ -1771,6 +1824,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             path,
             recorder,
             complete.map(|(paks, halt)| Recorded {
+                checkpoint: initial_state,
                 devices: devices.clone(),
                 drive: drive.clone(),
                 disks: planned_disks.clone(),
@@ -1782,7 +1836,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     .copied()
                     // A movie records presses only with codes to press for.
                     .filter(|&press| {
-                        (press as usize) < movie_rows.len()
+                        (first_request..first_request + movie_rows.len() as u32).contains(&press)
                             && cheats
                                 .as_ref()
                                 .is_some_and(|(cheats, _)| !cheats.is_empty())
@@ -2884,6 +2938,7 @@ struct MovieOut {
 /// what was said to it, the Pak changes it made, the cheat codes it
 /// applied, the kind of a halt that ended it, and each request's trace row.
 struct Recorded {
+    checkpoint: Option<pinch64_host::movie::Checkpoint>,
     drive: Option<pinch64_host::movie::DiskDrive>,
     disks: Vec<pinch64_host::movie::DiskEvent>,
     devices: pinch64_host::movie::Devices,
@@ -2909,6 +2964,7 @@ fn write_movie(
 ) -> Option<MovieOut> {
     use pinch64_host::movie::{CheatParts, DriveParts, Movie, Render, Timing};
     let Recorded {
+        checkpoint,
         drive,
         disks,
         devices,
@@ -2926,12 +2982,14 @@ fn write_movie(
             ));
         })
         .ok()?;
-    let script = recorder.finish(rows.len() as u64);
+    let first = checkpoint.as_ref().map_or(0, |point| point.request);
+    let script = recorder.finish(u64::from(first) + rows.len() as u64);
     let movie = Movie::new(
         &pinch64_core::snapshot_schema(),
         render.map_or(Render::Off, Render::Scale),
         cartridge,
         &Timing::of(&engine.timing_profile()),
+        checkpoint.as_ref(),
         &script,
         DriveParts {
             drive: drive.as_ref(),
@@ -2950,6 +3008,10 @@ fn write_movie(
     .map_err(|error| problems.push(format!("--movie-out: {error}")))
     .ok()?;
     let text = movie.to_text();
+    if text.len() as u64 > MOVIE_READ_LIMIT {
+        problems.push(format!("--movie-out: the recording exceeds the {MOVIE_READ_LIMIT}-byte movie limit, record fewer requests"));
+        return None;
+    }
     match write_new_private(path, text.as_bytes()) {
         Ok(()) => Some(MovieOut {
             requests: rows.len(),
@@ -3106,6 +3168,11 @@ fn read_movie(
         return Err(format!(
             "{label}: the movie was recorded for the timing profile `{}`, but this run asks for `{wanted}`; `--fast` asks for the fast one, no option for the exact one, and another version needs a build that has it",
             movie.timing()
+        ));
+    }
+    if movie.checkpoint().is_some() && movie.core() != lower_hex(&pinch64_core::snapshot_schema()) {
+        return Err(format!(
+            "{label}: the checkpoint requires the recording core build"
         ));
     }
     Ok((movie, sha256))

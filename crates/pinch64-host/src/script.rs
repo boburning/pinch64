@@ -511,6 +511,12 @@ impl Script {
         })
     }
 
+    pub(crate) fn has_input_before(&self, first: u64) -> bool {
+        self.ports
+            .iter()
+            .any(|port| port.first().is_some_and(|(at, _)| *at < first))
+    }
+
     /// The program the script names, if it has a `program` line.
     pub fn program(&self) -> Option<&str> {
         self.program.as_deref()

@@ -103,18 +103,10 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                     .split_whitespace()
                     .nth(1)
                     .unwrap();
-                let replay = |path: &Path, extra: &[&str]| {
+                let command_line = || {
                     let mut replay = std::process::Command::new(&verifier);
                     replay
-                        .args([
-                            "cartridge",
-                            "run",
-                            "--format",
-                            "json",
-                            "--render",
-                            "--movie",
-                        ])
-                        .arg(path)
+                        .args(["cartridge", "run", "--format", "json", "--render"])
                         .arg("--save")
                         .arg(&start)
                         .arg("--controller-pak")
@@ -126,7 +118,16 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                     if text.contains("\ntiming fast ") {
                         replay.arg("--fast");
                     }
-                    replay.args(extra).arg(&rom).output().unwrap()
+                    replay
+                };
+                let replay = |path: &Path, extra: &[&str]| {
+                    command_line()
+                        .arg("--movie")
+                        .arg(path)
+                        .args(extra)
+                        .arg(&rom)
+                        .output()
+                        .unwrap()
                 };
                 for extra in [&[][..], &["--roundtrip-after", "1"][..]] {
                     let output = replay(&movie, extra);
@@ -159,6 +160,34 @@ fn solo_movies_replay_after_restart_without_publishing_replay_progress() {
                     reason.contains(&format!("request {request} differs in state")),
                     "{reason}"
                 );
+                // Record the same literal inputs in the other direction. Play
+                // the verifier's file in the worker below, using only the
+                // numbered folder's frozen copies of the save and card.
+                let (header, rows) = text.split_once("\ntrace\n").unwrap();
+                let inputs = dir.join("probe.script");
+                fs::write(
+                    &inputs,
+                    format!("{}\n", &header[header.find("program ").unwrap()..]),
+                )
+                .unwrap();
+                let fresh = dir.join("headless.movie");
+                let output = command_line()
+                    .arg("--input")
+                    .arg(inputs)
+                    .arg("--fields")
+                    .arg(rows.lines().count().to_string())
+                    .arg("--movie-out")
+                    .arg(&fresh)
+                    .arg(&rom)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(fs::read_to_string(&fresh).unwrap(), text);
+                fs::copy(fresh, &movie).unwrap();
                 let before = kept_files(&profile);
                 check_playback(
                     &mut player,

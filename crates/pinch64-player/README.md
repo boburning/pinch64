@@ -57,11 +57,13 @@ On Linux with Vulkan and SDL build inputs, run the authored SRAM and
 controller probe through the recording and playback worker and a separate
 verifier process. Run the test with both `PINCH64_ENGINE=fast` and
 `PINCH64_ENGINE=accurate`. It checks the first altered input, rejected opens,
-pause and stop, and ordinary progress after returning.
+pause and stop, and ordinary progress after returning. It also records the
+same inputs headless and plays that file in the worker. Match the player’s
+core features (below for Linux x86-64).
 Use the same isolated Cargo target directory for both commands.
 
 ```sh
-cargo build --locked --profile test -p pinch64-headless --features rdp,native-rsp --bin pinch64
+cargo build --locked --profile test -p pinch64-headless --features rdp,native-rsp,compiled-cpu --bin pinch64
 PINCH64_MOVIE_VERIFIER="${CARGO_TARGET_DIR:-target}/debug/pinch64" \
   cargo test --locked -p pinch64-player --lib solo_movies -- --ignored --nocapture
 ```

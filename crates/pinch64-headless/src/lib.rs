@@ -185,9 +185,10 @@ struct InputArgs {
     /// The movie supplies its mouse and Bio Sensors, so no option may put a
     /// Pak in their ports.
     /// Stop at the first request that differs. Succeed only when every request matches, and when the movie
-    /// records a halt, the run halts the same way at its end. A movie from
-    /// another core build is reported, not refused, unless this build
-    /// resolves the image's save board, television or clock differently.
+    /// records a halt, the run halts the same way at its end. Boot movies
+    /// can cross core builds when resolved hardware and timing agree.
+    /// Checkpoint movies require the original trusted --state file and
+    /// the same core build.
     #[arg(long, value_name = "MOVIE", conflicts_with_all = ["input", "poll_input", "verify_trace"])]
     movie: Option<PathBuf>,
     /// After a run that performs every requested field, or that a guest-side
