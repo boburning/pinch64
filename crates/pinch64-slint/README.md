@@ -845,8 +845,8 @@ menus in shape** changes pixels in the game’s own memory. If the game reads
 those pixels back, it can get a different answer.
 
 Turning a choice off can’t undo what the game has already done. If play
-changes, turn it off. To try the same part again, load a state from before
-you turned it on, if you have one. A state keeps the pixels the game drew,
+changes, turn it off. If you can still load a state from before you turned
+it on, try that part again. A state keeps the pixels the game drew,
 so you may see the old picture again when play resumes. To compare from the
 beginning, choose your settings before restarting. Restarting loses unsaved
 play.
@@ -1097,9 +1097,10 @@ keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 
 While the game is paused, **Picture…** changes how this computer alone draws
-it. The page has the choices of the [pause menu](#controls) of a game alone,
-also for this game only, except **Game resolution**: a game together is always
-drawn at its original one. The page closes when someone goes on with the game,
+it. You can use the [picture settings](#controls) for all games or just this
+one. **Game resolution** and both [wider view choices](#wider-3d-view) are
+unavailable. Everyone plays at the original resolution with the original view.
+The page closes when someone goes on with the game,
 and when the menu has news, such as a lost connection. **Text size** is for this
 computer alone too.
 
