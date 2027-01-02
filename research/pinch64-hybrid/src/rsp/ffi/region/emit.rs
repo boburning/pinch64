@@ -177,28 +177,10 @@ impl Lowering<'_> {
                 let value = vectors.read_control(&mut emitter.builder, frame, source);
                 emitter.write(output, value);
             }
-            Operation::Transfer(op) => match op.kind {
-                TransferKind::Lpv | TransferKind::Luv => {
-                    let address = emitter.address(op.base, op.offset);
-                    // Each half must fit in DMEM even when the second
-                    // starts at zero. Never read through the bank end.
-                    let first = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !7);
-                    let next = emitter.builder.ins().iadd_imm_s(first, 8);
-                    let next = emitter.builder.ins().band_imm_u(next, DMEM_MASK);
-                    let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
-                    vectors.packed(&mut emitter.builder, frame, halves, address, op);
-                }
-                TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
-                    let address = emitter.address(op.base, op.offset);
-                    let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
-                    let dmem = emitter.dmem_address(row);
-                    vectors.quad(&mut emitter.builder, frame, dmem, address, op);
-                }
-                TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
-                    vectors.before_transfer(&mut emitter.builder, op.vector, op.is_store());
-                    emitter.transfer(frame, op, bytes);
-                }
-            },
+            Operation::Transfer(op) => {
+                let address = emitter.address(op.base, op.offset);
+                emitter.move_row(vectors, frame, address, op);
+            }
             Operation::Vector(op) => vectors.emit(&mut emitter.builder, frame, op),
             Operation::ReadVector { output, source } => {
                 let value = vectors.read_scalar(&mut emitter.builder, frame, source);
@@ -372,10 +354,12 @@ impl CompiledRegion {
                     Operation::Call { .. }
                     | Operation::SaveBase(_)
                     | Operation::CallPair { .. }
+                    | Operation::Mark(_)
                     | Operation::ReadStatus { .. } => {
                         return Err("unexpected ordinary RSP host operation".into());
                     }
                     Operation::Vector(v) => v.validate()?,
+                    Operation::Transfer(op) => op.validate()?,
                     Operation::ReadVector { source, .. } => source.validate()?,
                     Operation::WriteVector { destination, .. } => destination.validate()?,
                     _ => {}

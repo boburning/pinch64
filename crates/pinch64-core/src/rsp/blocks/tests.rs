@@ -1504,6 +1504,50 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
 }
 
 #[test]
+fn unsigned_fractional_products_promote_alone_and_overwrite_a_source() {
+    // J needs no generated body. Only the product in its slot can earn promotion.
+    for function in [1, 9] {
+        let mut ordinary = loaded(&[0x0800_0000, 0x4a02_0840 | function], 0); // VD = VS = v1
+        // VMUDH seeds 0x7fff_0000 in lanes 0 and 1. VMACU lands just
+        // below the overflow boundary in one lane and exactly on it in the other.
+        let left = [0x3fff, 0x4000, 0x8000, 0x8000, 0xffff, 0, 1, 0x7fff];
+        let right = [2, 2, 0x8000, 0x7fff, 1, 0, 0x4000, 0x7fff];
+        for lane in 0..8 {
+            ordinary.vector.write_scalar(1, lane * 2, left[lane]);
+            ordinary.vector.write_scalar(2, lane * 2, right[lane]);
+        }
+        for byte in [0, 2] {
+            ordinary.vector.write_scalar(3, byte, 1);
+            ordinary.vector.write_scalar(4, byte, 0x7fff);
+        }
+        assert!(ordinary.vector.execute(0x4a04_1807)); // VMUDH v0, v3, v4
+        let mut blocks = enabled();
+        let clocks = ordinary.clone().try_block(&mut blocks, 16).unwrap();
+        let code = blocks.code.last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, VECTOR_ARITHMETIC);
+        code.until_promotion = code.until_promotion.min(1);
+        let mut hot = ordinary.clone();
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(blocks.stats().product_words, u64::from(VECTOR_ARITHMETIC));
+        assert_eq!(digest(&hot), digest(&ordinary));
+        for row in 8..=10 {
+            let vsar = 0x4a00_015d | row << 21; // VSAR v5
+            assert!(ordinary.vector.execute(vsar));
+            assert!(hot.vector.execute(vsar));
+            for byte in (0..16).step_by(2) {
+                assert_eq!(
+                    hot.vector.read_scalar(5, byte),
+                    ordinary.vector.read_scalar(5, byte)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
     let mut random = Random(0x4840_00ff);
     let mut blocks = enabled();
@@ -1801,8 +1845,8 @@ fn compare_hot_arithmetic(with_sums: bool) {
                 vector(0, 10, 31, 10), // VMULF overwrites the shuffled source
                 vector(8, 11, 10, 31),
                 vector(9, 12, 10, 1),  // VMACU reads the generated accumulator
-                vector(8, 12, 2, 12),  // VMACF reloads the helper result
-                vector(1, 13, 12, 31), // VMULU stays with the core too
+                vector(8, 12, 2, 12),  // VMACF uses the saturated result
+                vector(1, 13, 12, 31), // VMULU replaces the accumulator
             ]);
         }
         words.extend([
@@ -1843,7 +1887,7 @@ fn compare_hot_arithmetic(with_sums: bool) {
         assert!(blocks.stats().move_words >= before.move_words + 2);
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 4);
-            assert_eq!(calls, 2); // VMACU and VMULU
+            assert_eq!(calls, 0);
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
             assert_eq!(calls, 1); // VABS
@@ -2819,9 +2863,148 @@ fn compiled_camera_marks_match_steps_across_overlays_and_restores() {
     assert!(blocks.stats().segment_calls > 0);
 }
 
+/// Promoted plans update marks without a call. Every word of the sets below
+/// runs there from marks of its own, next to words that read what it left.
+#[test]
+fn promoted_marks_match_steps_for_every_word() {
+    let mut random = Random(1);
+    let mut words = Vec::new();
+    // Few registers, so that words alias their own operands and others' results.
+    let register = |random: &mut Random| random.below(5) as u32;
+    for function in 0..64 {
+        for element in 0..16 {
+            let [vt, vs, vd] = [0; 3].map(|_| register(&mut random));
+            // Half of them with one register twice, which VXOR turns into zero.
+            let vt = if random.below(2) == 0 { vs } else { vt };
+            words.push(0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | function);
+        }
+    }
+    words.extend([0x4a01_096c, 0x4a22_112c, 0x4a42_112c]); // vxor of v1 or v2 with itself
+    for element in 0..16 {
+        for kind in 0..12 {
+            for opcode in [0x32, 0x3a] {
+                let [base, vt] = [0; 2].map(|_| register(&mut random));
+                let offset = random.below(128) as u32;
+                words.push(i_type(opcode, base, vt, kind << 11 | element << 7 | offset));
+            }
+        }
+        for direction in [0, 2, 4, 6] {
+            let [rt, register] = [0; 2].map(|_| register(&mut random));
+            words.push(0x4800_0000 | r_type(direction, rt, register, 0, 0) | element << 7);
+        }
+    }
+    for _ in 0..8 {
+        for function in (0..8).chain(0x20..0x2c).filter(|f| ![1, 5].contains(f)) {
+            let [rs, rt, rd] = [0; 3].map(|_| register(&mut random));
+            let (rs, shift) = match function {
+                0..4 => (0, rt),
+                _ => (rs, 0),
+            };
+            if !(0x28..0x2a).contains(&function) {
+                words.push(r_type(rs, rt, rd, shift, function));
+            }
+        }
+        for opcode in (8..16).chain([0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x28, 0x29, 0x2b]) {
+            let rs = if opcode == 15 {
+                0
+            } else {
+                register(&mut random)
+            };
+            let immediate = random.next() as u32;
+            words.push(i_type(opcode, rs, register(&mut random), immediate));
+        }
+        words.push(0x4000_0000 | r_type(0, register(&mut random), 1, 0, 0)); // mfc0
+    }
+    for index in (1..words.len()).rev() {
+        words.swap(index, random.below(index as u64 + 1) as usize);
+    }
+
+    let mut blocks = enabled();
+    blocks.compile_in_place();
+    for words in words.chunks(16) {
+        let mut program = words.to_vec();
+        program.push(BREAK);
+        let mut start = loaded(&program, 0);
+        start.track_camera(true, false);
+        let length = words.len() as u64;
+        for round in 0..8 {
+            start.registers[1..].fill_with(|| random.next() as u32);
+            let camera = start.memory.camera.as_mut().unwrap();
+            camera.scatter(|| random.next());
+            let mut stepped = start.clone();
+            for _ in 0..length {
+                assert!(stepped.step_untimed(&mut NoLocalDpc).is_ok());
+            }
+            let mut candidate = start.clone();
+            assert_eq!(candidate.run_untimed(length, &mut blocks), length);
+            assert_eq!(digest(&candidate), digest(&stepped), "{words:08x?}");
+            let [candidate, stepped] =
+                [&candidate, &stepped].map(|rsp| rsp.memory.camera.as_ref().unwrap());
+            candidate.assert_matches(stepped);
+            match round {
+                0 => end_cold_starts(&mut blocks),
+                1 => {
+                    for code in &mut blocks.code {
+                        code.until_promotion = code.until_promotion.min(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let stats = blocks.stats();
+    assert!(!VECTOR_ARITHMETIC || stats.promotions as usize >= words.len() / 16);
+}
+
+/// A link clears the mark of its register before the slot uses it, and a
+/// taken branch leaves without the marks of the next segment.
+#[test]
+fn promoted_marks_follow_links_slots_and_exits() {
+    let load = i_type(0x23, 31, 1, 0);
+    let store = i_type(0x2b, 31, 31, 0x40);
+    let mut random = Random(7);
+    for link in [
+        3 << 26 | 4,            // jal
+        r_type(2, 0, 31, 0, 9), // jalr
+        i_type(1, 3, 16, 3),    // bltzal
+        i_type(1, 3, 17, 3),    // bgezal
+        i_type(4, 3, 0, 3),     // beq, which has no link
+    ] {
+        let program = [VMUDH, link, load, store, VMUDH, store, load, BREAK];
+        let mut start = loaded(&program, 0);
+        start.track_camera(true, false);
+        let mut blocks = enabled();
+        blocks.compile_in_place();
+        for round in 0..24 {
+            start.registers[3] = [0, 1, u32::MAX][round % 3];
+            start.registers[2] = 16;
+            let camera = start.memory.camera.as_mut().unwrap();
+            camera.scatter(|| random.next());
+            let limit = if round < 12 { 5 } else { 3 + round as u64 % 3 };
+            let mut stepped = start.clone();
+            for _ in 0..limit {
+                assert!(stepped.step_untimed(&mut NoLocalDpc).is_ok());
+            }
+            let mut candidate = start.clone();
+            assert_eq!(candidate.run_untimed(limit, &mut blocks), limit);
+            assert_eq!(digest(&candidate), digest(&stepped), "{link:#x} {round}");
+            let [candidate, stepped] =
+                [&candidate, &stepped].map(|rsp| rsp.memory.camera.as_ref().unwrap());
+            candidate.assert_matches(stepped);
+            end_cold_starts(&mut blocks);
+            if round > 2 {
+                for code in &mut blocks.code {
+                    code.until_promotion = code.until_promotion.min(1);
+                }
+            }
+        }
+        assert!(!VECTOR_ARITHMETIC || blocks.stats().promotions > 0);
+    }
+}
+
 #[test]
 fn camera_groups_pair_addresses_but_stop_at_exits() {
-    use super::{Call, Plan};
+    use super::{Call, Plan, Vector};
     // A taken branch executes its delay slot but not the next segment.
     let words = [
         0x8c010000, 0x000109c0, 0x24220010, 0xac410000, 0x10000002, 0, 0x24220020, 0xac410000, 0,
@@ -2838,7 +3021,12 @@ fn camera_groups_pair_addresses_but_stop_at_exits() {
                 .collect::<Vec<_>>()
         };
         assert!(groups(false).is_empty());
-        assert_eq!(groups(true), [words[..4].to_vec(), words[6..8].to_vec(),]);
+        // A promoted plan updates marks in place.
+        if promote && Vector::SUPPORTED {
+            assert!(groups(true).is_empty());
+        } else {
+            assert_eq!(groups(true), [words[..4].to_vec(), words[6..8].to_vec()]);
+        }
     }
 }
 

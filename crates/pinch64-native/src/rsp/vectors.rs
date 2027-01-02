@@ -15,11 +15,13 @@ use super::{Control, Frame, Transfer, TransferKind, VectorByte};
 
 mod clip;
 
-/// Partial products (VMUD and VMAD) and signed fractional products.
+/// Partial products (VMUD and VMAD) and fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProductKind {
-    /// Signed × signed, doubled. Only VMULF adds the rounding constant.
+    /// Doubled signed product with signed saturation. VMULF rounds once.
     F,
+    /// Same accumulator as F, with unsigned destination saturation.
+    U,
     /// Upper half of unsigned × unsigned.
     L,
     /// Signed × unsigned.
@@ -50,7 +52,7 @@ pub enum Logic {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorOp {
-    /// VMUD and VMULF replace the accumulator. VMAD and VMACF add to it.
+    /// VMUD and VMULF/U replace the accumulator. VMAD and VMACF/U add to it.
     Product {
         kind: ProductKind,
         accumulate: bool,
@@ -125,7 +127,7 @@ pub(super) struct Vectors {
     registers: [Option<Value>; 32],
     written: [bool; 32],
     upper: Option<[Value; 2]>,
-    low: Option<Value>,
+    pub(super) low: Option<Value>,
     /// Address to write back if an operation has changed VCO. Keep the low and
     /// high flags as lane masks until a call or exit. No masks means clear.
     vco: Option<Value>,
@@ -137,11 +139,11 @@ pub(super) struct Vectors {
 
 // Checked offsets span one [u16; 8] or 8 or 16 bytes within DMEM.
 // Neither bank guarantees SIMD alignment, even at offset zero.
-fn row() -> MemFlagsData {
+pub(super) fn row() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
-fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
+pub(super) fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
     let pointer = b.func.dfg.value_type(frame);
     b.ins()
         .load(pointer, MemFlagsData::trusted(), frame, offset as i32)
@@ -232,7 +234,7 @@ fn divide(
 }
 
 impl Vectors {
-    fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
+    pub(super) fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
         *self.pointers.get_or_insert_with(|| {
             (
                 bank(b, frame, offset_of!(Frame<()>, vectors)),
@@ -241,14 +243,14 @@ impl Vectors {
         })
     }
 
-    fn read(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: u8) -> Value {
+    pub(super) fn read(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: u8) -> Value {
         *self.registers[usize::from(i)].get_or_insert_with(|| {
             b.ins()
                 .load(types::I16X8, row(), vectors, i32::from(i) * 16)
         })
     }
 
-    fn write(&mut self, i: u8, value: Value) {
+    pub(super) fn write(&mut self, i: u8, value: Value) {
         self.registers[usize::from(i)] = Some(value);
         self.written[usize::from(i)] = true;
     }
@@ -628,8 +630,8 @@ impl Vectors {
             None
         };
         let mut upper = std::array::from_fn(|half| {
-            let a = widen(b, left, half, matches!(kind, M | H | F));
-            let c = widen(b, right, half, matches!(kind, N | H | F));
+            let a = widen(b, left, half, matches!(kind, M | H | F | U));
+            let c = widen(b, right, half, matches!(kind, N | H | F | U));
             let product = b.ins().imul(a, c);
             if kind == L {
                 b.ins().ushr_imm_u(product, 16)
@@ -637,7 +639,7 @@ impl Vectors {
                 product
             }
         });
-        if kind == F {
+        if matches!(kind, F | U) {
             let add_low = old_low.unwrap_or_else(|| {
                 let round = b.ins().iconst(types::I16, 0x8000);
                 b.ins().splat(types::I16X8, round)
@@ -683,6 +685,13 @@ impl Vectors {
         self.upper = Some(upper);
         match kind {
             M | H | F => b.ins().snarrow(upper[0], upper[1]),
+            U => {
+                // Clamp signed lanes to 0..=65535, then expand bit 15 so
+                // every value above 32767 becomes 0xffff in VD alone.
+                let value = b.ins().unarrow(upper[0], upper[1]);
+                let large = b.ins().sshr_imm_u(value, 15);
+                b.ins().bor(value, large)
+            }
             L | N => {
                 let low = self.low.expect("low product");
                 if accumulate {
@@ -747,7 +756,7 @@ impl Vectors {
     }
 }
 
-fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
+pub(super) fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
     let zero = b.ins().iconst(types::I16, 0);
     b.ins().splat(types::I16X8, zero)
 }
@@ -840,7 +849,7 @@ fn sum(
     (low, b.ins().bitselect(mask, carried, plain))
 }
 
-fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
+pub(super) fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
     match element {
         0 | 1 => vt,
         8..=15 => {
