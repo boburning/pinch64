@@ -3866,7 +3866,7 @@ impl Player {
                     // Opening a game has already sampled its seats. Keep them
                     // reserved while the worker loads, even on the Home screen.
                     let in_session = phase != Phase::Home
-                        || (pending == Pending::Opening && view.recovery != Recovery::Selecting);
+                        || (pending == Pending::Opening && view.recovery == Recovery::None);
                     io.pump(menu, reserve_buttons, rumble_tick, in_session)
                 })
                 .unwrap_or_default();

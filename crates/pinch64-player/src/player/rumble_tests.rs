@@ -111,6 +111,8 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
     assert_eq!(opening.pending, Pending::Opening);
     assert_eq!(opening.missing_gamepads, 0b11);
     for id in returning {
+        let candidates = &player.sdl.as_ref().unwrap().unassigned;
+        assert!(candidates.iter().any(|pad| pad.id == JoystickId::from(id)));
         assert_eq!(port_of(&player, id), None);
         detach(id);
     }
