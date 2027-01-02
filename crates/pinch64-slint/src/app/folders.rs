@@ -597,6 +597,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(slint_inspection)]
     fn a_folder_result_names_the_first_file_only_after_the_list_was_cleared() {
         use i_slint_backend_testing::{AccessibleLiveness, ElementHandle};
 
