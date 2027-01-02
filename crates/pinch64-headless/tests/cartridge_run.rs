@@ -8305,6 +8305,67 @@ fn flat_shape_follows_the_camera_to_only_one_triangle() {
     }
 }
 
+/// A byte restore has no marks, so flat artwork may stay wide at first. The
+/// game draws the same score again and again, and it returns to its shape.
+#[cfg(feature = "rdp")]
+#[test]
+fn flat_shape_returns_after_a_restored_state() {
+    let list = [
+        0x3f10027f,
+        FB,
+        0x2d000000,
+        0xa00380,
+        0x2f300000,
+        0,
+        0x37000000,
+        0x07c107c1,
+        0x369fc37c,
+        0,
+        0x27000000,
+        0,
+        0x2f000000,
+        0x0200,
+        0x3a000000,
+        0xff0000ff,
+        0x3cffffff,
+        0xfffdf6fb,
+        0x08800200,
+        0x02000100,
+        512 << 16,
+        0,
+        384 << 16,
+        0,
+        512 << 16,
+        0,
+        0x29000000,
+        0,
+    ];
+    let mut code = video();
+    let again = code.len();
+    code.extend([0x3c0a0004, 0x254affff, 0x1540fffe, 0]);
+    code.extend(submit(list.len() as u32));
+    let back = (again as i32 - code.len() as i32 - 1) as u16;
+    code.extend([0x1000_0000 | u32::from(back), 0]);
+    let scratch = Scratch::new("flat-restore");
+    let rom = scratch.file("score.z64", &image(&code, &list));
+    let picture = |extra: &[&str]| {
+        let mut args = vec!["--render", "--wider-view", "--memory", "0x100000:307200"];
+        args.extend(extra);
+        let (status, mut json) = run_json(&rom, &args);
+        assert!(status.status.success(), "{json}");
+        if extra.contains(&"--roundtrip-after") {
+            assert_restored_roundtrip(&mut json, 20);
+        }
+        json["memory"][0]["sha256"].clone()
+    };
+    let restored = ["--flat-shape", "--roundtrip-after", "20", "--fields"];
+    let wide = picture(&["--fields", "60"]);
+    let flat = picture(&["--fields", "60", "--flat-shape"]);
+    assert_ne!(wide, flat);
+    assert_eq!(picture(&[&restored[..], &["60"]].concat()), flat);
+    assert_eq!(picture(&[&restored[..], &["22"]].concat()), wide);
+}
+
 /// A texture copy large enough to request bars, then fill and flipped
 /// rectangles and a triangle. Only the VI origin changes. A same-sized
 /// scratch image must keep every byte and the original draw count.
