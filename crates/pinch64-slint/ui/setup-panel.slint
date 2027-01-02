@@ -449,10 +449,17 @@ export component SetupPanel inherits FocusScope {
         ? root.game-context(root.setup.ports[root.seat]) : "";
     private property <string> choice-help: root.game-boy-pick ? root.selection : root.hint();
 
+    // A window Pak choice can include commands for that device. Announce
+    // them on the returning Pak only, retaining any profile warning elsewhere.
+    private property <bool> pak-result: root.overview && root.setup.status == SetupStatus.changed
+        && root.setup.focus == SetupAction.accessory;
+    private property <string> shared-note: !root.pak-result ? message.text
+        : root.defaults-unreadable ? @tr("Couldn’t read the defaults. {}", root.feedback(SetupStatus.ready)) : "";
+
     // Done already reports a successful save. Replaying it on other ports
     // can make them sound changed too. Keep warnings on the rows.
     private property <string> port-note: root.setup.status == SetupStatus.saved-game
-        && root.setup.conflict == 0 ? "" : message.text;
+        && root.setup.conflict == 0 ? "" : root.shared-note;
 
     private property <[SetupChoice]> options: root.memory
         ? [SetupChoice.auto, SetupChoice.standard, SetupChoice.expansion]
@@ -739,7 +746,7 @@ export component SetupPanel inherits FocusScope {
                     value: root.label(root.setup.memory, 0);
                     preferred: root.focus-target == SetupAction.memory;
                     viewport: root.viewport;
-                    accessible-description: message.text;
+                    accessible-description: root.shared-note;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.memory, 0, SetupChoice.auto, token); }
@@ -772,7 +779,7 @@ export component SetupPanel inherits FocusScope {
                         preferred: root.focus-target == SetupAction.accessory && root.seat == index;
                         focus-gained => { self.request-view(); }
                         viewport: root.viewport;
-                        accessible-description: root.port-note;
+                        accessible-description: root.pak-result && root.seat == index ? message.text : root.port-note;
                         reveal(top, size) => { root.reveal(group.y + top, size); }
                         key: root.setup.key;
                         clicked(token) => { root.action(SetupAction.accessory, index, SetupChoice.auto, token); }
@@ -793,7 +800,7 @@ export component SetupPanel inherits FocusScope {
                     text: @tr("Pause on disconnect");
                     value: root.setup.pause-on-disconnect ? @tr("On") : @tr("Off");
                     viewport: root.viewport;
-                    accessible-description: @tr("{} {}", root.disconnect-hint, message.text);
+                    accessible-description: @tr("{} {}", root.disconnect-hint, root.shared-note);
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.pause, 0, SetupChoice.auto, token); }
@@ -802,7 +809,7 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy;
                     text: @tr("Use built-in setup");
                     viewport: root.viewport;
-                    accessible-description: message.text;
+                    accessible-description: root.shared-note;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.defaults, 0, SetupChoice.auto, token); }
@@ -811,7 +818,7 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy;
                     text: @tr("Clear port overrides");
                     viewport: root.viewport;
-                    accessible-description: message.text;
+                    accessible-description: root.shared-note;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.clear, 0, SetupChoice.auto, token); }
@@ -821,7 +828,7 @@ export component SetupPanel inherits FocusScope {
                     preferred: root.focus-target == SetupAction.save;
                     viewport: root.viewport;
                     enabled: !root.busy && root.setup.readable;
-                    accessible-description: message.text;
+                    accessible-description: root.shared-note;
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.save, 0, SetupChoice.auto, token); }
@@ -935,7 +942,7 @@ export component SetupPanel inherits FocusScope {
             enabled: !root.busy;
             text: root.overview ? @tr("Done") : root.repair ? @tr("Cancel") : @tr("Back");
             accessible-description: root.context != "" ? @tr("{}\n{}\n{}", message.text, root.context, root.choice-help)
-                : root.choice-page ? @tr("{}\n{}", message.text, root.choice-help) : message.text;
+                : root.choice-page ? @tr("{}\n{}", message.text, root.choice-help) : root.shared-note;
             preferred: root.focus-target == SetupAction.back;
             key: root.setup.key;
             clicked(token) => { root.action(SetupAction.back, 0, SetupChoice.auto, token); }
