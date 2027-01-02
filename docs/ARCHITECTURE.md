@@ -6903,11 +6903,16 @@ a field dark: it then finishes as an empty picture, which clears the screen
 in its turn. The UI takes only completed pixels.
 
 Such a session also doesn't wait for the field's last drawing. At the field
-start it takes the output that the machine still defers
-(`Machine::send_rdp_output`) and gives the commands, the VI registers and the
-scanout to [a thread of the renderer](../crates/pinch64-rdp/src/field.rs),
-because paraLLEl-RDP returns from a scanout only after its command thread has
-prepared all earlier drawing. The guest runs on. The commands have read their
+start it copies the pages that the machine reports as written, takes the output
+that the machine still defers (`Machine::send_rdp_output`) and gives both, with
+the VI registers, to [a thread of the renderer](../crates/pinch64-rdp/src/field.rs).
+That thread compares the pages and uploads what changed, prepares and submits
+the commands and scans out. paraLLEl-RDP returns from a scanout only after its
+command thread has prepared all earlier drawing. The thread then waits for the
+GPU, reads back what the commands can have written and finds what changed.
+Until the publication it alone has the host's copies of RDRAM and hidden RDRAM.
+Only the copy at the field start and the publication itself need the machine,
+so the guest runs on. The commands have read their
 textures from the renderer's own RDRAM, which guest writes reach only at the
 next upload, so the machine now guards only the pages and ranges that they
 write. The host publishes them before any other use of the renderer: at the
@@ -6922,8 +6927,8 @@ error on the renderer's thread halts the session at the publication.
 
 On a frontend's device the session does the same for every field with a
 picture. Only the thread that runs requests may use the frontend's queue, so
-it submits the commands and the scanout itself, and only the wait for the GPU
-moves to the publication. Without imported RDRAM, the renderer's mirror is
+it does the thread's work itself: all but the wait for the GPU and the readback
+at the field start, and those at the publication. Without imported RDRAM, the renderer's mirror is
 read back after each submission, so there the field start still waits.
 Skipped pictures publish at the field start, and on a private device so do
 sessions without a picture reader.
