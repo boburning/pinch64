@@ -365,6 +365,7 @@ impl Layer {
         let columns = samples(horizontal, vi[12]).min(width);
         let step = vi[13] & 4095;
         let bias = (vi[13] >> 16) & 4095;
+        self.backdrop.gauges.scan(width);
         let paired = step > 1024 && vi[0] & 0x40 != 0;
         // vi_scale.frag interpolates with bits 5..9 of the fraction,
         // except in replicate mode. At steps up to 2048 - 32, a jump
@@ -724,9 +725,18 @@ struct Gauges {
     previous: Vec<Strip>,
     width: u32,
     overflow: bool,
+    scans: u8,
 }
 
 impl Gauges {
+    // Never carry a layout through a mode change or a long idle display.
+    fn scan(&mut self, width: u32) {
+        self.scans += 1;
+        if self.scans >= 8 || self.width != width {
+            *self = Self::default();
+        }
+    }
+
     fn observe(&mut self, state: State, c: &[u32], camera: bool) -> bool {
         let w = state.width();
         let code = op(c);
@@ -761,7 +771,10 @@ impl Gauges {
         if area.width() == 0 || height == 0 || area.width() * 3 > 4 * w || height * 3 > 4 * w {
             return false;
         }
-        let fixed = camera || state.mode[1] & 0x20 != 0;
+        let fixed = (camera && matches!(code, 8..=15)) || state.mode[1] & 0x20 != 0;
+        if self.width == 0 {
+            self.width = w;
+        }
         if self.fixed.len() + self.movable.len() >= 256 {
             self.overflow = true;
         } else if fixed {
@@ -1170,7 +1183,12 @@ impl Strip {
 
     fn new(s: State, c: &[u32], l: u32, r: u32) -> Self {
         let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
-        let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
+        let end = (c[0] & 4095)
+            + if s.cycle() == 2 || op(c) == 0x36 && s.cycle() == 3 {
+                4
+            } else {
+                0
+            };
         let bottom = end.min(s.clip[1] & 4095) & !3;
         Self {
             rows: [top, bottom],
@@ -2058,6 +2076,58 @@ mod tests {
             assert_eq!(&marked[2..4], &[scene, scene]);
             assert_eq!(&marked[4..6], &[sky, sky]);
         }
+    }
+
+    #[test]
+    fn only_immovable_draws_pin_a_stroke_and_only_for_a_recent_layout() {
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[9] = (108 << 16) | 748;
+        vi[10] = (34 << 16) | 514;
+        vi[12] = 512;
+        vi[13] = 1024;
+        let stroke = [0x36000080 | (253 << 14), 0x80 | (242 << 14)];
+        let draw = |layer: &mut Layer, depth: bool| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, vi[1]]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            list.push(&[0x2f000000, 0]);
+            for _ in 0..20 {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            list.push(&[0x2f300000, 0]);
+            list.push(&stroke);
+            list.push(&[0x2f000000, if depth { 0x20 } else { 0 }]);
+            list.push(&[0x24000100 | (270 << 14), 0x80 | (258 << 14), 0, 0x04000400]);
+            list.push(&[0x29000000, 0]);
+            // A mark on texture coordinates alone does not pin a rectangle.
+            layer.camera = (0..list.len())
+                .map(|i| (3..23).contains(&i) || i == 26)
+                .collect();
+            layer.reshape(&mut capture, &Default::default());
+            capture.commands.iter().any(|c| c == stroke)
+        };
+        let mut layer = Layer::default();
+        layer.shown(vi, 8 << 20);
+        assert!(!draw(&mut layer, false));
+        assert!(!draw(&mut layer, true));
+        let mut idle = layer.clone();
+        for _ in 0..8 {
+            idle.shown(vi, 8 << 20);
+        }
+        assert!(!draw(&mut idle, false));
+        let mut changed = layer.clone();
+        let mut wide = vi;
+        wide[2] = 640;
+        wide[12] = 1024;
+        changed.shown(wide, 8 << 20);
+        changed.shown(vi, 8 << 20);
+        assert!(!draw(&mut changed, false));
+        layer.shown(vi, 8 << 20);
+        assert!(draw(&mut layer, true));
     }
 
     #[test]
