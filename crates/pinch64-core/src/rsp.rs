@@ -791,7 +791,7 @@ impl Rsp {
             }
             let next = self.memory.instruction(self.pc);
             if words == Self::LONGEST_IDLE_LAP
-                || !Self::sets_only_scalars(next)
+                || !self.sets_only_scalars(next)
                 || self.step(next, &mut NoLocalDpc).is_err()
             {
                 break None;
@@ -806,11 +806,21 @@ impl Rsp {
     }
 
     /// Whether `word`, if [`Self::step`] runs it, can change only scalar
-    /// registers and the position: arithmetic, loads, jumps and branches.
-    /// BREAK, stores and every coprocessor word are not such words. The
+    /// registers and the position.
+    /// BREAK, stores and moves with side effects are excluded. The
     /// step may still refuse one of these, which sets nothing else either.
-    fn sets_only_scalars(word: u32) -> bool {
+    fn sets_only_scalars(&self, word: u32) -> bool {
         match word >> 26 {
+            // MFC0 SP_STATUS only samples local state. Neither SP DMA nor
+            // the CPU advances inside this untimed run, and no allowed
+            // word changes status. Don't speculate past the read while
+            // tracking the provenance of scalar registers.
+            0x10 if self.memory.camera.is_none() => match word & 0xffe0_ffff {
+                0x4000_2000 => true,
+                // MTC0 SP_SEMAPHORE can only clear it.
+                0x4080_3800 => !self.semaphore,
+                _ => false,
+            },
             // The shifts, JR, JALR and ADD to SLTU.
             0 => matches!(word & 63, 0 | 2..=4 | 6..=9 | 0x20..=0x27 | 0x2a | 0x2b),
             1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,

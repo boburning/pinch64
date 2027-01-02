@@ -178,6 +178,7 @@ fn passed_laps_leave_what_running_them_leaves() {
         ("a lap that loads a vector", with(LOAD_VECTOR)),
         ("a lap that moves to a vector", with(TO_VECTOR)),
         ("a lap that moves to the vector flags", with(TO_FLAGS)),
+        ("a lap that takes the semaphore", with(0x400b_3800)),
         ("a lap that writes SP_STATUS", with(TO_SP_STATUS)),
     ];
     let mut programs: Vec<(&str, &[u32], bool)> = vec![
@@ -331,11 +332,11 @@ fn passed_laps_leave_what_running_them_leaves() {
             false,
         ),
         (
-            "a lap that reads another device register",
+            "a lap that reads SP_STATUS",
             &[
                 READ, SP_STATUS, BACK_3, NOP, KEEP, COUNT, RECORD, AGAIN, NOP,
             ],
-            false,
+            true,
         ),
         (
             // BREAK sets more than a register, so the words ahead of the
@@ -556,4 +557,37 @@ fn any_words_end_the_same_whether_or_not_idle_laps_pass() {
         waited > 200 && passed > 1_000_000,
         "{waited} waits, {passed} half ticks"
     );
+}
+
+#[test]
+fn a_display_wait_can_sample_sp_status_each_lap() {
+    let words = [
+        0x4008_5800, // mfc0 t0, DPC_STATUS
+        0x3108_0100, // andi t0, t0, DMA_BUSY
+        SP_STATUS,
+        0x1500_fffc, // bne t0, zero, back to the read
+        0x4080_3800, // mtc0 zero, SP_SEMAPHORE
+        COUNT,
+        RECORD,
+        AGAIN,
+        NOP,
+    ];
+    for window in [7, 100, 10_000] {
+        let passed = compare("two status reads", &words, 3, window);
+        if window == 10_000 {
+            assert!(passed > 0);
+        }
+    }
+}
+
+#[test]
+fn trying_a_lap_cannot_release_a_held_semaphore() {
+    let mut rsp = start(&[READ, BACK_2, 0x4080_3800], 0);
+    rsp.semaphore = true;
+    let read = rsp.next_poll().unwrap();
+    rsp.pc = 4;
+    assert_eq!(rsp.idle_lap(read), None);
+    assert!(rsp.semaphore);
+    rsp.semaphore = false;
+    assert_eq!(rsp.idle_lap(read), Some(3));
 }
