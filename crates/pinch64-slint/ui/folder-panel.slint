@@ -114,8 +114,12 @@ export component FolderPanel inherits PanelSurface {
                         ? Theme.error : Theme.text;
                     wrap: word-wrap;
                     accessible-role: text;
-                    accessible-label: self.text;
-                    accessible-live-region: root.folders.status == FolderStatus.reading
+                    // The first row can change under focus without a focus
+                    // event. Include its new name with the folder result.
+                    accessible-label: root.folders.entered-first && root.ready && root.rows.length > 0
+                        ? @tr("{}\n{}", self.text, root.rows[0].text) : self.text;
+                    // The list already gives the places prompt on entry.
+                    accessible-live-region: root.folders.status == FolderStatus.reading || (root.ready && !root.inside)
                         ? AccessibleLiveness.off : AccessibleLiveness.polite;
                 }
                 GameListFrame {

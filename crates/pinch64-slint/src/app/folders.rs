@@ -153,6 +153,7 @@ impl Folders {
         self.folders = 0;
         self.view.count = 0;
         self.view.selected = -1;
+        self.view.entered_first = false;
         self.view.status = FolderStatus::Reading;
         self.renew();
         self.slot = None;
@@ -219,6 +220,7 @@ impl Folders {
         let path = path.clone();
         if row < self.folders {
             self.go(Some(path), None);
+            self.view.entered_first = row == 0;
         } else {
             self.last = self.at.clone();
             self.answer(Some(path));

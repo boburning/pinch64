@@ -966,6 +966,12 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
         ui.get_folders().status == FolderStatus::Ready
     });
     assert_eq!(ui.get_folders().folder, "");
+    // The focused list already describes the places.
+    assert!(
+        !ElementHandle::find_by_accessible_label(&ui, "Choose where to look.")
+            .any(|e| e.accessible_live_region()
+                == Some(i_slint_backend_testing::AccessibleLiveness::Polite))
+    );
     press(MenuCommand::Activate);
     until(&ui, "the first place opens", || {
         ui.get_folders().status == FolderStatus::Ready
@@ -1025,6 +1031,22 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
     }
+
+    // Opening the first folder keeps the same list index focused. Its new
+    // name needs to reach the reader with the count, even without a focus event.
+    std::fs::write(games.join("more/Probe.z64"), ROM).unwrap();
+    press(MenuCommand::Activate);
+    files();
+    press(MenuCommand::Activate);
+    until(&ui, "the first folder opens", || {
+        ui.get_folders().status == FolderStatus::Ready && ui.get_folders().folder.ends_with("more")
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "1 file to choose\nProbe.z64")
+            .any(|e| e.accessible_live_region()
+                == Some(i_slint_backend_testing::AccessibleLiveness::Polite))
+    );
+    press(MenuCommand::TogglePause);
 
     // A patch, and then the game for it. Cancelling the second one opens
     // nothing and goes back to the row that asked.
