@@ -2235,14 +2235,14 @@ mod tests {
             right: 4 * r,
             rows: [0, 64],
         };
-        for right in [90, 170] {
+        for (joint, right) in [(70, 90), (120, 170)] {
             for reverse in [false, true] {
                 let mut g = Gauges::default();
-                g.fixed.extend([piece(0, 36), piece(70, right)]);
+                g.fixed.extend([piece(0, 36), piece(joint, right)]);
                 if reverse {
                     g.fixed.reverse();
                 }
-                g.movable.push(piece(41, 70));
+                g.movable.push(piece(41, joint));
                 assert_eq!(g.finish(320).previous.is_empty(), right > 160);
             }
         }
