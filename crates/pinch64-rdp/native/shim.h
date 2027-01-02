@@ -387,7 +387,8 @@ struct p64_rdp_image
 };
 
 // Scans out with the options of p64_rdp_scanout into an image instead of host
-// memory and submits the work. `out` is zero when VI shows nothing. The image
+// memory and submits the work. A dark field produces an opaque black image on
+// a frontend device and a zeroed `out` on an owned device. The image
 // replaces the previous undelivered one. The VI may still read RDRAM after the
 // return; the next host access or scanout waits for it.
 int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);

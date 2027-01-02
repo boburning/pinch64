@@ -461,7 +461,7 @@ unsafe extern "C" fn input(_: c_uint, _: c_uint, _: c_uint, _: c_uint) -> i16 {
 /// list and shows it with an NTSC VI (formats as in pinch64-host's restore
 /// tests). It either blanks the VI after a number of visible fields or
 /// keeps the AI queue fed with two stereo samples so the fields pass audio.
-fn image(blank_after: Option<u16>) -> Vec<u8> {
+fn image(blank_after: Option<(u16, u16)>) -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const LIST: u32 = 0x900;
     const PCM: u32 = 0xa00;
@@ -493,7 +493,7 @@ fn image(blank_after: Option<u16>) -> Vec<u8> {
     ] {
         store(&mut code, register, value);
     }
-    if let Some(fields) = blank_after {
+    if let Some((fields, register)) = blank_after {
         // Bit 8 of VI_CURRENT rises once per field, after visible scanout
         // has begun. Wait for its rise and fall before counting each field.
         code.extend([
@@ -509,8 +509,8 @@ fn image(blank_after: Option<u16>) -> Vec<u8> {
             0x254a_ffff, // addiu t2, t2, -1
             0x1540_fff6, // bnez t2, high
             0,
-            0xad00_0000, // sw zero, VI_CONTROL
-            0x1000_ffff, // idle: b idle
+            0xad00_0000 | u32::from(register), // sw zero, register(t0)
+            0x1000_ffff,                       // idle: b idle
             0,
         ]);
     } else {
@@ -780,7 +780,7 @@ fn context_reset() {
 
 fn hardware_images(frames: &[Frame]) -> Vec<(u64, u64, u32)> {
     let images = std::mem::take(&mut frontend().images);
-    // Blank fields before the guest programs VI are dupes.
+    // Runs without a usable device can be dupes.
     let hardware = frames.iter().filter(|&&frame| frame != Frame::Dupe);
     assert!(
         hardware
@@ -1191,11 +1191,37 @@ fn repeated_device_negotiation_abandons_the_old_context() {
 }
 
 #[test]
+fn a_blank_field_clears_the_software_picture() {
+    static LIT: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    unsafe extern "C" fn capture(data: *const c_void, _: u32, height: u32, pitch: usize) {
+        if !data.is_null() && data as usize != HW_FRAME_BUFFER_VALID {
+            // SAFETY: the core supplies height tightly packed XRGB8888 rows for this call.
+            let pixels = unsafe {
+                std::slice::from_raw_parts(data.cast::<u32>(), pitch / 4 * height as usize)
+            };
+            LIT.lock()
+                .unwrap()
+                .push(pixels.iter().any(|p| p & 0xffffff != 0));
+        }
+    }
+
+    // Zero VI_H_START. Fields keep starting with no visible area.
+    let core = Core::load_rom(Some(0), false, &image(Some((8, 0x24))));
+    // SAFETY: the callback remains valid through unload.
+    unsafe { retro_set_video_refresh(Some(capture)) };
+    core.run(16);
+    let lit = LIT.lock().unwrap();
+    assert_eq!(lit.len(), 16);
+    assert!(lit.contains(&true));
+    assert_eq!(lit.last(), Some(&false));
+}
+
+#[test]
 fn presentations_wait_for_the_current_sparse_sync_index() {
     const INITIAL_MASK: u32 = (1 << 3) | (1 << 11) | (1 << 17) | (1 << 29);
     const CHANGED_MASK: u32 = (1 << 5) | (1 << 11) | (1 << 31);
 
-    let core = Core::load_rom(Some(1), true, &image(Some(8)));
+    let core = Core::load_rom(Some(1), true, &image(Some((8, 0))));
     let mut instance = Instance::new();
     {
         let mut frontend = frontend();
@@ -1274,7 +1300,7 @@ fn presentations_wait_for_the_current_sparse_sync_index() {
     assert_ne!(high, shared);
     assert_ne!(shared, last);
 
-    // Blanking VI leaves no new scanout. The same image is handed off
+    // Zero VI_CONTROL stops field starts. The same image is handed off
     // under different sync indices, and each handoff still needs a wait.
     assert_eq!(run(CHANGED_MASK, 31), Some(last));
     assert_eq!(run(CHANGED_MASK, 11), Some(last));

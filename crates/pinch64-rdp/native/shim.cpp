@@ -61,6 +61,7 @@ struct p64_rdp
 	// frontend, which it may draw again until another is delivered.
 	Vulkan::ImageHandle latest_image;
 	Vulkan::ImageHandle delivered_image;
+	Vulkan::ImageHandle black_image;
 	// Images delivered before, which work the frontend submitted earlier
 	// may still sample. They are released after the next field's
 	// submission, whose completion Granite waits for before destroying them.
@@ -1381,6 +1382,23 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
+		// A frontend can still be displaying a picture from before a reset
+		// or restore. A dark field must replace it, even on a fresh device.
+		// Share one immutable image across fields and frontend sync slots.
+		if (!rdp->latest_image && rdp->frontend)
+		{
+			if (!rdp->black_image)
+			{
+				auto info = Vulkan::ImageCreateInfo::immutable_2d_image(320, 240, VK_FORMAT_R8G8B8A8_UNORM);
+				info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+				std::vector<uint32_t> black(info.width * info.height, 0xff000000u);
+				Vulkan::ImageInitialData initial{black.data(), 0, 0};
+				rdp->black_image = rdp->device.create_image(info, &initial);
+				if (!rdp->black_image)
+					return P64_RDP_ALLOCATION_FAILED;
+			}
+			rdp->latest_image = rdp->black_image;
+		}
 		// Submit now: the frontend's own work that samples the image follows
 		// on the same queue.
 		rdp->device.flush_frame();

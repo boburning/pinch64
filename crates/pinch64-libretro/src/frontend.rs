@@ -2909,11 +2909,7 @@ pub unsafe extern "C" fn retro_run() {
             // No accepted scanout since load, reset or restore. Publish black
             // through the usual buffers: a frontend may still hold a pointer
             // from the previous timeline, even across a successful restore.
-            let pixels = (BASE_WIDTH * BASE_HEIGHT) as usize;
-            reserve(pixels, &mut state.pending, &mut state.retired);
-            state.pending.clear();
-            state.pending.resize(pixels, 0);
-            Some((BASE_WIDTH as u16, BASE_HEIGHT as u16))
+            Some(black_frame(&mut state.pending, &mut state.retired))
         });
         if let Some(size) = frame {
             std::mem::swap(&mut state.pending, &mut state.shown);
@@ -2938,6 +2934,14 @@ pub unsafe extern "C" fn retro_run() {
         };
     }
     frontend().shown = shown;
+}
+
+fn black_frame(pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) -> (u16, u16) {
+    let pixels = (BASE_WIDTH * BASE_HEIGHT) as usize;
+    reserve(pixels, pending, retired);
+    pending.clear();
+    pending.resize(pixels, 0);
+    (BASE_WIDTH as u16, BASE_HEIGHT as u16)
 }
 
 /// Convert a scanout into `pending`. An allocation too small for it is moved
@@ -2965,16 +2969,18 @@ fn reserve(pixels: usize, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
 /// The renderer's scanout of the field start a cartridge request just
 /// reached, converted into `pending` as XRGB8888, and its size.
 ///
-/// Interim (#33): the renderer is a headless Vulkan device this core owns,
-/// and its image reaches the frontend through the software `video_refresh`.
-/// M3-06 replaces this with rendering on the frontend's negotiated device.
+/// On the software path a completed dark field replaces the previous
+/// picture. Only a missing scanout leaves the previous picture in place.
 #[cfg(feature = "rdp")]
 fn cartridge_frame(
     session: &CartridgeSession,
     pending: &mut Vec<u32>,
     retired: &mut Vec<Vec<u32>>,
 ) -> Option<(u16, u16)> {
-    let frame = session.frame().filter(|frame| frame.width > 0)?;
+    let frame = session.frame()?;
+    if frame.width == 0 {
+        return Some(black_frame(pending, retired));
+    }
     let size = (
         u16::try_from(frame.width).ok()?,
         u16::try_from(frame.height).ok()?,
