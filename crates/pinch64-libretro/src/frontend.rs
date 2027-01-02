@@ -2609,6 +2609,13 @@ pub unsafe extern "C" fn retro_run() {
             }
             #[cfg(feature = "rdp")]
             Some(Content::Cartridge(cartridge)) if cartridge.awaiting_context() => {
+                // GET_VARIABLE_UPDATE may only report this change once. Keep
+                // the latest request for the usual slot and SI checks before
+                // the next guest field, without touching the paused machine.
+                if let Some(requested) = updated_paks {
+                    cartridge.pending_paks = requested;
+                    cartridge.report_paks = true;
+                }
                 // The renderer waits for the frontend's next Vulkan context;
                 // the frontend gets dupes, never software frames.
                 hardware = cartridge.hardware_context;
@@ -2636,8 +2643,12 @@ pub unsafe extern "C" fn retro_run() {
                         || before != cartridge.pak
                         || pak_notice.is_some())
                 {
-                    // A settled report without an option change has no request.
-                    let requested = (!settled || updated_paks.is_some()).then_some(requested);
+                    // A request can predate this run if the frontend sent it
+                    // while rebuilding its Vulkan context.
+                    let requested = (!settled
+                        || updated_paks.is_some()
+                        || requested.iter().any(Option::is_some))
+                    .then_some(requested);
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
                 }
                 // RetroPad already combines the frontend's input devices.

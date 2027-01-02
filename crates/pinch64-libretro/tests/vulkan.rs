@@ -1734,3 +1734,62 @@ fn a_state_rebuilds_the_renderer_on_the_frontend_device() {
     instance.destroy_context();
     drop(core);
 }
+
+#[test]
+fn a_live_pak_removal_survives_a_run_without_a_vulkan_context() {
+    // Signal the change for one run only. The slot starts with the legacy
+    // Controller Pak because the ordinary test frontend supplies no options.
+    unsafe extern "C" fn remove_pak(command: c_uint, data: *mut c_void) -> bool {
+        const GET_VARIABLE: c_uint = 15;
+        const GET_VARIABLE_UPDATE: c_uint = 17;
+        #[repr(C)]
+        struct Variable {
+            key: *const c_char,
+            value: *const c_char,
+        }
+        // SAFETY: the core passes a writable bool or retro_variable with a
+        // NUL-terminated key. Forward all other queries unchanged.
+        unsafe {
+            match command {
+                GET_VARIABLE_UPDATE => {
+                    *data.cast::<bool>() = true;
+                    true
+                }
+                GET_VARIABLE => {
+                    let variable = &mut *data.cast::<Variable>();
+                    if std::ffi::CStr::from_ptr(variable.key) != c"pinch64_pak1" {
+                        return false;
+                    }
+                    variable.value = c"none".as_ptr();
+                    true
+                }
+                _ => environment(command, data),
+            }
+        }
+    }
+
+    let core = Core::load(Some(1), true);
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    core.run(4);
+    let with_card = serialize();
+    assert!(unserialize(&with_card));
+    instance.destroy_context();
+    let paused = serialize();
+    // SAFETY: both callbacks implement the test frontend's ABI.
+    unsafe { retro_set_environment(Some(remove_pak)) };
+    assert_eq!(core.run(1), [Frame::Dupe]);
+    // SAFETY: restore the usual callback with no further updates.
+    unsafe { retro_set_environment(Some(environment)) };
+    assert_eq!(core.run(1), [Frame::Dupe]);
+    assert!(serialize() == paused, "the detached guest must not advance");
+    instance.negotiate();
+    context_reset();
+    core.run(1);
+    let resumed = serialize();
+    assert!(unserialize(&resumed));
+    // A port 1 Controller Pak state cannot load into an empty slot.
+    assert!(!unserialize(&with_card), "the card should have come out");
+    instance.destroy_context();
+}
