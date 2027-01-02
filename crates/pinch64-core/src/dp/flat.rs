@@ -788,7 +788,10 @@ impl Gauges {
         } else {
             self.movable.push(area);
         }
-        !fixed && self.width == w && self.previous.iter().any(|old| old.near(area, w / 16))
+        !fixed
+            && self.width == w
+            && (area.left >= 2 * w || area.right <= 2 * w)
+            && self.previous.iter().any(|old| old.near(area, w / 16))
     }
 
     fn finish(&mut self, width: u32) -> Self {
@@ -798,28 +801,27 @@ impl Gauges {
         // Walk from fixed parts through adjacent tiles, each at most
         // once. Leave room for thin gaps in lettering and partial rows (5 pixels at 320).
         let mut previous = Vec::new();
-        for anchor in &self.fixed {
+        let mut pending = Vec::new();
+        while let Some(anchor) = self.fixed.pop() {
             let start = previous.len();
-            let mut next = start;
             let mut left = anchor.left;
             let mut right = anchor.right;
-            let mut area = *anchor;
-            loop {
-                self.movable.retain(|&piece| {
-                    if area.near(piece, width / 16) {
-                        left = left.min(piece.left);
-                        right = right.max(piece.right);
-                        previous.push(piece);
+            pending.push(anchor);
+            while let Some(area) = pending.pop() {
+                left = left.min(area.left);
+                right = right.max(area.right);
+                for (pieces, movable) in [(&mut self.fixed, false), (&mut self.movable, true)] {
+                    pieces.retain(|&piece| {
+                        if !area.near(piece, width / 16) {
+                            return true;
+                        }
+                        pending.push(piece);
+                        if movable {
+                            previous.push(piece);
+                        }
                         false
-                    } else {
-                        true
-                    }
-                });
-                let Some(&piece) = previous.get(next) else {
-                    break;
-                };
-                area = piece;
-                next += 1;
+                    });
+                }
             }
             // Small tiles can also form a menu banner. Test the whole
             // connected group before retaining any of its positions.
@@ -2212,6 +2214,26 @@ mod tests {
             g.fixed.push(tile(origin));
             g.movable.extend((0..count).map(|i| tile(origin + 128 * i)));
             assert_eq!(g.finish(320).previous.len(), kept);
+        }
+    }
+
+    #[test]
+    fn a_chain_includes_all_anchors_in_either_draw_order() {
+        let piece = |l: u32, r: u32| Strip {
+            left: 4 * l,
+            right: 4 * r,
+            rows: [0, 64],
+        };
+        for right in [90, 170] {
+            for reverse in [false, true] {
+                let mut g = Gauges::default();
+                g.fixed.extend([piece(0, 36), piece(70, right)]);
+                if reverse {
+                    g.fixed.reverse();
+                }
+                g.movable.push(piece(41, 70));
+                assert_eq!(g.finish(320).previous.is_empty(), right > 160);
+            }
         }
     }
 
