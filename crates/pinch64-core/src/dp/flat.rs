@@ -337,17 +337,17 @@ impl Layer {
         layer
     }
 
-    /// Once, when everything the guest had queued before this layer existed
-    /// is drawn. Games queue at most a few pictures, and the microcode loads
-    /// the camera again for each. Some end several lists per picture, so count
-    /// the scanouts that follow one.
+    /// True once, when what the guest had queued before this layer existed
+    /// has surely been drawn. Games queue at most a few pictures, and the
+    /// microcode loads the camera again for each. Some end several lists per
+    /// picture, so count the scanouts that follow one, with a wide margin.
     pub(super) fn outlived_old_lists(&mut self) -> bool {
-        const PICTURES: u8 = 8;
-        if !std::mem::take(&mut self.finished) || self.lists == PICTURES {
+        const SCANOUTS: u8 = 8;
+        if !std::mem::take(&mut self.finished) || self.lists == SCANOUTS {
             return false;
         }
         self.lists += 1;
-        self.lists == PICTURES
+        self.lists == SCANOUTS
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
@@ -1584,6 +1584,27 @@ mod tests {
             commands,
             submission_boundaries: vec![4, 5],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_lists_end_once_after_eight_scanouts_that_follow_a_list() {
+        let mut layer = Layer::default();
+        let scan = |layer: &mut Layer, lists: usize| {
+            for _ in 0..lists {
+                layer.finished = true;
+            }
+            layer.outlived_old_lists()
+        };
+        for lists in [1, 0, 3, 1, 0, 0, 1] {
+            assert!(!scan(&mut layer, lists));
+        }
+        // Four so far. A snapshot carries the count.
+        let mut copy = layer.clone();
+        for layer in [&mut layer, &mut copy] {
+            let ends: Vec<_> = (0..300).map(|_| scan(layer, 1)).collect();
+            assert_eq!(ends.iter().position(|&end| end), Some(3));
+            assert_eq!(ends.iter().filter(|&&end| end).count(), 1);
         }
     }
 
