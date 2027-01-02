@@ -16,19 +16,23 @@
 //! its commands can write ([`WriteTargets`]). It can return changed data in
 //! one span per target when the gaps still match the machine. Debug builds
 //! check that nothing else changed.
+//! Only copying the machine's pages and publishing to it need the machine.
+//! When a field start need not wait for its picture, a thread of the renderer
+//! does the rest ([`Renderer::send_field`]).
 //! Each completion returns TMEM to the machine, which also records the register
 //! state. After a restore the renderer is rebuilt from that record
 //! ([`Renderer::rebuild`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::mpsc;
 
 use pinch64_core::{
     Machine, RDP_TMEM_BYTES, RdpCapture, RdpCompletion, RdpCompletionError, RdpDrawProgress,
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, CommandList, Continuation, PendingScanout, RDRAM_BASE_BYTES,
+    CommandError, CommandList, Continuation, PendingScanout, Processor, RDRAM_BASE_BYTES,
     RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError, RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
@@ -97,9 +101,10 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// A paraLLEl-RDP renderer serving one cartridge session.
-pub struct Renderer {
-    rdp: Rdp,
+/// Both sides of the memory that the machine and the renderer exchange, and
+/// the renderer's register state that bounds what it writes. Whoever uses the
+/// renderer has them.
+struct Mirrors {
     /// What the renderer's RDRAM holds, in guest byte order, while `synced`.
     rdram: Vec<u8>,
     /// What the renderer's hidden RDRAM holds while `synced`: the machine's
@@ -117,13 +122,54 @@ pub struct Renderer {
     synced: bool,
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
+}
+
+/// What the machine held at a field or submission, for [`Mirrors::upload`].
+struct Upload {
+    /// The pages to compare.
+    ranges: Vec<Range<u32>>,
+    /// The machine's memory and hidden memory, read afresh.
+    #[cfg(debug_assertions)]
+    expected: (Vec<u8>, Vec<u8>),
+}
+
+/// What the renderer made of a capture, with `scratch` and `hidden_scratch`
+/// holding its memory in the write targets.
+struct Drawn {
+    targets: Vec<Range<usize>>,
+    /// Each target's [`changed_span`] within it.
+    changes: Vec<Option<Range<usize>>>,
+    /// The runs of hidden values that changed.
+    hidden_changes: Vec<Range<usize>>,
+    tmem: Box<[u8; RDP_TMEM_BYTES]>,
+}
+
+/// A capture that the machine has handed over but not got back.
+enum Sent {
+    /// Its write targets, to be read back by whoever needs them.
+    Submitted(Vec<Range<usize>>),
+    /// The renderer's thread draws it, reads them back and then returns the
+    /// mirrors.
+    Thread(mpsc::Receiver<(Box<Mirrors>, Result<Drawn, RenderError>)>),
+    /// The thread is done.
+    Drawn(Result<Drawn, RenderError>),
+}
+
+/// A paraLLEl-RDP renderer serving one cartridge session.
+pub struct Renderer {
+    rdp: Rdp,
+    rdram_bytes: usize,
+    /// At home unless the renderer's thread has them.
+    mirrors: Option<Box<Mirrors>>,
+    /// Whether the mirrors have `draws`.
+    counts_draws: bool,
     frame: Option<Scanout>,
     /// The latest field's picture instead of `frame`, while `pend_pictures`.
     pending: Option<PendingScanout>,
     pend_pictures: bool,
-    /// The write targets of the commands that the renderer draws while the
-    /// guest runs ([`Machine::send_rdp_output`]).
-    sent: Option<Vec<Range<usize>>>,
+    /// The commands that the renderer draws while the guest runs
+    /// ([`Machine::send_rdp_output`]).
+    sent: Option<Sent>,
     /// Make the renderer's thread fail at the next field it gets.
     #[cfg(test)]
     refuse_field: bool,
@@ -197,13 +243,9 @@ impl Renderer {
     fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
         Self {
             rdp,
-            rdram: vec![0; bytes],
-            hidden: vec![0; bytes / 2],
-            scratch: vec![0; bytes],
-            hidden_scratch: vec![0; bytes / 2],
-            synced: false,
-            targets: WriteTargets::default(),
-            draws: None,
+            rdram_bytes: bytes,
+            mirrors: Some(Box::new(Mirrors::new(bytes))),
+            counts_draws: false,
             frame: None,
             pending: None,
             pend_pictures: false,
@@ -235,15 +277,20 @@ impl Renderer {
     /// Start a fresh submitted-draw count for this renderer. Rebuilding
     /// the renderer discards diagnostics along with the old instance.
     pub fn enable_draw_counts(&mut self) {
-        self.draws = Some(Box::default());
+        self.counts_draws = true;
+        self.mirrors().draws = Some(Box::default());
     }
 
     pub(crate) fn take_draw_counts(&mut self) -> Option<crate::RdpDraws> {
-        self.draws.as_deref_mut().map(std::mem::take)
+        // Asking must not wait for the renderer's thread unless it counts.
+        if !self.counts_draws {
+            return None;
+        }
+        self.mirrors().draws.as_deref_mut().map(std::mem::take)
     }
 
     pub(crate) fn rdram_bytes(&self) -> usize {
-        self.rdram.len()
+        self.rdram_bytes
     }
 
     /// Build a renderer from a machine's RDP record, without a previous
@@ -322,7 +369,7 @@ impl Renderer {
             }
         }
         for command in upload.iter().chain(&state.commands) {
-            renderer.targets.observe(command);
+            renderer.mirrors().targets.observe(command);
             renderer
                 .rdp
                 .command(command)
@@ -414,137 +461,37 @@ impl Renderer {
         self.frame = frame;
     }
 
-    /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's,
-    /// sending only what changed since the renderer last matched it.
-    ///
-    /// The machine reports which pages anything other than this renderer's
-    /// completions may have written ([`Machine::take_rdram_writes_for_rdp`]),
-    /// and only those are compared. Outside them, `scratch` and
-    /// `hidden_scratch` already equal the mirrors.
-    /// Returns whether the read mirror differs from raw storage. Incremental
-    /// tracking is available only with stable, identity-mapped RDRAM.
+    /// The mirrors, after any work on the renderer's thread.
+    fn mirrors(&mut self) -> &mut Mirrors {
+        if let Some(Sent::Thread(result)) = &self.sent {
+            // A thread that panicked returns neither.
+            let (mirrors, drawn) = result.recv().map_or(
+                (None, Err(RenderError::Renderer(RdpError::Internal))),
+                |(mirrors, drawn)| (Some(mirrors), drawn),
+            );
+            self.mirrors = mirrors;
+            self.sent = Some(Sent::Drawn(drawn));
+        }
+        self.mirrors
+            .get_or_insert_with(|| Box::new(Mirrors::new(self.rdram_bytes)))
+    }
+
+    /// The mirrors and the renderer they mirror.
+    fn exchange(&mut self) -> Result<(&mut Mirrors, Processor<'_>), RenderError> {
+        self.mirrors();
+        let processor = self.rdp.processor().map_err(RenderError::Renderer)?;
+        Ok((self.mirrors.as_deref_mut().expect("at home"), processor))
+    }
+
+    /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's.
+    /// Returns what [`Mirrors::take_memory`] says about the storage.
     fn sync(&mut self, machine: &mut Machine) -> Result<bool, RenderError> {
         // A sync outside scanout replaces the previous field's mirror.
         self.readback.submitted();
-        self.sync_before_upload(machine, |_, _| {})
-    }
-
-    fn sync_before_upload(
-        &mut self,
-        machine: &mut Machine,
-        compare: impl FnOnce(&[u8], &[u8]),
-    ) -> Result<bool, RenderError> {
-        let written = machine.take_rdram_writes_for_rdp();
-        let check_storage = written.is_none();
-        let full = 0..self.rdram.len() as u32;
-        let ranges = match written {
-            Some(ranges) if self.synced => ranges,
-            _ => vec![full.clone()],
-        };
-        for range in &ranges {
-            let bytes = range.start as usize..range.end as usize;
-            let values = hidden_range(&bytes);
-            if !machine.read_rdram_for_rdp(range.start, &mut self.scratch[bytes])
-                || !machine.read_hidden_rdram_for_rdp(range.start, &mut self.hidden_scratch[values])
-            {
-                // Nothing was sent, but the scratch buffers may have changed.
-                self.synced = false;
-                return Err(RenderError::UnmappedRdram);
-            }
-        }
-        let filtered = check_storage
-            && machine.observe_bytes(pinch64_core::PhysicalAddress(0), self.scratch.len())
-                != Some(self.scratch.as_slice());
-        if !std::mem::take(&mut self.synced) {
-            // The renderer's contents are unknown: send everything.
-            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-            access
-                .write(0, &self.scratch)
-                .expect("renderer RDRAM has the machine's size");
-            access.finish().map_err(RenderError::Renderer)?;
-            self.rdram.copy_from_slice(&self.scratch);
-            self.rdp
-                .set_hidden_rdram(&self.hidden_scratch)
-                .map_err(RenderError::Renderer)?;
-            self.hidden.copy_from_slice(&self.hidden_scratch);
-            #[cfg(debug_assertions)]
-            self.check_synced(machine)?;
-            self.synced = true;
-            return Ok(filtered);
-        }
-        // Both views are complete here. Compare before overwriting the
-        // last scanout's source, even when alternating framebuffers.
-        compare(&self.rdram, &self.scratch);
-        let mut runs = Vec::new();
-        for range in &ranges {
-            let bytes = range.start as usize..range.end as usize;
-            let start = bytes.start;
-            runs.extend(
-                upload_spans(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
-                    .map(|run| start + run.start..start + run.end),
-            );
-        }
-        if !runs.is_empty() {
-            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-            for run in &runs {
-                access
-                    .write(run.start, &self.scratch[run.clone()])
-                    .expect("renderer RDRAM has the machine's size");
-            }
-            access.finish().map_err(RenderError::Renderer)?;
-            for run in runs {
-                self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
-            }
-        }
-        // Dirty ranges can be far apart. Write the changed span within each
-        // range so the gaps between them do not reach the renderer.
-        for range in &ranges {
-            let values = hidden_range(&(range.start as usize..range.end as usize));
-            if let Some(span) = changed_span(
-                &self.hidden[values.clone()],
-                &self.hidden_scratch[values.clone()],
-            ) {
-                let span = values.start + span.start..values.start + span.end;
-                self.rdp
-                    .write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])
-                    .map_err(RenderError::Renderer)?;
-                self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
-            }
-        }
-        #[cfg(debug_assertions)]
-        self.check_synced(machine)?;
-        self.synced = true;
+        let (mirrors, mut processor) = self.exchange()?;
+        let (upload, filtered) = mirrors.take_memory(machine)?;
+        mirrors.upload(&mut processor, &upload)?;
         Ok(filtered)
-    }
-
-    /// Debug builds confirm that a sync leaves the renderer and its mirrors
-    /// holding exactly the machine's RDRAM and hidden RDRAM, read afresh.
-    #[cfg(debug_assertions)]
-    fn check_synced(&mut self, machine: &Machine) -> Result<(), RenderError> {
-        let mut expected = vec![0; self.rdram.len()];
-        let mut expected_hidden = vec![0; self.hidden.len()];
-        assert!(machine.read_rdram_for_rdp(0, &mut expected));
-        assert!(machine.read_hidden_rdram_for_rdp(0, &mut expected_hidden));
-        let mut rdram = vec![0; self.rdram.len()];
-        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-        access
-            .read(0, &mut rdram)
-            .expect("renderer RDRAM has the machine's size");
-        access.finish().map_err(RenderError::Renderer)?;
-        let hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
-        assert!(
-            rdram == expected && hidden == expected_hidden,
-            "the renderer does not hold the machine's RDRAM after a sync"
-        );
-        assert!(
-            self.rdram == expected && self.hidden == expected_hidden,
-            "the mirrors do not hold the machine's RDRAM after a sync"
-        );
-        assert!(
-            self.scratch == expected && self.hidden_scratch == expected_hidden,
-            "the scratch buffers do not hold the machine's RDRAM after a sync"
-        );
-        Ok(())
     }
 
     /// Publish the pending submission and a following draw if it can share the
@@ -577,13 +524,13 @@ impl Renderer {
             // mirror even if guest DMA changes those bytes in the window.
             // Both passes complete behind the same host wait.
             self.rdp.flush_commands().map_err(RenderError::Renderer)?;
-            let rdram = self.rdram.len();
+            let rdram = self.rdram_bytes;
             progress = machine.advance_pending_draw(budget, &targets, |registers, dirty| {
                 draw_avoids_dirty_pages(registers, dirty, rdram, load_only)
             });
             if progress.joined {
                 let next = Self::take_capture(machine)?;
-                self.targets.pending.extend(targets);
+                self.mirrors().targets.pending.extend(targets);
                 targets = self.enqueue_capture(&next)?;
             }
         }
@@ -594,10 +541,13 @@ impl Renderer {
 
     /// Publish what [`Self::scan_out`] sent, after waiting for its drawing.
     pub(crate) fn publish_sent(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
-        if let Some(targets) = self.sent.take() {
-            self.publish(machine, targets, false)?;
+        self.mirrors();
+        match self.sent.take() {
+            None => Ok(()),
+            Some(Sent::Submitted(targets)) => self.publish(machine, targets, false),
+            Some(Sent::Drawn(drawn)) => self.return_drawn(machine, drawn?, false),
+            Some(Sent::Thread(_)) => unreachable!("the mirrors are back"),
         }
-        Ok(())
     }
 
     fn take_capture(machine: &mut Machine) -> Result<RdpCapture, RenderError> {
@@ -612,8 +562,363 @@ impl Renderer {
 
     /// Submit `capture` and return what it can write.
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
+        let (mirrors, mut processor) = self.exchange()?;
+        mirrors.enqueue_capture(&mut processor, capture)
+    }
+
+    fn publish(
+        &mut self,
+        machine: &mut Machine,
+        targets: Vec<Range<usize>>,
+        filtered: bool,
+    ) -> Result<(), RenderError> {
+        let (mirrors, mut processor) = self.exchange()?;
+        let drawn = mirrors.read_back(&mut processor, targets)?;
+        self.return_drawn(machine, drawn, filtered)
+    }
+
+    fn return_drawn(
+        &mut self,
+        machine: &mut Machine,
+        drawn: Drawn,
+        filtered: bool,
+    ) -> Result<(), RenderError> {
+        self.mirrors().return_drawn(machine, drawn, filtered)?;
+        self.publications_in_context += 1;
+        Ok(())
+    }
+
+    /// Recycle native resources between publications without scanning out.
+    pub(crate) fn rotate_frame_context(&mut self) -> Result<(), RenderError> {
+        self.rdp
+            .rotate_frame_context()
+            .map_err(RenderError::Renderer)?;
+        self.publications_in_context = 0;
+        Ok(())
+    }
+
+    /// Scan out the field that just started. Without `picture`, submit the
+    /// scanout so that later ones continue exactly, but wait for none of it
+    /// and leave no frame or image.
+    ///
+    /// If [`Self::sends_fields`], output that the machine still defers is
+    /// drawn first. Otherwise, or without `picture`, the caller must have
+    /// published it.
+    pub(crate) fn scan_out(
+        &mut self,
+        machine: &mut Machine,
+        picture: bool,
+    ) -> Result<(), RenderError> {
+        // Drop any earlier candidate if synchronization or publication fails.
+        let mut readback = std::mem::take(&mut self.readback);
+        let registers = machine
+            .video_registers()
+            .expect("a cartridge machine has a VI");
+        let factor = self.rdp.scale().factor();
+        let sends = self.sends_fields();
+        let (mirrors, mut processor) = self.exchange()?;
+        let (upload, filtered) = mirrors.take_memory(machine)?;
+        if picture
+            && sends
+            && let Some(capture) = machine.send_rdp_output()
+        {
+            drop(processor);
+            // The mirrors lack the new drawing, so no field can repeat this
+            // one or an earlier one.
+            self.readback.submitted();
+            debug_assert!(!filtered, "output is deferred only over plain storage");
+            return self.send_field(upload, capture, registers);
+        }
+        // Both views are complete here. Compare before overwriting the
+        // last scanout's source, even when alternating framebuffers.
+        let repeat = picture
+            && mirrors.synced
+            && readback.matches(registers, factor, &mirrors.rdram, &mirrors.scratch);
+        mirrors.upload(&mut processor, &upload)?;
+        drop(processor);
+        self.set_vi_registers(registers)?;
+        if !picture {
+            // The skipped field has no pixels for a later repeat to reuse.
+            self.frame = None;
+            self.pending = None;
+            self.image = None;
+            self.rdp.skip_scanout().map_err(RenderError::Renderer)?;
+        } else if self.device.is_frontend() {
+            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+        } else if self.pend_pictures {
+            self.frame = None;
+            self.pending = None;
+            self.pending = readback
+                .scan_pending(&mut self.rdp, registers, repeat)
+                .map_err(RenderError::Renderer)?;
+            self.readback = readback;
+        } else {
+            self.pending = None;
+            self.frame = Some(
+                readback
+                    .scan(&mut self.rdp, registers, repeat)
+                    .map_err(RenderError::Renderer)?,
+            );
+            self.readback = readback;
+        }
+        self.publications_in_context = 0;
+        Ok(())
+    }
+
+    fn set_vi_registers(&mut self, registers: [u32; 14]) -> Result<(), RenderError> {
+        for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
+            self.rdp
+                .set_vi_register(register, value)
+                .map_err(RenderError::Renderer)?;
+        }
+        Ok(())
+    }
+
+    /// Draw `capture` and scan the field out, without waiting for either (on
+    /// a frontend's device only if the renderer imports RDRAM). The
+    /// drawing stays unpublished until the guest needs it or the next field
+    /// starts.
+    fn send_field(
+        &mut self,
+        upload: Upload,
+        capture: RdpCapture,
+        registers: [u32; 14],
+    ) -> Result<(), RenderError> {
+        if capture.incomplete {
+            return Err(RenderError::IncompleteCapture);
+        }
+        self.frame = None;
+        self.pending = None;
+        if self.device.is_frontend() {
+            // Only the thread that runs requests may use a frontend's queue.
+            let (mirrors, mut processor) = self.exchange()?;
+            mirrors.upload(&mut processor, &upload)?;
+            let targets = mirrors.enqueue_capture(&mut processor, &capture)?;
+            drop(processor);
+            self.set_vi_registers(registers)?;
+            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+            self.sent = Some(Sent::Submitted(targets));
+            self.publications_in_context = 0;
+            return Ok(());
+        }
+        #[cfg(test)]
+        let refuse = self.refuse_field;
+        self.mirrors();
+        let mut mirrors = self.mirrors.take().expect("at home");
+        let (result, receiver) = mpsc::channel();
+        let pending = self.rdp.send_field(move |mut processor| {
+            let mut draw = || {
+                mirrors.upload(&mut processor, &upload)?;
+                let targets = mirrors.enqueue_capture(&mut processor, &capture)?;
+                #[cfg(test)]
+                if refuse {
+                    processor
+                        .submit(&CommandList::refused())
+                        .map_err(RenderError::Renderer)?;
+                }
+                let registers: Vec<_> = VI_REGISTERS.into_iter().zip(registers).collect();
+                processor
+                    .scan_out(&registers)
+                    .map_err(RenderError::Renderer)?;
+                mirrors.read_back(&mut processor, targets)
+            };
+            let drawn = draw();
+            let failure = match &drawn {
+                Ok(_) => Ok(()),
+                Err(RenderError::Renderer(error)) => Err(*error),
+                Err(_) => Err(RdpError::Internal),
+            };
+            // Nobody takes them from a renderer that is gone.
+            let _ = result.send((mirrors, drawn));
+            failure
+        });
+        self.sent = Some(Sent::Thread(receiver));
+        self.pending = Some(pending.map_err(RenderError::Renderer)?);
+        self.publications_in_context = 0;
+        Ok(())
+    }
+}
+
+impl Mirrors {
+    fn new(bytes: usize) -> Self {
+        Self {
+            rdram: vec![0; bytes],
+            hidden: vec![0; bytes / 2],
+            scratch: vec![0; bytes],
+            hidden_scratch: vec![0; bytes / 2],
+            synced: false,
+            targets: WriteTargets::default(),
+            draws: None,
+        }
+    }
+
+    /// Copy what the machine may have changed since the renderer last matched
+    /// it. This alone needs the machine, which can go on afterwards.
+    ///
+    /// The machine reports which pages anything other than this renderer's
+    /// completions may have written ([`Machine::take_rdram_writes_for_rdp`]),
+    /// and only those are copied. Outside them, `scratch` and
+    /// `hidden_scratch` already equal the mirrors.
+    /// Also returns whether the copy differs from raw storage. Incremental
+    /// tracking is available only with stable, identity-mapped RDRAM.
+    fn take_memory(&mut self, machine: &mut Machine) -> Result<(Upload, bool), RenderError> {
+        let written = machine.take_rdram_writes_for_rdp();
+        let check_storage = written.is_none();
+        let ranges = match written {
+            Some(ranges) if self.synced => ranges,
+            _ => std::iter::once(0..self.rdram.len() as u32).collect(),
+        };
+        for range in &ranges {
+            let bytes = range.start as usize..range.end as usize;
+            let values = hidden_range(&bytes);
+            if !machine.read_rdram_for_rdp(range.start, &mut self.scratch[bytes])
+                || !machine.read_hidden_rdram_for_rdp(range.start, &mut self.hidden_scratch[values])
+            {
+                // Nothing was sent, but the scratch buffers may have changed.
+                self.synced = false;
+                return Err(RenderError::UnmappedRdram);
+            }
+        }
+        let filtered = check_storage
+            && machine.observe_bytes(pinch64_core::PhysicalAddress(0), self.scratch.len())
+                != Some(self.scratch.as_slice());
+        #[cfg(debug_assertions)]
+        let expected = {
+            let mut expected = (vec![0; self.rdram.len()], vec![0; self.hidden.len()]);
+            assert!(machine.read_rdram_for_rdp(0, &mut expected.0));
+            assert!(machine.read_hidden_rdram_for_rdp(0, &mut expected.1));
+            expected
+        };
+        let upload = Upload {
+            ranges,
+            #[cfg(debug_assertions)]
+            expected,
+        };
+        Ok((upload, filtered))
+    }
+
+    /// Make the renderer hold what [`Self::take_memory`] copied, sending only
+    /// what changed.
+    fn upload(
+        &mut self,
+        processor: &mut Processor<'_>,
+        upload: &Upload,
+    ) -> Result<(), RenderError> {
+        if std::mem::take(&mut self.synced) {
+            self.upload_changes(processor, &upload.ranges)
+        } else {
+            self.upload_all(processor)
+        }
+        .map_err(RenderError::Renderer)?;
+        #[cfg(debug_assertions)]
+        self.check_synced(processor, &upload.expected)?;
+        self.synced = true;
+        Ok(())
+    }
+
+    /// For a renderer with unknown contents.
+    fn upload_all(&mut self, processor: &mut Processor<'_>) -> Result<(), RdpError> {
+        let mut access = processor.rdram()?;
+        access
+            .write(0, &self.scratch)
+            .expect("renderer RDRAM has the machine's size");
+        access.finish()?;
+        self.rdram.copy_from_slice(&self.scratch);
+        processor.write_hidden_rdram(0, &self.hidden_scratch)?;
+        self.hidden.copy_from_slice(&self.hidden_scratch);
+        Ok(())
+    }
+
+    fn upload_changes(
+        &mut self,
+        processor: &mut Processor<'_>,
+        ranges: &[Range<u32>],
+    ) -> Result<(), RdpError> {
+        let mut runs = Vec::new();
+        for range in ranges {
+            let bytes = range.start as usize..range.end as usize;
+            let start = bytes.start;
+            runs.extend(
+                upload_spans(&self.rdram[bytes.clone()], &self.scratch[bytes])
+                    .map(|run| start + run.start..start + run.end),
+            );
+        }
+        if !runs.is_empty() {
+            let mut access = processor.rdram()?;
+            for run in &runs {
+                access
+                    .write(run.start, &self.scratch[run.clone()])
+                    .expect("renderer RDRAM has the machine's size");
+            }
+            access.finish()?;
+            for run in runs {
+                self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
+            }
+        }
+        // Dirty ranges can be far apart. Write the changed span within each
+        // range so the gaps between them do not reach the renderer.
+        for range in ranges {
+            let values = hidden_range(&(range.start as usize..range.end as usize));
+            if let Some(span) = changed_span(
+                &self.hidden[values.clone()],
+                &self.hidden_scratch[values.clone()],
+            ) {
+                let span = values.start + span.start..values.start + span.end;
+                processor.write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])?;
+                self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Debug builds confirm that a sync leaves the renderer and its mirrors
+    /// holding exactly the machine's RDRAM and hidden RDRAM, read afresh.
+    #[cfg(debug_assertions)]
+    fn check_synced(
+        &self,
+        processor: &mut Processor<'_>,
+        (expected, expected_hidden): &(Vec<u8>, Vec<u8>),
+    ) -> Result<(), RenderError> {
+        let (rdram, hidden) = self.read_all(processor)?;
+        assert!(
+            rdram == *expected && hidden == *expected_hidden,
+            "the renderer does not hold the machine's RDRAM after a sync"
+        );
+        assert!(
+            self.rdram == *expected && self.hidden == *expected_hidden,
+            "the mirrors do not hold the machine's RDRAM after a sync"
+        );
+        assert!(
+            self.scratch == *expected && self.hidden_scratch == *expected_hidden,
+            "the scratch buffers do not hold the machine's RDRAM after a sync"
+        );
+        Ok(())
+    }
+
+    /// The renderer's whole RDRAM and hidden RDRAM.
+    #[cfg(debug_assertions)]
+    fn read_all(&self, processor: &mut Processor<'_>) -> Result<(Vec<u8>, Vec<u8>), RenderError> {
+        let mut rdram = vec![0; self.rdram.len()];
+        let access = processor.rdram().map_err(RenderError::Renderer)?;
+        access
+            .read(0, &mut rdram)
+            .expect("renderer RDRAM has the machine's size");
+        access.finish().map_err(RenderError::Renderer)?;
+        let mut hidden = vec![0; self.hidden.len()];
+        processor
+            .read_hidden_rdram(0, &mut hidden)
+            .map_err(RenderError::Renderer)?;
+        Ok((rdram, hidden))
+    }
+
+    /// Submit `capture` and return what it can write.
+    fn enqueue_capture(
+        &mut self,
+        processor: &mut Processor<'_>,
+        capture: &RdpCapture,
+    ) -> Result<Vec<Range<usize>>, RenderError> {
         let (commands, targets) = self.prepare_capture(capture)?;
-        self.rdp.submit(&commands).map_err(RenderError::Renderer)?;
+        processor.submit(&commands).map_err(RenderError::Renderer)?;
         Ok(targets)
     }
 
@@ -746,98 +1051,116 @@ impl Renderer {
             .collect()
     }
 
-    fn publish(
+    /// Wait for the drawing and read what it can have written, `targets`.
+    /// This needs the machine no more than the drawing did.
+    fn read_back(
         &mut self,
-        machine: &mut Machine,
+        processor: &mut Processor<'_>,
         targets: Vec<Range<usize>>,
-        filtered: bool,
-    ) -> Result<(), RenderError> {
-        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+    ) -> Result<Drawn, RenderError> {
+        let access = processor.rdram().map_err(RenderError::Renderer)?;
         for range in &targets {
             access
                 .read(range.start, &mut self.scratch[range.clone()])
                 .expect("targets lie within RDRAM");
         }
         access.finish().map_err(RenderError::Renderer)?;
+        let mut hidden_changes = Vec::new();
         for range in &targets {
             let values = hidden_range(range);
-            self.rdp
-                .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
+            let first = values.start;
+            let readback = &mut self.hidden_scratch[values.clone()];
+            processor
+                .read_hidden_rdram(first, readback)
                 .map_err(RenderError::Renderer)?;
+            // Keep only the two ninth bits per halfword. Normally every byte
+            // already fits. Repair wider values in both scratch and the
+            // renderer, since the next sync skips unchanged pages.
+            if readback.iter().fold(0, |bits, value| bits | value) > 0b11 {
+                for value in &mut *readback {
+                    *value &= 0b11;
+                }
+                processor
+                    .write_hidden_rdram(first, readback)
+                    .map_err(RenderError::Renderer)?;
+            }
+            hidden_changes.extend(
+                changed_runs(&self.hidden[values], readback)
+                    .map(|run| first + run.start..first + run.end),
+            );
         }
         #[cfg(debug_assertions)]
-        self.check_targets(&targets)?;
+        self.check_targets(processor, &targets)?;
+        let changes = targets
+            .iter()
+            .map(|range| changed_span(&self.rdram[range.clone()], &self.scratch[range.clone()]))
+            .collect();
+        // Only loads change TMEM and each reads RDRAM, so every change ends a
+        // submission here: returning it keeps the machine's record current.
+        let tmem = processor
+            .tmem()
+            .map_err(RenderError::Renderer)?
+            .into_boxed_slice()
+            .try_into()
+            .expect("TMEM has its fixed size");
+        Ok(Drawn {
+            targets,
+            changes,
+            hidden_changes,
+            tmem,
+        })
+    }
+
+    /// Publish what [`Self::read_back`] found to the machine.
+    fn return_drawn(
+        &mut self,
+        machine: &mut Machine,
+        drawn: Drawn,
+        filtered: bool,
+    ) -> Result<(), RenderError> {
         // The machine's own bound decides when deferred output is observed,
         // so it must contain everything read back here.
         debug_assert!(
-            targets.iter().all(|range| machine
+            drawn.targets.iter().all(|range| machine
                 .rdp_footprint_writes_cover(range.clone())
                 .unwrap_or(true)),
-            "the machine's RDP footprint misses write targets {targets:x?}"
+            "the machine's RDP footprint misses write targets {:x?}",
+            drawn.targets
         );
         let mut writes = Vec::new();
-        for range in &targets {
+        for (range, change) in drawn.targets.iter().zip(drawn.changes) {
             let address = pinch64_core::PhysicalAddress(range.start as u32);
             append_data_writes(
                 &mut writes,
                 range.start,
                 &self.rdram[range.clone()],
                 &self.scratch[range.clone()],
+                change,
                 machine.observe_bytes(address, range.len()),
                 filtered,
             )?;
         }
-        // Keep only the two ninth bits per halfword. Normally every byte
-        // already fits. Repair wider values in both scratch and the renderer
-        // before completion, since the next sync skips unchanged pages.
-        for range in &targets {
-            let values = hidden_range(range);
-            let readback = &mut self.hidden_scratch[values.clone()];
-            if readback.iter().fold(0, |bits, value| bits | value) > 0b11 {
-                for value in &mut *readback {
-                    *value &= 0b11;
-                }
-                self.rdp
-                    .write_hidden_rdram(values.start, readback)
-                    .map_err(RenderError::Renderer)?;
-            }
-        }
-        let mut hidden_writes = Vec::new();
-        for range in &targets {
-            let values = hidden_range(range);
-            let first = values.start;
-            hidden_writes.extend(
-                changed_runs(&self.hidden[values.clone()], &self.hidden_scratch[values]).map(
-                    |run| RdpHiddenWrite {
-                        address: 2 * (first + run.start) as u32,
-                        values: &self.hidden_scratch[first + run.start..first + run.end],
-                    },
-                ),
-            );
-        }
-        // Only loads change TMEM and each reads RDRAM, so every change ends a
-        // submission here: returning it keeps the machine's record current.
-        let tmem: Box<[u8; RDP_TMEM_BYTES]> = self
-            .rdp
-            .tmem()
-            .map_err(RenderError::Renderer)?
-            .into_boxed_slice()
-            .try_into()
-            .expect("TMEM has its fixed size");
+        let hidden_writes: Vec<_> = drawn
+            .hidden_changes
+            .into_iter()
+            .map(|run| RdpHiddenWrite {
+                address: 2 * run.start as u32,
+                values: &self.hidden_scratch[run],
+            })
+            .collect();
         machine
             .finish_rdp_submission(RdpCompletion {
                 writes: &writes,
                 hidden: &hidden_writes,
-                tmem: Some(&tmem),
+                tmem: Some(&drawn.tmem),
             })
             .map_err(RenderError::Completion)?;
-        for range in &targets {
+        for range in &drawn.targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
             let values = hidden_range(range);
             self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
         }
         self.synced = true;
-        self.publications_in_context += 1;
         if let Some(draws) = &mut self.draws {
             draws.publications += 1;
         }
@@ -847,14 +1170,12 @@ impl Renderer {
     /// Debug builds confirm that the renderer changed nothing outside the
     /// submission's write targets, which the readback alone relies on.
     #[cfg(debug_assertions)]
-    fn check_targets(&mut self, targets: &[Range<usize>]) -> Result<(), RenderError> {
-        let mut rdram = vec![0; self.rdram.len()];
-        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-        access
-            .read(0, &mut rdram)
-            .expect("renderer RDRAM has the machine's size");
-        access.finish().map_err(RenderError::Renderer)?;
-        let mut hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
+    fn check_targets(
+        &self,
+        processor: &mut Processor<'_>,
+        targets: &[Range<usize>],
+    ) -> Result<(), RenderError> {
+        let (mut rdram, mut hidden) = self.read_all(processor)?;
         for range in targets {
             rdram[range.clone()].copy_from_slice(&self.rdram[range.clone()]);
             let values = hidden_range(range);
@@ -864,126 +1185,6 @@ impl Renderer {
             rdram == self.rdram && hidden == self.hidden,
             "the renderer wrote RDRAM outside the submission's write targets {targets:x?}"
         );
-        Ok(())
-    }
-
-    /// Recycle native resources between publications without scanning out.
-    pub(crate) fn rotate_frame_context(&mut self) -> Result<(), RenderError> {
-        self.rdp
-            .rotate_frame_context()
-            .map_err(RenderError::Renderer)?;
-        self.publications_in_context = 0;
-        Ok(())
-    }
-
-    /// Scan out the field that just started. Without `picture`, submit the
-    /// scanout so that later ones continue exactly, but wait for none of it
-    /// and leave no frame or image.
-    ///
-    /// If [`Self::sends_fields`], output that the machine still defers is
-    /// drawn first. Otherwise, or without `picture`, the caller must have
-    /// published it.
-    pub(crate) fn scan_out(
-        &mut self,
-        machine: &mut Machine,
-        picture: bool,
-    ) -> Result<(), RenderError> {
-        // Drop any earlier candidate if synchronization or publication fails.
-        let mut readback = std::mem::take(&mut self.readback);
-        let registers = machine
-            .video_registers()
-            .expect("a cartridge machine has a VI");
-        let mut repeat = false;
-        let factor = self.rdp.scale().factor();
-        let filtered = self.sync_before_upload(machine, |before, after| {
-            repeat = picture && readback.matches(registers, factor, before, after);
-        })?;
-        if picture
-            && self.sends_fields()
-            && let Some(capture) = machine.send_rdp_output()
-        {
-            // The mirrors lack the new drawing, so no field can repeat this
-            // one or an earlier one.
-            self.readback.submitted();
-            debug_assert!(!filtered, "output is deferred only over plain storage");
-            return self.send_field(&capture, registers);
-        }
-        self.set_vi_registers(registers)?;
-        if !picture {
-            // The skipped field has no pixels for a later repeat to reuse.
-            self.frame = None;
-            self.pending = None;
-            self.image = None;
-            self.rdp.skip_scanout().map_err(RenderError::Renderer)?;
-        } else if self.device.is_frontend() {
-            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
-        } else if self.pend_pictures {
-            self.frame = None;
-            self.pending = None;
-            self.pending = readback
-                .scan_pending(&mut self.rdp, registers, repeat)
-                .map_err(RenderError::Renderer)?;
-            self.readback = readback;
-        } else {
-            self.pending = None;
-            self.frame = Some(
-                readback
-                    .scan(&mut self.rdp, registers, repeat)
-                    .map_err(RenderError::Renderer)?,
-            );
-            self.readback = readback;
-        }
-        self.publications_in_context = 0;
-        Ok(())
-    }
-
-    fn set_vi_registers(&mut self, registers: [u32; 14]) -> Result<(), RenderError> {
-        for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
-            self.rdp
-                .set_vi_register(register, value)
-                .map_err(RenderError::Renderer)?;
-        }
-        Ok(())
-    }
-
-    /// Draw `capture` and scan the field out, without waiting for either (on
-    /// a frontend's device only if the renderer imports RDRAM). The
-    /// drawing stays unpublished until the guest needs it or the next field
-    /// starts.
-    fn send_field(
-        &mut self,
-        capture: &RdpCapture,
-        registers: [u32; 14],
-    ) -> Result<(), RenderError> {
-        if capture.incomplete {
-            return Err(RenderError::IncompleteCapture);
-        }
-        self.frame = None;
-        self.pending = None;
-        let (commands, targets) = self.prepare_capture(capture)?;
-        if self.device.is_frontend() {
-            // Only the thread that runs requests may use a frontend's queue.
-            self.rdp.submit(&commands).map_err(RenderError::Renderer)?;
-            self.set_vi_registers(registers)?;
-            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
-            self.sent = Some(targets);
-            self.publications_in_context = 0;
-            return Ok(());
-        }
-        #[cfg(test)]
-        let commands = if self.refuse_field {
-            CommandList::refused()
-        } else {
-            commands
-        };
-        let registers = VI_REGISTERS.into_iter().zip(registers).collect();
-        self.pending = Some(
-            self.rdp
-                .send_field(commands, registers)
-                .map_err(RenderError::Renderer)?,
-        );
-        self.sent = Some(targets);
-        self.publications_in_context = 0;
         Ok(())
     }
 }
@@ -1352,13 +1553,15 @@ impl WriteTargets {
     }
 }
 
-/// A target bounds the draw but can include untouched bytes. The machine
+/// Returns what changed between `before` and `after`, which begins and ends at
+/// `change`. A target bounds the draw but can include untouched bytes. The machine
 /// applies data writes as plain copies with hidden values supplied separately.
 fn append_data_writes<'a>(
     writes: &mut Vec<RdpWrite<'a>>,
     start: usize,
     before: &[u8],
     after: &'a [u8],
+    change: Option<Range<usize>>,
     raw: Option<&[u8]>,
     filtered: bool,
 ) -> Result<(), RenderError> {
@@ -1380,7 +1583,7 @@ fn append_data_writes<'a>(
             return Err(RenderError::AmbiguousRdramWrite);
         }
     } else if let Some(stored) = raw {
-        let Some(span) = changed_span(before, after) else {
+        let Some(span) = change else {
             return Ok(());
         };
         // Copy across gaps only if they still hold their synchronized
@@ -1745,7 +1948,7 @@ mod tests {
         access.read(BASE, &mut actual).unwrap();
         access.finish().unwrap();
         assert_eq!(actual, expected);
-        assert_eq!(renderer.rdram[BASE..BASE + 16], expected);
+        assert_eq!(renderer.mirrors().rdram[BASE..BASE + 16], expected);
     }
 
     #[test]
@@ -2100,7 +2303,7 @@ mod tests {
                 },
                 incomplete: false,
             };
-            flushes = renderer.boundary_flushes(&capture);
+            flushes = renderer.mirrors().boundary_flushes(&capture);
             renderer.enqueue_capture(&capture).unwrap();
         }
         flushes
@@ -2321,13 +2524,13 @@ mod tests {
     fn pass_overlap_stops_at_the_exclusive_scissor_edge() {
         // The 320×240 RGBA16 image ends exactly at the RDRAM wrap.
         // Depth at zero starts on the next line.
-        let renderer = Renderer::new().unwrap();
+        let mirrors = Mirrors::new(RDRAM);
         let color = [COLOR_16[0], RDRAM as u32 - 153_600];
         let partial = [SCISSOR_240[0], SCISSOR_240[1] + 1];
         let split = |depth, scissor: [u32; 2], draw: &[u32]| {
             let depth = [DEPTH[0], depth];
             let list = [&color[..], &depth, &SCISSOR_240, &FILL, &scissor, draw];
-            renderer.boundary_flushes(&RdpCapture {
+            mirrors.boundary_flushes(&RdpCapture {
                 commands: list.into_iter().map(Box::from).collect(),
                 submission_boundaries: vec![4],
                 incomplete: false,
@@ -2417,7 +2620,7 @@ mod tests {
         const REACH: u32 = 128 * 30 * 2;
         // Load Block of texels 0..=3 reads one doubleword.
         const READ: u32 = 8;
-        let renderer = Renderer::new().unwrap();
+        let mirrors = Mirrors::new(RDRAM);
         let flushes = |texture: Option<u32>| {
             let mut second = vec![[0x3610_0020, 0]];
             second.extend(texture.map(|base| [0x3d10_007f, base]));
@@ -2430,7 +2633,7 @@ mod tests {
                 [0x361f_c074, 0],
             ];
             let commands = first.iter().chain(&second).copied().map(Box::<[u32]>::from);
-            renderer.boundary_flushes(&RdpCapture {
+            mirrors.boundary_flushes(&RdpCapture {
                 commands: commands.collect(),
                 submission_boundaries: vec![first.len()],
                 incomplete: false,
@@ -2609,7 +2812,7 @@ mod tests {
         let draw = |first: u32, last: u32| [[0x360f_c000 | (last << 2), first << 2]];
         let load = |address: u32| [[0x3d10_003f, address], [0x3400_0000, 0x0000_c000]];
         let page = |page: u32| COLOR + page * 4096;
-        let renderer = Renderer::new().unwrap();
+        let mirrors = Mirrors::new(RDRAM);
         let flushes = |submissions: &[Vec<[u32; 2]>]| {
             let mut commands = images.to_vec();
             let mut boundaries = Vec::new();
@@ -2619,7 +2822,7 @@ mod tests {
                 }
                 commands.extend(submission);
             }
-            renderer.boundary_flushes(&RdpCapture {
+            mirrors.boundary_flushes(&RdpCapture {
                 commands: commands.into_iter().map(Box::<[u32]>::from).collect(),
                 submission_boundaries: boundaries,
                 incomplete: false,
@@ -2777,8 +2980,8 @@ mod tests {
             .into_iter()
             .map(Box::<[u32]>::from)
             .collect();
-        let renderer = Renderer::new().unwrap();
-        let flushes = renderer.boundary_flushes(&RdpCapture {
+        let mirrors = Mirrors::new(RDRAM);
+        let flushes = mirrors.boundary_flushes(&RdpCapture {
             commands: commands.iter().collect(),
             submission_boundaries: vec![5, 5, 6],
             incomplete: false,
@@ -3226,9 +3429,40 @@ mod tests {
         assert!(session.take_pending_frame().unwrap().finish().is_err());
         assert!(matches!(
             session.run_field(ControllerState::default()),
-            CartridgeField::Halted(Halt::Render(_))
+            CartridgeField::Halted(Halt::Render(RenderError::Renderer(_)))
         ));
         assert!(session.snapshot().is_none());
+        // The next renderer starts over.
+        session.reset();
+        for _ in 0..4 {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        }
+        session.finish_drawing();
+        assert!(session.snapshot().is_some());
+    }
+
+    /// A caller that asks between fields would otherwise wait for the drawing.
+    #[test]
+    fn only_enabled_draw_counts_wait_for_a_sent_field() {
+        for count in [false, true] {
+            let rom = multi_submission_rom(false);
+            let mut session = crate::CartridgeSession::boot(rom, None).unwrap();
+            session.set_pending_pictures(true);
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = true;
+            if count {
+                renderer.enable_draw_counts();
+            }
+            assert!(session.attach_renderer(renderer));
+            run_until_sent(&mut session);
+            let draws = session.take_rdp_draws();
+            let sent = session.renderer().unwrap().sent.as_ref().unwrap();
+            assert_eq!(matches!(sent, Sent::Thread(_)), !count);
+            assert_eq!(draws.is_some_and(|draws| !draws.targets.is_empty()), count);
+        }
     }
 
     #[test]
@@ -3296,7 +3530,8 @@ mod tests {
         after[135] = 0x90;
         let publish = |raw: Option<&[u8]>, filtered| {
             let mut writes = Vec::new();
-            append_data_writes(&mut writes, 0x2000, &before, &after, raw, filtered)?;
+            let change = changed_span(&before, &after);
+            append_data_writes(&mut writes, 0x2000, &before, &after, change, raw, filtered)?;
             Ok::<_, RenderError>(writes)
         };
         let joined = [RdpWrite {
