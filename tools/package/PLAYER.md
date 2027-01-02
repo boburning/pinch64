@@ -348,8 +348,8 @@ The end of this guide says what to include.
   play.
 - **Real gamepads and vibration.** The tests use simulated gamepads.
 - **Playing over a network.** The tests use one computer or a simulated
-  network, not two real computers. Games still run the slower, older way
-  there, so a game can be slower with another player than alone.
+  network, not two real computers. Online games use the same engine as solo
+  play. A slow computer or connection can hold up everyone in the room.
 
 ## If the player won't start
 
