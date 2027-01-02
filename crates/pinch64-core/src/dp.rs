@@ -421,6 +421,14 @@ impl RdpCommands {
             .push(u32::try_from(self.words.len()).expect("a bounded capture"));
     }
 
+    /// No commands, with room for as many as these.
+    fn emptied(&self) -> Self {
+        Self {
+            words: Vec::with_capacity(self.words.len()),
+            ends: Vec::with_capacity(self.ends.len()),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.ends.len()
     }
@@ -1180,9 +1188,10 @@ impl Dpc {
             }
             self.receive(word.words);
         }
-        // Retain small transfers, including a complete triangle. Large
-        // lists still grow normally but leave no large reservation behind.
-        const RETAIN_DOUBLEWORDS: usize = 32;
+        // Retain what the RSP's whole DMEM can hold, as microcode buffers its
+        // commands there. Larger lists still grow normally but leave no large
+        // reservation behind.
+        const RETAIN_DOUBLEWORDS: usize = crate::sp_memory::BANK_BYTES / 8;
         if added.capacity() <= RETAIN_DOUBLEWORDS && fetched.capacity() <= RETAIN_DOUBLEWORDS {
             fetched.clear();
             self.buffers = Some(buffers);
@@ -1458,7 +1467,13 @@ impl Dpc {
 
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
-        let mut capture = std::mem::take(&mut self.capture);
+        // The next one is often as long. Growing it again and again from
+        // nothing takes longer than a command does.
+        let next = RdpCapture {
+            commands: self.capture.commands.emptied(),
+            ..RdpCapture::default()
+        };
+        let mut capture = std::mem::replace(&mut self.capture, next);
         if let Some(layer) = &mut self.flat {
             layer.reshape(&mut capture, &self.state);
         }
@@ -1719,20 +1734,22 @@ impl crate::Machine {
     /// guest effect. Unlike data bytes, hidden bits read as stored at any RDRAM
     /// current setting: how low current corrupts them is not modeled.
     pub fn read_hidden_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
-        let Some(hidden) = self.hidden_rdram.as_ref().map(|hidden| hidden.values()) else {
-            return false;
-        };
+        let stored = self.observe_hidden_rdram(physical, output.len());
+        stored
+            .map(|stored| output.copy_from_slice(stored))
+            .is_some()
+    }
+
+    /// What [`Self::read_hidden_rdram_for_rdp`] reads, in place.
+    pub fn observe_hidden_rdram(&self, physical: u32, values: usize) -> Option<&[u8]> {
+        let hidden = self.hidden_rdram.as_ref()?.values();
         if !physical.is_multiple_of(2) {
-            return false;
+            return None;
         }
-        let Some(range) = self
+        let range = self
             .rdp_rdram_map()
-            .range(crate::PhysicalAddress(physical), output.len() * 2)
-        else {
-            return false;
-        };
-        output.copy_from_slice(&hidden[range.start / 2..range.end / 2]);
-        true
+            .range(crate::PhysicalAddress(physical), values.checked_mul(2)?)?;
+        hidden.get(range.start / 2..range.end / 2)
     }
 
     /// Applies a pending submission's RDRAM writes, in order, and lets the guest
@@ -1800,7 +1817,12 @@ impl crate::Machine {
                 if !address.is_multiple_of(2) {
                     return Err(RdpCompletionError::UnalignedHidden { address });
                 }
-                if let Some(index) = write.values.iter().position(|&value| value > 0b11) {
+                // Most writes are long and right. Combine their values first,
+                // which takes many at a time.
+                let bits = write.values.iter().fold(0, |bits, value| bits | value);
+                if bits > 0b11
+                    && let Some(index) = write.values.iter().position(|&value| value > 0b11)
+                {
                     let address = address.wrapping_add(2 * index as u32);
                     return Err(RdpCompletionError::InvalidHidden { address });
                 }
