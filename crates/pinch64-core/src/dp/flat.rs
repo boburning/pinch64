@@ -806,16 +806,21 @@ impl Gauges {
             let start = previous.len();
             let mut left = anchor.left;
             let mut right = anchor.right;
-            pending.push(anchor);
-            while let Some(area) = pending.pop() {
+            pending.push((anchor, false));
+            while let Some((area, moves)) = pending.pop() {
                 left = left.min(area.left);
                 right = right.max(area.right);
                 for (pieces, movable) in [(&mut self.fixed, false), (&mut self.movable, true)] {
+                    // Only movable artwork needs its neighbours. A chain
+                    // of depth writes alone can extend into the scenery.
+                    if !moves && !movable {
+                        continue;
+                    }
                     pieces.retain(|&piece| {
                         if !area.near(piece, width / 16) {
                             return true;
                         }
-                        pending.push(piece);
+                        pending.push((piece, movable));
                         if movable {
                             previous.push(piece);
                         }
@@ -2234,6 +2239,24 @@ mod tests {
                 g.movable.push(piece(41, 70));
                 assert_eq!(g.finish(320).previous.is_empty(), right > 160);
             }
+        }
+    }
+
+    #[test]
+    fn adjoining_depth_writes_cannot_extend_a_gauge_into_the_scene() {
+        let tile = |left| Strip {
+            left,
+            right: left + 128,
+            rows: [0, 64],
+        };
+        for reverse in [false, true] {
+            let mut g = Gauges::default();
+            g.fixed.extend((1..10).map(|n| tile(128 * n)));
+            if reverse {
+                g.fixed.reverse();
+            }
+            g.movable.push(tile(0));
+            assert_eq!(g.finish(320).previous.len(), 1);
         }
     }
 
