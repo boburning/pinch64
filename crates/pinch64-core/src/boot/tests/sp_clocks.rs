@@ -340,3 +340,48 @@ fn narrow_loads_use_the_local_port_and_status_uses_the_register_port() {
     assert_eq!(machine.cpu.gpr[3], 0xfedc);
     assert_eq!(machine.cpu.gpr[5], 1);
 }
+
+// Accu64 6de3fc75, qualification/memory-map.md, SLL1. Shift the
+// source right for SDL and left for SDR. SP takes whole words.
+#[test]
+fn sp_merge_stores_drive_whole_words_in_both_banks() {
+    use crate::Engine;
+
+    const KEEP: u64 = 0x1234;
+    for (store, first, second) in [
+        (0xb109_0000, 0x1122_3344, KEEP), // SDL 0
+        (0xb109_0002, 0x0000_1122, 0x3344_5566),
+        (0xb109_0005, KEEP, 0x0011_2233),
+        (0xb509_0002, 0x6677_8800, KEEP), // SDR 2
+        (0xb509_0005, 0x3344_5566, 0x7788_0000),
+        (0xb509_0007, 0x1122_3344, KEEP),
+    ] {
+        for bank in [DMEM, IMEM] {
+            for engine in [Engine::Fast, Engine::Exact] {
+                let mut m = stall_probe(CACHED_CODE, &[]);
+                // Run in cached RAM beyond the vectors so Fast can take over.
+                m.cpu.pc = VirtualAddress(CACHED_CODE + 0x1000);
+                m.cpu.gpr[8] = UNCACHED_CODE + u64::from(bank);
+                m.cpu.gpr[9] = 0x1122_3344_5566_7788;
+                install(&mut m, bank, &[KEEP as u32; 2]);
+                // Store through t0, then LWU both words into v0 and v1.
+                for (dst, word) in m.ram[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip([
+                    store,
+                    0x9d02_0000u32,
+                    0x9d03_0004,
+                ]) {
+                    dst.copy_from_slice(&word.to_be_bytes());
+                }
+                m.set_engine(engine);
+                let report = run_probe(&mut m, 3);
+                assert_eq!(m.engine(), engine);
+                assert_eq!(
+                    report.exit,
+                    ExecutionExit::BudgetExhausted,
+                    "{engine:?} {store:x}"
+                );
+                assert_eq!(m.cpu.gpr[2..4], [first, second], "{engine:?} {store:x}");
+            }
+        }
+    }
+}

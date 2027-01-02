@@ -595,7 +595,7 @@ fn rejected_round_retains_text_without_creating_a_baseline() -> Result<()> {
 }
 
 #[test]
-fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> {
+fn parse_the_ordered_base_names_on_both_engines() -> Result<()> {
     let baseline = parse_json(include_bytes!(
         "../../../../conformance/nemu64-test/baseline.json"
     ))?;
@@ -606,8 +606,15 @@ fn parse_the_ordered_historical_names_including_all_repetitions() -> Result<()> 
     assert_eq!(fast["identity"]["options"]["engine"], "fast");
     assert_eq!(baseline["nemu64_test"], fast["nemu64_test"]);
     assert_eq!(baseline["nemu64_test"]["revision"], REVISION);
-    assert_eq!(baseline["tests"].as_array().unwrap().len(), 1121);
-    assert_eq!(fast["tests"].as_array().unwrap().len(), 1121);
+    for key in ["pinch64_sha256", "nemu64_source_sha256"] {
+        assert_eq!(baseline["identity"][key], fast["identity"][key]);
+    }
+    assert_eq!(
+        baseline["observed"]["cartridge_sha256"],
+        fast["observed"]["cartridge_sha256"]
+    );
+    assert_eq!(baseline["tests"].as_array().unwrap().len(), 1120);
+    assert_eq!(fast["tests"].as_array().unwrap().len(), 1120);
     let mut text = String::new();
     for entry in baseline["tests"].as_array().unwrap() {
         text.push_str(&format!("Running {}...\n", entry["name"].as_str().unwrap()));
@@ -650,7 +657,11 @@ fn exact_level_records_keep_the_full_walk_and_repeated_input() -> Result<()> {
     ] {
         assert_eq!(record["identity"]["options"]["level"], json!(level));
         assert_eq!(record["identity"]["options"]["engine"], "reference");
-        assert_eq!(record["nemu64_test"]["revision"], REVISION);
+        // Timing and Cycle are still the original measurements.
+        assert_eq!(
+            record["nemu64_test"]["revision"],
+            "2084333b19399632d9f33a734b3c053392d60b65"
+        );
         Engine::Reference.check(&record["observed"])?;
         assert!(record["summary"].as_str().unwrap().contains(totals));
         let entries = record["tests"].as_array().unwrap();

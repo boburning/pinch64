@@ -18,36 +18,41 @@
   "format": "pinch64-nemu64-baseline",
   "identity": {
     "environment_sha256": {
+      "CARGO_BUILD_BUILD_DIR": "7c61de4407e66edae7144b435ef290a12a9c7f390b658d9e683fd154d86c132f",
       "CARGO_HOME": "00e47e7abe2bff0eab1883112aec942e5d37cc11ad1a42aa3fb33bfaf97b444e",
-      "LD_LIBRARY_PATH": "dd5c81d5b14657bfb02032551a11c78ac6b1f34b5994f44e9b3cfea7c0b54b18",
-      "RUSTUP_HOME": "87e567565aff9d477b06e80506ef39ffbd9b971c88fa29187eec1f86a0967e4b",
-      "VK_DRIVER_FILES": "2e935e8f65673eb82659b9fba0e5466c3b1805a188c46ccca17e622f0515505b"
+      "CARGO_TARGET_DIR": "7c61de4407e66edae7144b435ef290a12a9c7f390b658d9e683fd154d86c132f",
+      "LD_LIBRARY_PATH": "bb61e982f2de01558b401c32eb9c428e64b699cefd13ec480c92ce95f1b5868b",
+      "PINCH64_NATIVE_RSP": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "RUSTUP_HOME": "5124dfabf911fa2d42dbf8dd93e1c7f1a4037fb02d37c29cc47104700048d07f",
+      "RUSTUP_TOOLCHAIN": "4d5911cfe4d295cbb2c3946eacf34a23e0171dfd52cd31ca5f8e4fa8f5914a91",
+      "VK_DRIVER_FILES": "193f0ed9666c869630c386711ca34cc34a892170218f5cf64c7f9b12a95535d3"
     },
     "host": {
       "arch": "x86_64",
       "os": "Linux",
       "release": "6.18.64"
     },
-    "nemu64_revision": "2084333b19399632d9f33a734b3c053392d60b65",
-    "nemu64_source_sha256": "f262353f872514ff8c0935821c5a54a3f57d7255e74b0e9793debd51b2292fa2",
+    "nemu64_revision": "7c07e811515105a83688a9f2c602681a8bdd17fe",
+    "nemu64_source_sha256": "c5aa3ee25d072f7edd409043e2435d7f01f9c0fc81c7e4e8f03f2f9f31a52b5f",
     "options": {
       "engine": "fast",
       "fields": 6000,
+      "level": "base",
       "render": true
     },
-    "pinch64_sha256": "2932e65017e22ee555a760d241e8c9fe1f13d58a6b96dd540dccd61ca6092ebe",
-    "pinch64_source": "dcd5f5cb2d24d929437856e981319907bd1a240b",
+    "pinch64_sha256": "f59ed78aae17a479aa4137246e6acbcebf0f36a2281de7c4e64b3a230da7d619",
+    "pinch64_source": "457089f189e41cf5d539d141c49d020eae669136",
     "skip_patch_sha256": null,
     "source_provenance": "caller-supplied",
-    "walker_sha256": "1a34afbb67c3e70d128deaf35539f3ecba2824c45f7d5b0bca94baf15221fae7"
+    "walker_sha256": "cc802c819d02d36aad68b1a09ff12d59c91c543a05a63ecd89203b1c78c5ecfa"
   },
   "nemu64_test": {
     "repository": "https://github.com/thelemmy/nemu64-test",
-    "revision": "2084333b19399632d9f33a734b3c053392d60b65",
+    "revision": "7c07e811515105a83688a9f2c602681a8bdd17fe",
     "skip_patch_sha256": null
   },
   "observed": {
-    "cartridge_sha256": "144a34238db9c4acc86cfc76c485d0e2b642b7697debb8ed5c77686ce05b8300",
+    "cartridge_sha256": "323e2a56d747cd66650417111d475fc2150c3c00e1da9795a91351b122e76924",
     "execution": null,
     "host": {
       "arch": "x86_64",
@@ -77,7 +82,7 @@
               "slice_ticks": 3072
             },
             "name": "fast",
-            "version": 4
+            "version": 7
           },
           "request": 0,
           "ticks": 5957528
@@ -91,12 +96,12 @@
           "slice_ticks": 3072
         },
         "name": "fast",
-        "version": 4
+        "version": 7
       },
       "schema": 1
     }
   },
-  "summary": "Finished in 10.13s. Base: Failed 162 of 4742 tests (96% success rate)",
+  "summary": "Finished in 10.83s. Base: Failed 162 of 4773 tests (96% success rate)",
   "tests": [
     {
       "name": "StartupTest",
@@ -1659,8 +1664,7 @@
       "status": "pass"
     },
     {
-      "name": "DSRL32",
-      "occurrence": 2,
+      "name": "DSLL32",
       "status": "pass"
     },
     {
@@ -1669,6 +1673,10 @@
     },
     {
       "name": "DIV",
+      "status": "pass"
+    },
+    {
+      "name": "DIV: VR4300 r2.2 divisor sign quirk",
       "status": "pass"
     },
     {
@@ -1886,15 +1894,14 @@
           "message": "a == b expected, but a=0x1234 b=0x0. Read from uncached shouldn't see the cached value until cache line is written back (0)"
         }
       ],
-      "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate)",
-      "occurrence": 2,
+      "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate on the next block)",
       "status": "fail"
     },
     {
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=TagLo {\n    raw_value: 0x0,\n} b=TagLo {\n    raw_value: 0x24200,\n}. TagLo after CACHE (invalid)"
+          "message": "a == b expected, but a=TagLo {\n    raw_value: 0x0,\n} b=TagLo {\n    raw_value: 0x24400,\n}. TagLo after CACHE (invalid)"
         }
       ],
       "name": "data cache: Cache Index Load Tag",
@@ -1904,40 +1911,40 @@
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x242c0,\n    0x242c0,\n] b=[\n    0x24200,\n    0x24200,\n    0x24200,\n    0x242c0,\n    0x242c0,\n]. Tag of cache line after cache instruction"
+          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x244c0,\n    0x244c0,\n] b=[\n    0x24400,\n    0x24400,\n    0x24400,\n    0x244c0,\n    0x244c0,\n]. Tag of cache line after cache instruction"
         }
       ],
-      "name": "data cache: Cache Hit Write Back Invalidate)",
+      "name": "data cache: Cache Hit Write Back Invalidate",
       "status": "fail"
     },
     {
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=[\n    0x242c0,\n    0x242c0,\n    0x242c0,\n    0x242c0,\n    0x242c0,\n    0x242c0,\n] b=[\n    0x242c0,\n    0x242c0,\n    0x24200,\n    0x242c0,\n    0x242c0,\n    0x24200,\n]. Tag of cache line after cache instruction"
+          "message": "a == b expected, but a=[\n    0x244c0,\n    0x244c0,\n    0x244c0,\n    0x244c0,\n    0x244c0,\n    0x244c0,\n] b=[\n    0x244c0,\n    0x244c0,\n    0x24400,\n    0x244c0,\n    0x244c0,\n    0x24400,\n]. Tag of cache line after cache instruction"
         }
       ],
-      "name": "data cache: Cache Hit Write Back)",
+      "name": "data cache: Cache Hit Write Back",
       "status": "fail"
     },
     {
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x242c0,\n    0x242c0,\n    0x242c0,\n] b=[\n    0x24200,\n    0x24200,\n    0x24200,\n    0x242c0,\n    0x242c0,\n    0x24200,\n]. Tag of cache line after cache instruction"
+          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x246c0,\n    0x246c0,\n    0x246c0,\n] b=[\n    0x24600,\n    0x24600,\n    0x24600,\n    0x246c0,\n    0x246c0,\n    0x24600,\n]. Tag of cache line after cache instruction"
         }
       ],
-      "name": "data cache: Cache Hit Invalidate)",
+      "name": "data cache: Cache Hit Invalidate",
       "status": "fail"
     },
     {
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n] b=[\n    0x24400,\n    0x24400,\n    0x24400,\n    0x24600,\n    0x24600,\n    0x24400,\n]. Tag of cache line after cache instruction"
+          "message": "a == b expected, but a=[\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n    0x0,\n] b=[\n    0x24600,\n    0x24600,\n    0x24600,\n    0x24800,\n    0x24800,\n    0x24600,\n]. Tag of cache line after cache instruction"
         }
       ],
-      "name": "data cache: Index Write Back Invalidate)",
+      "name": "data cache: Index Write Back Invalidate",
       "status": "fail"
     },
     {
@@ -1947,7 +1954,7 @@
           "message": "a == b expected, but a=[\n    0x111,\n    0x111,\n    0x111,\n    0x111,\n    0x111,\n    0x111,\n] b=[\n    0x111,\n    0x111,\n    0x111,\n    0x0,\n    0x111,\n    0x111,\n]. Value in memory after cache instruction"
         }
       ],
-      "name": "data cache: Create Dirty Exclusive)",
+      "name": "data cache: Create Dirty Exclusive",
       "status": "fail"
     },
     {
@@ -2134,7 +2141,7 @@
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=0x0 b=0x24400. TagLo after writing Invalid"
+          "message": "a == b expected, but a=0x0 b=0x24800. TagLo after writing Invalid"
         }
       ],
       "name": "icache: Cache(IndexStoreTag)",
@@ -2239,7 +2246,7 @@
       "status": "pass"
     },
     {
-      "name": "Index (masking)",
+      "name": "COP0 Index (masking)",
       "status": "pass"
     },
     {
@@ -2420,7 +2427,7 @@
       "failures": [
         {
           "input": null,
-          "message": "a == b expected, but a=0x0 b=0x238c0. TagLo after store tag + load tag"
+          "message": "a == b expected, but a=0x0 b=0x23ac0. TagLo after store tag + load tag"
         }
       ],
       "name": "CACHE dcache store tag then load tag (TagLo)",
@@ -3505,11 +3512,6 @@
       "status": "pass"
     },
     {
-      "name": "SoftwareInterrupt12 (enabled)",
-      "occurrence": 2,
-      "status": "pass"
-    },
-    {
       "name": "BEQ: Within delay slot of J",
       "status": "pass"
     },
@@ -4180,8 +4182,7 @@
       "status": "pass"
     },
     {
-      "name": "RSP SLT",
-      "occurrence": 2,
+      "name": "RSP SLTU",
       "status": "pass"
     },
     {
@@ -4897,24 +4898,19 @@
       "status": "pass"
     },
     {
-      "name": "RSP VRCPH/VRSQH (read high VRCP) )",
+      "name": "RSP VRCPH/VRSQH (read high VRCP)",
       "status": "pass"
     },
     {
-      "name": "RSP VRCPH/VRSQH (read high VRCPL) )",
+      "name": "RSP VRCPH/VRSQH (read high VRCPL)",
       "status": "pass"
     },
     {
-      "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
+      "name": "RSP VRCPH/VRSQH (read high VRSQ)",
       "status": "pass"
     },
     {
-      "name": "RSP VRCPH/VRSQH (read high VRSQ) )",
-      "status": "pass"
-    },
-    {
-      "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
-      "occurrence": 2,
+      "name": "RSP VRCPH/VRSQH (read high VRSQL)",
       "status": "pass"
     },
     {
@@ -4998,12 +4994,11 @@
       "status": "pass"
     },
     {
-      "name": "SP Semaphore Register (CPU and RSP)",
+      "name": "SP Semaphore Register (CPU write, RSP read)",
       "status": "pass"
     },
     {
-      "name": "SP Semaphore Register (CPU and RSP)",
-      "occurrence": 2,
+      "name": "SP Semaphore Register (RSP write, CPU read)",
       "status": "pass"
     },
     {
@@ -5115,8 +5110,7 @@
       "status": "pass"
     },
     {
-      "name": "Index (masking)",
-      "occurrence": 2,
+      "name": "TLB Index (masking)",
       "status": "pass"
     },
     {

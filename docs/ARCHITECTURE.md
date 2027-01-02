@@ -441,7 +441,7 @@ from a register being reserved or write-only.
 
 | Access | Console evidence and remaining limit |
 | --- | --- |
-| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Unknown instruction data or bus arbitration. Data-only replies do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
+| Fetch outside backed instruction lines or readable uncached RAM, SP memory and ROM, including busy PI ROM fetch | Busy PI fetch admission and retry are unmodeled. Data-only replies elsewhere do not establish a fetch result. See [cartridge bus](#direct-cartridge-execution-test). |
 | Cached data miss without a readable line, dirty eviction without a writable line, cached chip-register store, LL/LLD/SC/SCD or reverse-endian transfer outside eligible RAM | [Documented](#translation-caches-and-reservations) RAM fills, writebacks, reservation and lane selection. Unknown device side effects, atomicity and line data elsewhere. |
 | LD/SD, LDL/LDR/SDL/SDR and partial transfers beyond the [supported RAM and device lanes](#direct-cartridge-execution-test), including a second word outside RAM | Unknown beat selection or reply. Word and narrow accesses can reach different devices. A word result alone cannot supply the other lanes. |
 | [MI](#mi-and-dpc) MODE EBUS commands, Upper on uncovered RAM or chip loads, Upper with Repeat merge stores, Repeat on instruction transfers, unanswered misses, unsupported register or row spans and unbacked second words | Documented EBUS accesses the ninth bits. Their transfer rules are missing. Measured inconsistent Repeat fills and unknown consumption or lane routing outside the linked probes. |
@@ -946,11 +946,19 @@ cartridge is
 [like LH and LB](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cart_memory/mod.rs)
 and measures SWL and SWR as
 [one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
-Partial stores to these targets and the start of LWR are inferred from those
-and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
+[Accu64 PRL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#pi-cpu-rom-read-starting-halfword)
+confirms both load starts through console data and the drained PI cursor.
+Partial stores to these targets remain inferred. Pinned ares reads the aligned word for LWL, so it
 differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
-outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing
-unsupported boundary outside RAM. Cached merge loads see the selected
+outside RDRAM still stop. Uncached SDL and SDR also reach SP local memory
+with ordinary MI settings. [Accu64 SLL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#sll1-cpu-store-lanes-in-halted-sp-memory)
+observed both banks through direct and uncached TLB aliases on a halted SP.
+A full mask behaves like SD and preserves the second word. A partial mask
+writes the whole shifted word at each selected address, including both
+words for SDL offsets 1–3 and SDR offsets 4–6. The model reuses ordinary
+word stores at one retirement. The probe does not resolve individual
+beat timing or races with a running RSP. Other SDL/SDR targets outside
+RAM and LDL/LDR outside RAM remain unsupported. Cached merge loads see the selected
 bytes from the data cache. Cached stores merge into the selected line and
 mark it dirty. Uncached RDRAM sees the prior bytes until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
@@ -1798,9 +1806,21 @@ which returns the latch through the usual CPU lanes and clears IO_BUSY,
 or until the nominal transfer expires. The reference uses the programmed
 domain address, pulse and release clocks for two halfwords. The ROM bytes
 remain immutable. Competing PI register writes while IO_BUSY set ERROR.
-The DMA reset command clears ERROR without consuming the ROM latch.
+A backed ROM data load while a ROM write or ROM-to-RDRAM DMA owns PI sets
+ERROR and takes the latched bus word. A DMA continues with its own
+cursor. [Accu64 PBA1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/timing-state.md#pba1-cartridge-reads-against-occupied-pi)
+observed the posted word and the previously read header respectively
+on two direct SummerCart64 orders. Narrow and merge loads use the
+same PI word request by inference. The model groups posted writes to
+unpopulated ROM space with read-only ROM writes because both drive the
+same latch without a device effect. Later DMA buffers use the
+existing latch model below. The DMA reset command clears ERROR without
+consuming the ROM latch.
 ROM fetches with a pending write, ROM doubleword reads and ROM stores
-during DMA stop before effects. The aperture and deadline model do not
+during DMA stop before effects. PBA1 also observed a posted word as
+an opcode in an early busy window. The model lacks this fetch behavior
+and the measured transition between latch and ROM replies.
+The aperture and deadline model do not
 qualify physical CPU stalls or combined bus arbitration. See
 [pinned Nemu ROM write probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs).
 
@@ -2473,7 +2493,7 @@ at the top of IMEM and stores to it while its RSP stage runs, as in the
 [N-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
 The pinned [ares bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
 also serves CPU local memory without checking HALT. Cached accesses,
-doubleword reads, doubleword merges, any RSP fetch buffering of IMEM
+doubleword reads (including LDL/LDR), any RSP fetch buffering of IMEM
 and same-cycle bank arbitration remain outside the covered behavior.
 
 The CPU accesses implemented SP DMA, status and semaphore registers

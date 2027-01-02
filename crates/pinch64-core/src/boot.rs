@@ -3544,7 +3544,7 @@ mod tests {
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(machine.cpu.register(2), Some(0x1234_5678));
         assert_eq!(pending_stall(&machine), 76);
-        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(0));
+        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(4)); // PBA1 ERROR
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(machine.cpu.register(3), Some(0x8037_1240));
         assert_eq!(pending_stall(&machine), 38 + 188);
@@ -3567,11 +3567,12 @@ mod tests {
         assert_eq!(run_probe(&mut machine, 3).retired, 3);
         assert!(!machine.pi.as_ref().unwrap().dma_idle());
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        assert_eq!(machine.cpu.register(2), Some(0x8037_1240));
+        assert_eq!(machine.cpu.register(2), Some(0)); // unprimed PI latch
         assert_eq!(pending_stall(&machine), 76);
         let pi = machine.pi.as_ref().unwrap();
         assert!(!pi.dma_idle());
         assert_eq!(pi.read_word(PhysicalAddress(0x0460_0034)), Some(0));
+        assert_eq!(pi.read_word(PhysicalAddress(0x0460_0010)), Some(5)); // ERROR | DMA_BUSY
     }
 
     #[test]
