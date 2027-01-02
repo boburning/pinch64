@@ -157,7 +157,8 @@ cargo xtask package player --revision HEAD --out NEW_DIRECTORY --tests --source 
   available CPUs can change how LLVM groups calls to generated RSP code,
   changing the profile digest even for identical raw files. The merge excludes
   functions with `cranelift` or `RandomState` in their names because their
-  counts vary between runs. Functions that training never entered, such as the
+  counts vary between runs, and the SHA-2 crate's processor check, which counts
+  differently on Intel and AMD. Functions that training never entered, such as the
   renderer's, are removed after the merge: a count of zero would have them
   built for size, and [one game's heaviest second took 14% more CPU time](https://github.com/boburning/pinch64/issues/1264#issuecomment-8194995879)
   than without a profile on a Steam Deck. The trainer compiles RSP blocks on

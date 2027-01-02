@@ -24,7 +24,9 @@ const BINARY: &str = "pinch64-trainer";
 const SCENE: &str = "crates/pinch64-headless/tests/fixtures/libdragon-training/training.z64";
 const SCENE_FIELDS: u32 = 300;
 const FIELDS: u32 = 45;
-const EXCLUDE: &str = "cranelift|RandomState";
+// The last name asks the processor for its features, once. Intel and AMD
+// answer on different paths.
+const EXCLUDE: &str = "cranelift|RandomState|init_get10init_inner";
 
 type Graph = BTreeMap<String, BTreeSet<BTreeSet<String>>>;
 
