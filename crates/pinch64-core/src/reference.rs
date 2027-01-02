@@ -3740,9 +3740,15 @@ impl Machine {
                 return Ok(());
             }
         }
+        #[cfg(feature = "graphics-tasks")]
+        let halted = self.rsp.as_ref().is_some_and(Rsp::halted);
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
+            #[cfg(feature = "graphics-tasks")]
+            if halted && !rsp.halted() {
+                self.graphics_task_started();
+            }
             self.observe_sp_device_access();
             if rsp_dma {
                 let now = self.cpu.time.ticks();

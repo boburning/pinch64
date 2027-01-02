@@ -7613,6 +7613,25 @@ publication of native effects and VI requests. Keep queue, import and layout
 details in the renderer integration and surface/image handoff in presenters.
 See the [graphics strategy](GRAPHICS_STRATEGY.md#architecture-and-safeguards).
 
+### Recorded graphics tasks
+
+Groundwork for pictures between those of the game
+([#420](https://github.com/boburning/pinch64/issues/420)). The core's Cargo
+feature `graphics-tasks` is off, and no player or other crate enables it.
+
+With it, [`Machine::record_graphics_tasks`](../crates/pinch64-core/src/graphics_tasks.rs)
+hands the host each graphics task as the guest starts it: the RSP, RDRAM and
+the RDP's register state at that moment. RDRAM is copied by the pages written
+since an earlier copy. When the task ends, the host learns which loaded data
+and textures were not in RDRAM at its start, because some games go on writing
+a list while the RSP reads it. Recording is host observation. Guest state,
+time and digests don't change, and a restore abandons the task in progress.
+
+`GraphicsTaskRunner` runs such a task again on a second RSP with memory of its
+own, on any thread, and returns its RDP commands. An observer sees each
+transfer into DMEM and may change it. What a matrix or a vertex is depends on
+the microcode, so the core leaves that to the observer.
+
 ## Player workflows and host boundaries
 
 An attempted restore, reset or resource replacement publishes a new session

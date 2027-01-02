@@ -25,6 +25,8 @@ mod disk_image;
 mod dp;
 mod execution;
 mod flash;
+#[cfg(feature = "graphics-tasks")]
+mod graphics_tasks;
 mod hidden_rdram;
 mod icache;
 mod integer_ir;
@@ -69,6 +71,10 @@ pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
 pub use flash::Model as FlashModel;
+#[cfg(feature = "graphics-tasks")]
+pub use graphics_tasks::{
+    GraphicsTask, GraphicsTaskEvent, GraphicsTaskRun, GraphicsTaskRunner, LoadedRow, RdramBytes,
+};
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
     Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerPolls, ControllerState,

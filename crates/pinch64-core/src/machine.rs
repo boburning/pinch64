@@ -237,6 +237,10 @@ pub struct Machine {
     pub(crate) rsp_lead: crate::reference::RspLead,
     pub(crate) rsp_ahead: crate::reference::fast::Ahead,
     pub(crate) yields: crate::reference::fast::Yields,
+    /// Host observation only. See [`Self::record_graphics_tasks`].
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) graphics_tasks:
+        Option<std::sync::Arc<std::sync::Mutex<crate::graphics_tasks::Recorder>>>,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
     /// Host policy, not guest state: see [`Self::set_engine`].
@@ -337,6 +341,8 @@ impl Machine {
             rsp_lead: Default::default(),
             rsp_ahead: Default::default(),
             yields: Default::default(),
+            #[cfg(feature = "graphics-tasks")]
+            graphics_tasks: None,
             rsp_blocks: Default::default(),
             engine: Default::default(),
             engine_since: GuestTime::default(),

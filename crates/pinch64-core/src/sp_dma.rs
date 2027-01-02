@@ -68,6 +68,17 @@ struct Active {
     holds_dmem: bool,
 }
 
+/// The last row of a transfer into DMEM.
+#[cfg(feature = "graphics-tasks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Landing {
+    /// Where it begins in DMEM.
+    pub(crate) dmem: usize,
+    pub(crate) bytes: usize,
+    /// Where it began in RDRAM.
+    pub(crate) address: u32,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SpDma {
     programmed_sp: u16,
@@ -336,23 +347,71 @@ impl SpDma {
         mut written: impl FnMut(&[u8], std::ops::Range<usize>),
     ) {
         while self.active.is_some() {
-            // The run stops before the row's last beat, which moves on to
-            // the next row. It crosses no bank or RDRAM end.
-            let before_last = self.current.length & LENGTH_MASK;
-            let bank = (BANK_BYTES - usize::from(self.current.sp & 0x0ff8)) as u32;
-            let room = dram.len().saturating_sub(self.current.dram as usize) as u32;
-            let run = before_last.min(bank).min(room) & !(BEAT_BYTES - 1);
-            let bytes = if run > BEAT_BYTES && layout.is_identity(dram.len()) {
-                run
-            } else {
-                BEAT_BYTES
-            };
-            let start = self.transfer(memory, dram, hidden.as_deref_mut(), layout, bytes);
+            let (start, bytes) = self.finish_run(memory, dram, hidden.as_deref_mut(), layout);
             if let Some(start) = start {
                 written(dram, start..start + bytes as usize);
             }
         }
         self.dmem_beat = None;
+    }
+
+    /// Copy as much of the active transfer as one copy can.
+    fn finish_run(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+    ) -> (Option<usize>, u32) {
+        // The run stops before the row's last beat, which moves on to
+        // the next row. It crosses no bank or RDRAM end.
+        let before_last = self.current.length & LENGTH_MASK;
+        let bank = (BANK_BYTES - usize::from(self.current.sp & 0x0ff8)) as u32;
+        let room = dram.len().saturating_sub(self.current.dram as usize) as u32;
+        let run = before_last.min(bank).min(room) & !(BEAT_BYTES - 1);
+        let bytes = if run > BEAT_BYTES && layout.is_identity(dram.len()) {
+            run
+        } else {
+            BEAT_BYTES
+        };
+        (self.transfer(memory, dram, hidden, layout, bytes), bytes)
+    }
+
+    /// [`Self::finish`] over identity-decoded RDRAM, but stop once a transfer
+    /// has put its last row into DMEM.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn finish_to_landing(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+    ) -> Option<Landing> {
+        while self.active.is_some() {
+            let landing = self.landing();
+            self.finish_run(memory, dram, None, crate::ri::RdramMap::Linear(dram.len()));
+            if landing.is_some() {
+                return landing;
+            }
+        }
+        self.dmem_beat = None;
+        None
+    }
+
+    /// What the next beat completes: a transfer into DMEM whose last row ends
+    /// before the end of the bank. The last beat always goes alone.
+    #[cfg(feature = "graphics-tasks")]
+    fn landing(&self) -> Option<Landing> {
+        let active = self.active?;
+        let bytes = active.row_length as usize + BEAT_BYTES as usize;
+        let end = usize::from(self.current.sp) + BEAT_BYTES as usize;
+        (active.direction == Direction::ToSp
+            && self.current.length & (LENGTH_MASK | COUNT_MASK) == 0
+            && (bytes..BANK_BYTES).contains(&end))
+        .then(|| Landing {
+            dmem: end - bytes,
+            bytes,
+            address: (self.current.dram + BEAT_BYTES).wrapping_sub(bytes as u32)
+                & RDRAM_ADDRESS_MASK,
+        })
     }
 
     fn transfer_beat(
@@ -381,6 +440,8 @@ impl SpDma {
         layout: crate::ri::RdramMap,
         bytes: u32,
     ) -> Option<usize> {
+        #[cfg(feature = "graphics-tasks")]
+        let landing = self.landing();
         let active = self.active.as_mut().expect("beat after countdown");
         active.holds_dmem = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
         let row_length = active.row_length;
@@ -419,6 +480,10 @@ impl SpDma {
         } else {
             if self.wider_view {
                 self.widen_view(memory);
+            }
+            #[cfg(feature = "graphics-tasks")]
+            if let Some(landing) = landing {
+                memory.tasks.landed(memory, landing);
             }
             self.current.length |= LENGTH_MASK;
             self.active = None;

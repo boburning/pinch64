@@ -208,6 +208,7 @@ jobs:
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
           cargo clippy --locked -p pinch64-headless --features native-rsp,compiled-cpu,trainer --all-targets -- -D warnings
           cargo clippy --locked -p pinch64-core --features native-rsp,compiled-cpu --all-targets -- -D warnings
+          cargo clippy --locked -p pinch64-core --features graphics-tasks --all-targets -- -D warnings
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
       - name: Lint the opt-in whole-function compiler and interpreters

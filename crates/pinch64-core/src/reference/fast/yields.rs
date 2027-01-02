@@ -178,6 +178,12 @@ impl Yields {
     /// A context, the thread's stack and the queues.
     const PAGES: u32 = 8;
 
+    /// The pages kept out of the record of written ones.
+    #[cfg(feature = "graphics-tasks")]
+    pub(crate) fn pages_aside(&self) -> &[u64] {
+        &self.written
+    }
+
     /// For how long an ERET needs no look at the machine, if at all.
     pub(super) fn ignores_returns_for(&self, now: u64) -> Option<u64> {
         let time = self.due.checked_sub(now)?;
