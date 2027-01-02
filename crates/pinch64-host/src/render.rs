@@ -3518,7 +3518,7 @@ mod tests {
                 instruction_budget: 20_000_000,
             });
             assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
-            renderer.complete(&mut machine, None).unwrap();
+            let _ = renderer.complete(&mut machine, None).unwrap();
             if machine.rdp_output_sent() {
                 sent += 1;
                 // A mirror of RDRAM is read back with the submission.
