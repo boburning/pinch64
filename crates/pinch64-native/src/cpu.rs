@@ -387,6 +387,7 @@ pub struct Code {
 
 impl Code {
     pub fn new(layout: &'static Layout) -> Self {
+        std::sync::LazyLock::force(&emit::PLACEMENT);
         // The code finds the memory of a slice by the slice's first word.
         let slice = [0_u8; 3].as_slice();
         // SAFETY: It consists of a pointer and a length, in an order that is

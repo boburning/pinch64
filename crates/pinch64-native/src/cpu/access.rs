@@ -155,7 +155,7 @@ pub(super) fn compile(layout: &Layout, table: &mut Accesses) -> Result<Allocatio
 
 struct Emitter<'a, 'b> {
     layout: &'a Layout,
-    b: FunctionBuilder<'b>,
+    b: &'a mut FunctionBuilder<'b>,
     state: Value,
     /// Everything else.
     slow: ir::Block,
@@ -340,6 +340,34 @@ fn build(
     let [state, address, value, helpers] = *b.block_params(entry) else {
         unreachable!()
     };
+    hit(&mut b, layout, state, opcode, address, value, slow);
+    let done = b.ins().iconst(I32, 1);
+    b.ins().return_(&[done]);
+
+    b.switch_to_block(slow);
+    let offset = helper::access(opcode) * size_of::<Helper>();
+    let trusted = MemFlagsData::trusted();
+    let callee = b.ins().load(I64, trusted, helpers, offset as i32);
+    let call = b
+        .ins()
+        .call_indirect(host, callee, &[state, address, value]);
+    let done = b.inst_results(call)[0];
+    b.ins().return_(&[done]);
+    b.seal_all_blocks();
+    b.finalize(target);
+}
+
+/// Emit the same hit path at either a call site or a shared entry. The
+/// caller supplies the unchanged host arguments and handles every refusal.
+pub(super) fn hit(
+    b: &mut FunctionBuilder<'_>,
+    layout: &Layout,
+    state: Value,
+    opcode: u32,
+    address: Value,
+    value: Value,
+    slow: ir::Block,
+) {
     let mut e = Emitter {
         layout,
         b,
@@ -390,19 +418,4 @@ fn build(
             e.store(whole, to);
         }
     }
-    let mut b = e.b;
-    let done = b.ins().iconst(I32, 1);
-    b.ins().return_(&[done]);
-
-    b.switch_to_block(slow);
-    let offset = helper::access(opcode) * size_of::<Helper>();
-    let trusted = MemFlagsData::trusted();
-    let callee = b.ins().load(I64, trusted, helpers, offset as i32);
-    let call = b
-        .ins()
-        .call_indirect(host, callee, &[state, address, value]);
-    let done = b.inst_results(call)[0];
-    b.ins().return_(&[done]);
-    b.seal_all_blocks();
-    b.finalize(target);
 }

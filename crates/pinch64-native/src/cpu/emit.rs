@@ -2,7 +2,7 @@
 
 //! One guest function in Cranelift's IR. Guest registers stay in memory, and
 //! [memory accesses](super::access), CACHE operations, floating point, divisions and line fills
-//! are calls, so that the code stays small.
+//! are calls by default. The research switch below varies only access placement.
 
 use super::function::{
     Function, Kind, accesses, caches, clocks, extended, immediate, kind, most_float_clocks,
@@ -104,7 +104,46 @@ pub(super) fn entries(function: &Function) -> Vec<usize> {
         .collect()
 }
 
+/// Sample once at CPU compiler startup. Placement changes no guest counters.
+pub(super) static PLACEMENT: std::sync::LazyLock<Placement> =
+    std::sync::LazyLock::new(|| match std::env::var("PINCH64_INLINE").as_deref() {
+        Ok("all") => Placement::All,
+        Ok("loops") => Placement::Loops,
+        _ => Placement::Shared,
+    });
+
+pub(super) enum Placement {
+    Shared,
+    Loops,
+    All,
+}
+
+impl Placement {
+    /// Use backward branches as a cheap proxy for hot code. Include the
+    /// delay slot. This needs no run-time instrumentation or recompilation.
+    fn sites(&self, function: &Function) -> Vec<bool> {
+        let count = function.words.len();
+        match self {
+            Self::Shared => Vec::new(),
+            Self::All => vec![true; count],
+            Self::Loops => {
+                let mut sites = vec![false; count];
+                for (end, &word) in function.words.iter().enumerate() {
+                    if matches!(kind(word), Kind::Branch | Kind::BranchLikely | Kind::Jump)
+                        && let Some(start) = function.target(end).and_then(|pc| function.index(pc))
+                        && start <= end
+                    {
+                        sites[start..(end + 2).min(count)].fill(true);
+                    }
+                }
+                sites
+            }
+        }
+    }
+}
+
 struct Emitter<'a, 'b> {
+    inline: Vec<bool>,
     function: &'a Function,
     layout: &'a Layout,
     b: FunctionBuilder<'b>,
@@ -242,6 +281,27 @@ impl Emitter<'_, '_> {
         self.b.inst_results(call)[0]
     }
 
+    fn inline_access(&mut self, op: u32, address: Value, value: Value, exit: Block) {
+        let slow = self.b.create_block();
+        let on = self.b.create_block();
+        self.b.set_cold_block(slow);
+        access::hit(
+            &mut self.b,
+            self.layout,
+            self.state,
+            op,
+            address,
+            value,
+            slow,
+        );
+        self.b.ins().jump(on, &[]);
+
+        self.b.switch_to_block(slow);
+        let done = self.call(helper::access(op), address, value);
+        self.b.ins().brif(done, on, &[], exit, &[]);
+        self.b.switch_to_block(on);
+    }
+
     /// Leave before the word at `index`. Its block took this much time and
     /// counted these waits in advance for the words from there on.
     fn exit(&mut self, index: usize, left: u32, stalls: u32) -> Block {
@@ -340,6 +400,9 @@ impl Emitter<'_, '_> {
             };
             // Loads to register 0 have no effect there.
             let done = if access::shares(op) && !(t == 0 && matches!(op, 0x20..0x28 | 0x37)) {
+                if self.inline.get(index) == Some(&true) {
+                    return self.inline_access(op, address, value, exit);
+                }
                 self.access(op, address, value)
             } else {
                 self.call(helper::access(op), address, value)
@@ -785,6 +848,7 @@ pub(super) fn build(
     b.ins().br_table(index, table);
 
     let mut emitter = Emitter {
+        inline: PLACEMENT.sites(function),
         function,
         layout,
         b,
