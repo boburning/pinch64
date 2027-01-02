@@ -175,7 +175,8 @@ struct PollLap {
     pipeline: Pipeline,
 }
 
-/// The DPC as a local prefix sees it: DPC_CURRENT at the issuing tick.
+/// The DPC as a local prefix sees it: DPC_CURRENT at the issuing tick, and on
+/// the fast engine DPC_STATUS.
 /// The prefix issues nothing else through this port.
 struct CurrentDpc<'a> {
     view: &'a crate::dp::CurrentView,
@@ -184,7 +185,10 @@ struct CurrentDpc<'a> {
 
 impl DpcPort for CurrentDpc<'_> {
     fn read(&mut self, register: u32) -> Option<u32> {
-        debug_assert_eq!(register, 0x08, "only DPC_CURRENT reads are local");
+        if register == 0x0c {
+            return self.view.status(self.tick).map(|(value, _)| value);
+        }
+        debug_assert_eq!(register, 0x08, "other reads aren't local");
         Some(self.view.read(self.tick))
     }
 
@@ -657,12 +661,14 @@ impl Rsp {
     /// Whether [`Self::run_foreseen`] can run the word at the PC.
     pub(crate) fn goes_ahead(&self) -> bool {
         let word = self.memory.instruction(self.pc);
-        !self.halted && !self.single_step && (Self::local_word(word) || current_read(word))
+        let foreseen = Self::local_word(word) || current_read(word) || status_read(word);
+        !self.halted && !self.single_step && foreseen
     }
 
     /// Like [`Self::run_untimed`], from one half tick towards another with
-    /// words costing `cost`, also reading DPC_CURRENT from `view`, which must
-    /// hold until the end. Returns the half tick reached, and whether it read.
+    /// words costing `cost`, also reading DPC_CURRENT and DPC_STATUS from
+    /// `view`, which must hold until the end. Returns the half tick reached,
+    /// and whether it read.
     pub(crate) fn run_foreseen(
         &mut self,
         mut reached: u64,
@@ -671,22 +677,41 @@ impl Rsp {
         view: &crate::dp::CurrentView,
         blocks: &mut Blocks,
     ) -> (u64, bool) {
-        let mut reads = false;
+        let mut last_read = None;
         loop {
             let words = end.saturating_sub(reached) / cost;
             reached += cost * self.run_untimed(words, blocks);
-            let read = self.next_poll().filter(|&(_, word)| {
-                current_read(word) && view.known() && !self.halted && !self.single_step
-            });
-            let Some(read) = read.filter(|_| reached + cost <= end) else {
-                return (reached, reads);
-            };
-            reads = true;
             let tick = reached / 2;
+            let steady = |word| {
+                if status_read(word) {
+                    view.status(tick).map(|(_, through)| through)
+                } else {
+                    view.known().then(|| view.steady_through(tick))
+                }
+            };
+            let read = self
+                .next_poll()
+                .filter(|_| !self.halted && !self.single_step && reached + cost <= end)
+                .and_then(|read| Some((read, steady(read.1)?)));
+            let Some((read, steady)) = read else {
+                return (reached, last_read.is_some());
+            };
             self.step_untimed(&mut CurrentDpc { view, tick })
-                .expect("a CURRENT read runs");
-            let steady = |now| Some(view.steady_through(now));
-            reached += cost + self.idle_poll_laps(read, reached, end, cost, steady);
+                .expect("a foreseen read runs");
+            // Look for a lap only when the read has come back as soon as one
+            // would.
+            let last = last_read.replace((read.0, reached));
+            let again = last.is_some_and(|(address, ran)| {
+                address == read.0 && reached - ran <= Self::LONGEST_IDLE_LAP * cost
+            });
+            let passed = if again {
+                self.idle_poll_laps(read, reached, end, cost, |_| Some(steady))
+            } else {
+                0
+            };
+            reached += passed;
+            last_read = Some((read.0, reached));
+            reached += cost;
         }
     }
 
@@ -694,6 +719,10 @@ impl Rsp {
     pub(crate) fn next_poll(&self) -> Option<(u16, u32)> {
         let word = self.memory.instruction(self.pc);
         (current_read(word) || status_read(word)).then_some((self.pc, word))
+    }
+
+    pub(crate) fn next_status_read(&self) -> bool {
+        status_read(self.memory.instruction(self.pc))
     }
 
     /// The half ticks to pass after `read`, from [`Self::next_poll`], ran at

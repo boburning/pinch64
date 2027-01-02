@@ -59,7 +59,8 @@
 //! * a Status write or ERET that opens or closes the CPU's gate for the RCP's
 //!   interrupts ends the slice first, if MI admits those of a running RSP and
 //!   it owes a word that the CPU or a device could notice or that depends on
-//!   one. A read of DPC_CURRENT is no such word ([`ahead`]);
+//!   one. A read of DPC_CURRENT, or of DPC_STATUS before the next SyncFull,
+//!   is no such word ([`ahead`]);
 //! * a CPU that only waits for an interrupt goes on to the next edge above,
 //!   which can be past the slice's end;
 //! * an RSP word costs [`RSP_WORD`] with no pipeline, and SP DMA copies at
@@ -107,9 +108,9 @@ pub enum Engine {
 
 /// Names the timing below, which a snapshot continues under. Any change to it
 /// needs a new number, and a new look at [`CONTINUES`].
-const PROFILE: u8 = 7;
+const PROFILE: u8 = 8;
 /// The earliest version whose states this one goes on from, under its own
-/// timing. Versions 5 to 7 changed when the RSP and the devices catch up, not
+/// timing. Versions 5 to 8 changed when the RSP and the devices catch up, not
 /// what [`FastState`] or other stored state means. Set this to [`PROFILE`] if
 /// a change to the timing does change that.
 const CONTINUES: u8 = 4;

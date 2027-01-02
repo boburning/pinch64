@@ -27,7 +27,8 @@ pub(crate) struct Ahead {
     origin: Option<Box<Rsp>>,
     /// While ahead, that time and the time reached, in half ticks.
     span: Option<(u64, u64)>,
-    /// What DPC_CURRENT reports between them, and whether the RSP read it.
+    /// What DPC_CURRENT and DPC_STATUS report between them, and whether the RSP
+    /// read one.
     current: CurrentView,
     reads: bool,
 }
@@ -83,8 +84,17 @@ impl Machine {
             Some(dp) => dp.current_view(&mut ahead.current, end / 2),
             None => ahead.current = CurrentView::default(),
         }
-        let (to, reads) =
-            rsp.run_foreseen(from, end, RSP_WORD, &ahead.current, &mut self.rsp_blocks);
+        let blocks = &mut self.rsp_blocks;
+        let (mut to, mut reads) = rsp.run_foreseen(from, end, RSP_WORD, &ahead.current, blocks);
+        // What STATUS reads costs more to know than CURRENT, and few tasks ask.
+        while to + RSP_WORD <= end
+            && rsp.next_status_read()
+            && let Some(dp) = &self.dp
+            && dp.status_view(&mut ahead.current, to / 2, end / 2 + 1)
+        {
+            // This begins with the read.
+            (to, reads) = rsp.run_foreseen(to, end, RSP_WORD, &ahead.current, blocks);
+        }
         ahead.span = (to > from).then_some((from, to));
         ahead.reads = reads;
         to >= owed
@@ -128,7 +138,7 @@ impl Machine {
 
     /// Bring the DPC to `time`. It then forgets what CURRENT reported before,
     /// so an RSP that is a tick behind reads the later address. One that ran
-    /// ahead has read the earlier.
+    /// ahead has read the earlier. The same goes for STATUS.
     #[inline]
     pub(in crate::reference) fn advance_dpc(&mut self, time: GuestTime) {
         let Some(dp) = &mut self.dp else { return };
@@ -136,7 +146,10 @@ impl Machine {
         if self.rsp_ahead.is_ahead() && self.rsp_ahead.reads {
             let reached = self.fast.as_ref().expect("the fast engine runs").rsp_time;
             let current = &self.rsp_ahead.current;
-            if current.known() && current.steady_through(reached / 2) < time.ticks() {
+            let (reached, time) = (reached / 2, time.ticks());
+            if current.known() && current.steady_through(reached) < time
+                || current.status_moves(reached, time)
+            {
                 self.return_rsp();
             }
         }

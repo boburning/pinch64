@@ -1772,7 +1772,7 @@ resolved from the image's header and its tables: the save board (`none`,
 `eeprom-BYTES`, `sram-BYTES` or `flashram-matsushita|mx29l1100-BYTES`),
 the boot television and the Joybus clock. A run with `--disk-drive` alone has no
 cartridge, so its line is `cartridge save none television … clock no` with
-the television the IPL chose. A run with `--fast` adds line 5, `timing fast 7`,
+the television the IPL chose. A run with `--fast` adds line 5, `timing fast 8`,
 the name and version of the [timing profile](#guest-timing) it
 asked for. A movie without that line is for `exact 1`. Then come the
 controller script that the run used in the recording format, from `program`
@@ -2336,12 +2336,13 @@ two fixed profiles in the product core are:
 | Name | Version | Costs set by the profile |
 | --- | --- | --- |
 | `exact` (default) | 1 | `{}` uses the machine's device, pipeline and cache timing. |
-| `fast` (`--fast`) | 7 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
+| `fast` (`--fast`) | 8 | `slice_ticks: 3072` maximum CPU slice, `burst_instruction_ticks: 1` per burst instruction, `line_fill_ticks: 44` per instruction or data fill, `rsp_half_ticks: 3` per RSP word. |
 
 Fast 6 added a check for interrupts from a running RSP before Status writes
 or ERET change whether the CPU can take them. Fast 7 synchronizes there only
 if the RSP owes a word that the CPU or a device could notice or that depends on
-one, other than a DPC_CURRENT read. Fast 5 added synchronization before a CPU
+one, other than a DPC_CURRENT read. Fast 8 excepts DPC_STATUS reads before the
+next SyncFull as well. Fast 5 added synchronization before a CPU
 write to MI_INTR_MASK.
 The fixed costs are unchanged. Movies and headless states need the build's own
 profile. A player's own states can [go on from an earlier
