@@ -1046,6 +1046,14 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
             .any(|e| e.accessible_live_region()
                 == Some(i_slint_backend_testing::AccessibleLiveness::Polite))
     );
+    // A focus update can arrive alongside the live result.
+    let list = ElementHandle::find_by_element_id(&ui, "FolderPanel::list")
+        .next()
+        .unwrap();
+    assert_ne!(
+        list.accessible_description().as_deref(),
+        Some("1 file to choose")
+    );
     press(MenuCommand::TogglePause);
 
     // A patch, and then the game for it. Cancelling the second one opens
