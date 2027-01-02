@@ -574,6 +574,13 @@ impl Rsp {
         }
     }
 
+    /// Every list that existed when tracking started late is drawn.
+    pub(crate) fn forget_unknown_camera(&mut self) {
+        if let Some(camera) = &mut self.memory.camera {
+            camera.forget_unknown();
+        }
+    }
+
     pub(crate) fn set_wider_view(&mut self, wider: bool) {
         self.dma.wider_view = wider;
     }

@@ -814,7 +814,7 @@ appears below it. This second choice starts **Off**. Try it if scores, menus
 or title pictures look stretched. Some games look worse or run slower. Small
 letters can lose strokes and parts of a picture can move apart. Games can
 read their own pictures back, so turn it off if play changes. Some pictures
-stay wide, especially just after loading a state.
+stay wide. Just after you load a state, others are wide for a moment.
 
 Turning off **Wider 3D view** also stops the correction. The game remembers
 your choice for next time. Both choices apply from the next field, including

@@ -1291,6 +1291,7 @@ impl Dpc {
         };
         if let Some(layer) = &mut self.flat {
             layer.camera.push(std::mem::take(&mut layer.edge));
+            layer.finished |= opcode == SYNC_FULL;
         }
         self.state.record(command);
         if opcode == SYNC_FULL {
@@ -2213,6 +2214,11 @@ impl crate::Machine {
             && let Some(vi) = &self.vi
         {
             layer.shown(vi.registers(), self.ram.len());
+            if layer.outlived_old_lists()
+                && let Some(rsp) = &mut self.rsp
+            {
+                rsp.forget_unknown_camera();
+            }
         }
     }
 }

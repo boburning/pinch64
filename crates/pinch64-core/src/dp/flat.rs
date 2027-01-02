@@ -319,6 +319,9 @@ pub(super) struct Layer {
     // Only a camera renews the allowance for a dormant back buffer.
     // A slow picture can straddle a fence and scans of the front buffer.
     late_scans: u8,
+    // A list has ended since the last scanout, and how many scanouts had one.
+    pub(super) finished: bool,
+    lists: u8,
     // Rows of a screen-wide opaque layer left in place on this image.
     background: Option<[u32; 2]>,
 }
@@ -332,6 +335,19 @@ impl Layer {
             }
         }
         layer
+    }
+
+    /// Once, when everything the guest had queued before this layer existed
+    /// is drawn. Games queue at most a few pictures, and the microcode loads
+    /// the camera again for each. Some end several lists per picture, so count
+    /// the scanouts that follow one.
+    pub(super) fn outlived_old_lists(&mut self) -> bool {
+        const PICTURES: u8 = 8;
+        if !std::mem::take(&mut self.finished) || self.lists == PICTURES {
+            return false;
+        }
+        self.lists += 1;
+        self.lists == PICTURES
     }
 
     pub(super) fn shown(&mut self, vi: [u32; 14], ram: usize) {
