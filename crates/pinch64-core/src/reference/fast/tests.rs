@@ -1442,6 +1442,20 @@ fn a_burst_returns_to_a_thread_as_the_exact_step_does() {
         assert!(to_step, "{status:x}");
         assert_eq!(m.state_digest(), before, "{status:x}");
     }
+    // Alone, ERET closes the row in the bank of the code as a step does.
+    let [mut burst, mut step] = [(); 2].map(|()| {
+        let mut m = at_a_word(Cop0::ERET, mode);
+        m.cop0.as_mut().unwrap().epc = VirtualAddress(other as i32 as u64);
+        m.yields.due = SLICE;
+        m
+    });
+    assert!(matches!(
+        burst.burst_fast(&request(1), 0),
+        Progress::Used(1)
+    ));
+    assert!(step.step::<false, false>(None).is_ok());
+    step.pay_fast_stall();
+    assert_eq!(burst.state_digest(), step.state_digest());
     // Only the exact step loads the mask in a delay slot.
     let mut m = machine(mode);
     write(&mut m.ram, CODE, &[i(4, 0, 0, 2), words[0]]);
@@ -1450,6 +1464,41 @@ fn a_burst_returns_to_a_thread_as_the_exact_step_does() {
         m.burst_fast(&request(18), 1),
         Progress::Step { local: true, .. }
     ));
+}
+
+/// The second round leaves the same registers, but its ERET leads elsewhere.
+#[test]
+fn a_round_that_returns_by_epc_is_not_told_to_repeat() {
+    let mode = CU1 | FR;
+    let mut m = at_a_word(0, mode);
+    // States are kept only after some time.
+    let round = CODE + 0x300;
+    let words = [
+        MTC0_STATUS | 8 << 16,
+        Cop0::ERET,
+        MTC0_EPC | 9 << 16, // where the first ERET leads
+        i(4, 0, 0, -4i32 as u32),
+        0,
+        i(ADDIU, 0, 15, 1), // where the second one does
+        i(4, 0, 0, -1i32 as u32),
+        0,
+    ];
+    write(&mut m.ram, round, &words);
+    write(&mut m.ram, round - 8, &[i(4, 0, 0, 1), 0]);
+    for line in (CODE & 0x1fff_ffff) / 32..=(round & 0x1fff_ffff) / 32 {
+        m.fast_state().fetched[line as usize % FETCH_LINES] = line + 1;
+    }
+    m.cpu.gpr[8] = (mode | EXL).into();
+    m.cpu.gpr[9] = (round + 20) as i32 as u64;
+    m.cop0.as_mut().unwrap().epc = VirtualAddress((round + 8) as i32 as u64);
+    m.yields.due = SLICE;
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1000,
+        event_at: None,
+    };
+    m.burst_fast(&request, 0);
+    assert_eq!(m.cpu.gpr[15], 1);
 }
 
 /// A burst reads Count at the time at which the exact step would, and doesn't
