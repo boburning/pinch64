@@ -230,12 +230,14 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip, overlap: u64) -> Triangle {
     }
     let (first, limit) = (high >> 2, (low + 3) >> 2);
     total.above = (limit.min(clip.y[0]) - first).max(0) as u64;
-    for row in clip.rows(first, limit) {
+    // Of the quarter lines from `line` on, `step` apart: where the drawn ones
+    // reach, how many are drawn, and whether the edges leave the scissor on the
+    // same side on all of them, those above YH and below YL included.
+    let reach = |line: i64, step: usize| {
         let mut span: Option<[i64; 2]> = None;
-        // Whether the edges leave the scissor on the same side on all four
-        // quarter lines, those above YH and below YL included.
+        let mut drawn = 0;
         let [mut before, mut after] = [true; 2];
-        for y in row * 4..row * 4 + 4 {
+        for y in (line..line + 4).step_by(step) {
             let major = at(edges[2], top, y);
             let minor = if y < middle {
                 at(edges[3], top, y)
@@ -255,10 +257,21 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip, overlap: u64) -> Triangle {
             if (high..low).contains(&y) && left >> 14 <= right >> 14 {
                 let [first, last] = span.unwrap_or([left, right]);
                 span = Some([first.min(left), last.max(right)]);
+                drawn += 1;
             }
         }
+        (span, before || after, drawn)
+    };
+    for row in clip.rows(first, limit) {
+        let line = row * 4;
+        // An edge moves one way between two corners. If the outer quarter
+        // lines are drawn there, they reach as far as all four.
+        let (span, beside, _) = (line + 4 <= middle || middle <= line)
+            .then(|| reach(line, 3))
+            .filter(|&(_, _, drawn)| drawn == 2)
+            .unwrap_or_else(|| reach(line, 1));
         let Some(span) = span else { continue };
-        if before || after {
+        if beside {
             total.hidden += 1;
             continue;
         }
@@ -320,6 +333,87 @@ mod tests {
         let point = |x: u32, y: u32| (x << 14) | (y << 2);
         let far = 0xf600_0000 | point(x[1], y[1]);
         [[far, point(x[0], y[0])], [0; 2], [0; 2], [0; 2]]
+    }
+
+    /// The walk takes two quarter lines where it can. Here each line of random
+    /// triangles, cut to itself, must be what its four quarter lines make it.
+    #[test]
+    fn a_line_reaches_as_far_as_its_four_quarter_lines() {
+        let mut seed = 0x2545_f491_u64;
+        let mut below = |bound: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as i64 % bound
+        };
+        let (mut whole, mut cut) = (0, 0);
+        for _ in 0..40_000 {
+            let high = below(40);
+            let middle = high + below(24);
+            let low = middle + below(24);
+            // Edges that start close together and turn by up to a few pixels a
+            // line meet and cross in the middle of lines.
+            let mut edge = || {
+                let steep = 1 << (12 + below(8));
+                [(20 << 16) + below(1 << 17), below(2 * steep) - steep]
+            };
+            let [lower, major, upper] = [edge(), edge(), edge()];
+            let from_left = below(2) == 1;
+            let command = [
+                [
+                    0x0800_0000 | u32::from(from_left) << 23 | low as u32,
+                    (middle << 16 | high) as u32,
+                ],
+                lower.map(|word| word as u32),
+                major.map(|word| word as u32),
+                upper.map(|word| word as u32),
+            ];
+            let x = 14 + below(10);
+            let x = [x, x + 1 + below(8)];
+            for row in high >> 2..(low + 3) >> 2 {
+                let walk = (row * 4..row * 4 + 4).map(|y| {
+                    let at = |[x, slope]: [i64; 2], origin| x + ((slope * (y - origin)) >> 2);
+                    let major = at(major, high & !3);
+                    let minor = if y < middle {
+                        at(upper, high & !3)
+                    } else {
+                        at(lower, middle)
+                    };
+                    let [left, right] = if from_left {
+                        [major, minor]
+                    } else {
+                        [minor, major]
+                    };
+                    let drawn = high <= y && y < low && left >> 14 <= right >> 14;
+                    (major, minor, drawn.then_some((left, right)))
+                });
+                let walk: Vec<_> = walk.collect();
+                let drawn: Vec<_> = walk.iter().filter_map(|quarter| quarter.2).collect();
+                let edges = || walk.iter().flat_map(|quarter| [quarter.0, quarter.1]);
+                let beside =
+                    edges().all(|at| at < x[0] << 16) || edges().all(|at| at >= x[1] << 16);
+                let clip = super::Clip {
+                    x,
+                    y: [row, row + 1],
+                    parity: None,
+                };
+                let found = super::triangle(&command, &clip, 0);
+                let (mut rows, mut pixels) = (0, 0);
+                if !drawn.is_empty() && !beside {
+                    let clip = |at: i64| at.clamp(x[0] << 16, x[1] << 16);
+                    let left = clip(drawn.iter().map(|span| span.0).min().unwrap());
+                    let right = clip(drawn.iter().map(|span| span.1).max().unwrap());
+                    (rows, pixels) = (1, ((right - left + 0x8000) >> 16) as u64);
+                }
+                let hidden = u64::from(!drawn.is_empty() && beside);
+                assert_eq!(
+                    (found.rows, found.pixels, found.hidden),
+                    (rows, pixels, hidden),
+                    "line {row} of {command:x?} in {x:?}"
+                );
+                whole += usize::from(drawn.len() == 4);
+                cut += usize::from((1..4).contains(&drawn.len()));
+            }
+        }
+        assert!(whole > 10_000 && cut > 10_000, "{whole} {cut}");
     }
 
     /// Compares a measurement that includes the command's issue.
