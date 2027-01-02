@@ -365,6 +365,7 @@ impl Layer {
         let columns = samples(horizontal, vi[12]).min(width);
         let step = vi[13] & 4095;
         let bias = (vi[13] >> 16) & 4095;
+        self.backdrop.gauges.scan(width);
         let paired = step > 1024 && vi[0] & 0x40 != 0;
         // vi_scale.frag interpolates with bits 5..9 of the fraction,
         // except in replicate mode. At steps up to 2048 - 32, a jump
@@ -713,10 +714,155 @@ fn triangle_extent(c: &[u32], top: i32, bottom: i32) -> (i64, i64) {
     (left, right)
 }
 
+// A dial can mix ordinary lettering with pieces we cannot move:
+// depth writes and triangles from an inset camera. Keep the connected
+// parts wide together. A later submission may contain the fixed part,
+// so use only the last completed picture to decide, even when batched.
+#[derive(Clone, Default)]
+struct Gauges {
+    fixed: Vec<Strip>,
+    movable: Vec<Strip>,
+    previous: Vec<Strip>,
+    width: u32,
+    overflow: bool,
+    scans: u8,
+}
+
+impl Gauges {
+    // Never carry a layout through a mode change or a long idle display.
+    fn scan(&mut self, width: u32) {
+        self.scans += 1;
+        if self.scans >= 8 || self.width != width {
+            *self = Self::default();
+        }
+    }
+
+    fn observe(&mut self, state: State, c: &[u32], camera: bool) -> bool {
+        let w = state.width();
+        let code = op(c);
+        let area = match code {
+            8..=15 => {
+                if camera && state.spans(x(state.clip[0]), x(state.clip[1])) {
+                    // Only the overlay after the last scene contributes.
+                    self.fixed.clear();
+                    self.movable.clear();
+                    self.overflow = false;
+                    return false;
+                }
+                if camera && x(state.clip[1]).saturating_sub(x(state.clip[0])) > w * 2 {
+                    return false;
+                }
+                // A sloping depth is evidence of geometry, not a flat dial.
+                if code & 1 != 0
+                    && state.mode[1] & 4 == 0
+                    && (c[c.len() - 3] != 0 || c[c.len() - 1] != 0)
+                {
+                    return false;
+                }
+                Strip::triangle(state, c)
+            }
+            0x24 | 0x25 | 0x36 => {
+                let right = x(c[0]) + if state.cycle() >= 2 { 4 } else { 0 };
+                Strip::new(state, c, x(c[1]), right)
+            }
+            _ => return false,
+        };
+        let height = area.rows[1].saturating_sub(area.rows[0]);
+        if area.width() == 0 || height == 0 || area.width() * 3 > 4 * w || height * 3 > 4 * w {
+            return false;
+        }
+        // Depth writes alone also occur in ordinary menu lettering.
+        // Only use a depth-tested write or an inset camera as evidence.
+        let inset = camera && matches!(code, 8..=15);
+        let fixed = inset || state.mode[1] & 0x20 != 0;
+        if fixed && !inset && state.mode[1] & 0x10 == 0 {
+            return false;
+        }
+        // A large depth-tested tile may be part of a scrolling sky.
+        // Only a small detail (at most half the piece limit) can anchor
+        // nearby lettering. Larger pieces still draw in their own place.
+        if fixed && area.width().max(height) * 3 > 2 * w {
+            return false;
+        }
+        if self.width == 0 {
+            self.width = w;
+        }
+        if self.fixed.len() + self.movable.len() >= 256 {
+            self.overflow = true;
+        } else if fixed {
+            self.fixed.push(area);
+        } else {
+            self.movable.push(area);
+        }
+        !fixed
+            && self.width == w
+            && (area.left >= 2 * w || area.right <= 2 * w)
+            && self.previous.iter().any(|old| old.near(area, w / 16))
+    }
+
+    fn finish(&mut self, width: u32) -> Self {
+        if self.overflow || self.fixed.is_empty() || self.movable.is_empty() {
+            return Self::default();
+        }
+        // Walk from fixed parts through adjacent tiles, each at most
+        // once. Leave room for thin gaps in lettering and partial rows (5 pixels at 320).
+        let mut previous = Vec::new();
+        let mut pending = Vec::new();
+        while let Some(anchor) = self.fixed.pop() {
+            let start = previous.len();
+            let mut left = anchor.left;
+            let mut right = anchor.right;
+            pending.push((anchor, false));
+            while let Some((area, moves)) = pending.pop() {
+                left = left.min(area.left);
+                right = right.max(area.right);
+                for (pieces, movable) in [(&mut self.fixed, false), (&mut self.movable, true)] {
+                    // Only movable artwork needs its neighbours. A chain
+                    // of depth writes alone can extend into the scenery.
+                    if !moves && !movable {
+                        continue;
+                    }
+                    pieces.retain(|&piece| {
+                        if !area.near(piece, width / 16) {
+                            return true;
+                        }
+                        pending.push((piece, movable));
+                        if movable {
+                            previous.push(piece);
+                        }
+                        false
+                    });
+                }
+            }
+            // Small tiles can also form a menu banner. Test the whole
+            // connected group before retaining any of its positions.
+            // A side instrument lies entirely on one side of the
+            // center and reaches into the outer eighth of the picture.
+            let at_left = left <= width / 2 && right <= 2 * width;
+            let at_right = right >= 7 * width / 2 && left >= 2 * width;
+            // A line of glyphs can also touch a depth-tested decoration.
+            // Look for a panel at least a twelfth of the picture wide
+            // and half that tall, not just adjacent narrow letters.
+            let panel = previous[start..]
+                .iter()
+                .any(|p| 3 * p.width() >= width && 6 * (p.rows[1] - p.rows[0]) >= width);
+            if !panel || !(at_left || at_right) {
+                previous.truncate(start);
+            }
+        }
+        Self {
+            previous,
+            width,
+            ..Self::default()
+        }
+    }
+}
+
 /// A later submission cannot change an already published strip. Retain
 /// evidence for the next picture, never commands or destination addresses.
 #[derive(Clone, Default)]
 struct Backdrop {
+    gauges: Gauges,
     previous_width: Option<u32>,
     // A scene can continue without redrawing its scenery. A game may redraw
     // its wall only when a text on it changes, and fence it off from the
@@ -806,6 +952,7 @@ impl Backdrop {
                     .then_some(width);
             }
             *self = Self {
+                gauges: self.gauges.finish(width),
                 previous_width: (renewed || rested).then_some(width),
                 rested,
                 alone: if alone { self.alone + 1 } else { 0 },
@@ -899,6 +1046,9 @@ fn backdrops(
         // the capture contains several pictures.
         if past.uncorrected == Some(state.width()) && matches!(code, 8..=15 | 0x24 | 0x25 | 0x36) {
             unchanged[i] = true;
+        }
+        if past.camera.scene() {
+            unchanged[i] |= past.gauges.observe(state, c, camera[i]);
         }
         if matches!(code, 8..=15) && !flat {
             past.break_run();
@@ -1113,9 +1263,21 @@ struct Strip {
 }
 
 impl Strip {
+    fn near(self, other: Self, gap: u32) -> bool {
+        self.left <= other.right + gap
+            && other.left <= self.right + gap
+            && self.rows[0] <= other.rows[1] + gap
+            && other.rows[0] <= self.rows[1] + gap
+    }
+
     fn new(s: State, c: &[u32], l: u32, r: u32) -> Self {
         let top = ((c[1] & 4095).max(s.clip[0] & 4095) + 3) & !3;
-        let end = (c[0] & 4095) + if s.cycle() == 2 { 4 } else { 0 };
+        let end = (c[0] & 4095)
+            + if s.cycle() == 2 || op(c) == 0x36 && s.cycle() == 3 {
+                4
+            } else {
+                0
+            };
         let bottom = end.min(s.clip[1] & 4095) & !3;
         Self {
             rows: [top, bottom],
@@ -2003,6 +2165,256 @@ mod tests {
             assert_eq!(&marked[2..4], &[scene, scene]);
             assert_eq!(&marked[4..6], &[sky, sky]);
         }
+    }
+
+    #[test]
+    fn only_immovable_draws_pin_a_stroke_and_only_for_a_recent_layout() {
+        let mut vi = [0; 14];
+        vi[0] = 2;
+        vi[1] = 0x100000;
+        vi[2] = 320;
+        vi[9] = (108 << 16) | 748;
+        vi[10] = (34 << 16) | 514;
+        vi[12] = 512;
+        vi[13] = 1024;
+        let stroke = [0x36000080 | (253 << 14), 0x80 | (242 << 14)];
+        let draw = |layer: &mut Layer, depth: bool| {
+            let mut capture = RdpCapture::default();
+            let list = &mut capture.commands;
+            list.push(&[0x3f10013f, vi[1]]);
+            list.push(&[0x2d000000, 0x5003c0]);
+            list.push(&[0x2f000000, 0]);
+            for _ in 0..20 {
+                list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+            }
+            list.push(&[0x24000100 | (238 << 14), 0x80 | (206 << 14), 0, 0x04000400]);
+            list.push(&[0x2f300000, 0]);
+            list.push(&stroke);
+            list.push(&[0x2f000000, if depth { 0x30 } else { 0 }]);
+            list.push(&[0x24000100 | (282 << 14), 0x80 | (258 << 14), 0, 0x04000400]);
+            list.push(&[0x29000000, 0]);
+            // A mark on texture coordinates alone does not pin a rectangle.
+            layer.camera = (0..list.len())
+                .map(|i| (3..23).contains(&i) || i == 27)
+                .collect();
+            layer.reshape(&mut capture, &Default::default());
+            capture.commands.iter().any(|c| c == stroke)
+        };
+        let mut layer = Layer::default();
+        layer.shown(vi, 8 << 20);
+        assert!(!draw(&mut layer, false));
+        assert!(!draw(&mut layer, true));
+        let mut idle = layer.clone();
+        for _ in 0..8 {
+            idle.shown(vi, 8 << 20);
+        }
+        assert!(!draw(&mut idle, false));
+        let mut changed = layer.clone();
+        let mut wide = vi;
+        wide[2] = 640;
+        wide[12] = 1024;
+        changed.shown(wide, 8 << 20);
+        changed.shown(vi, 8 << 20);
+        assert!(!draw(&mut changed, false));
+        layer.shown(vi, 8 << 20);
+        assert!(draw(&mut layer, true));
+    }
+
+    #[test]
+    fn a_line_of_type_is_not_a_panel() {
+        for rows in [[0, 64], [0, 4]] {
+            let mut g = Gauges::default();
+            g.fixed.push(Strip {
+                left: 0,
+                right: 32,
+                rows,
+            });
+            let step = if rows[1] == 4 { 128 } else { 40 };
+            g.movable.extend((0..4).map(|i| Strip {
+                left: i * step,
+                right: (i + 1) * step,
+                rows,
+            }));
+            assert!(g.finish(320).previous.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_tiled_banner_is_not_a_dial_even_next_to_a_fixed_piece() {
+        let tile = |left| Strip {
+            left,
+            right: left + 128,
+            rows: [0, 128],
+        };
+        for (origin, count, kept) in [(0, 3, 3), (0, 10, 0), (320, 3, 0)] {
+            let mut g = Gauges::default();
+            g.fixed.push(tile(origin));
+            g.movable.extend((0..count).map(|i| tile(origin + 128 * i)));
+            assert_eq!(g.finish(320).previous.len(), kept);
+        }
+    }
+
+    #[test]
+    fn a_chain_includes_all_anchors_in_either_draw_order() {
+        let piece = |l: u32, r: u32| Strip {
+            left: 4 * l,
+            right: 4 * r,
+            rows: [0, 64],
+        };
+        for (joint, right) in [(70, 90), (120, 170)] {
+            for reverse in [false, true] {
+                let mut g = Gauges::default();
+                g.fixed.extend([piece(0, 36), piece(joint, right)]);
+                if reverse {
+                    g.fixed.reverse();
+                }
+                g.movable.push(piece(41, joint));
+                assert_eq!(g.finish(320).previous.is_empty(), right > 160);
+            }
+        }
+    }
+
+    #[test]
+    fn adjoining_depth_writes_cannot_extend_a_gauge_into_the_scene() {
+        let tile = |left| Strip {
+            left,
+            right: left + 128,
+            rows: [0, 64],
+        };
+        for reverse in [false, true] {
+            let mut g = Gauges::default();
+            g.fixed.extend((1..10).map(|n| tile(128 * n)));
+            if reverse {
+                g.fixed.reverse();
+            }
+            g.movable.push(tile(0));
+            assert_eq!(g.finish(320).previous.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_later_depth_write_pins_only_its_connected_dial_in_the_next_picture() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0],
+            ..State::default()
+        };
+        let rect = |left: u32, right: u32| {
+            [
+                0x24000100 | (right << 14),
+                0x80 | (left << 14),
+                0,
+                0x04000400,
+            ]
+        };
+        let mut scene = RdpCapture::default();
+        for _ in 0..20 {
+            scene
+                .commands
+                .push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
+        }
+        let mut dial = RdpCapture::default();
+        dial.commands.push(&rect(210, 242));
+        dial.commands.push(&rect(242, 254));
+        dial.commands.push(&rect(30, 60));
+        dial.submission_boundaries.push(1);
+        let mut end = RdpCapture::default();
+        end.commands.push(&[0x2f000000, 0x34]);
+        end.commands.push(&rect(258, 282));
+        end.commands.push(&[0x29000000, 0]);
+        let mut past = Backdrop::default();
+        for fixed in [false, true, false] {
+            backdrops(&scene, &[true; 20], state, &mut past);
+            let keep = backdrops(&dial, &[false; 3], state, &mut past);
+            assert_eq!(keep, [fixed, fixed, false]);
+            if fixed {
+                // No matching anchor this picture. Do not keep the hint.
+                past.finish(320);
+            } else {
+                backdrops(&end, &[false; 3], state, &mut past);
+            }
+        }
+        let mut empty = Backdrop::default();
+        backdrops(&dial, &[false; 3], state, &mut empty);
+        backdrops(&end, &[false; 3], state, &mut empty);
+        assert!(empty.gauges.previous.is_empty());
+    }
+
+    #[test]
+    fn inset_camera_and_flat_depth_pieces_anchor_a_gauge_but_scene_geometry_does_not() {
+        let state = State {
+            color: [0x3f10013f, 0x100000],
+            clip: [0x2d000000, 0x5003c0],
+            mode: [0x2f000000, 0],
+            ..State::default()
+        };
+        let inset = State {
+            clip: [0x2d380000, 0x4803c0],
+            ..state
+        };
+        let depth = State {
+            mode: [0x2f000000, 0x30],
+            ..state
+        };
+        let panel = [0x24480100, 0x00380080, 0, 0x04000400];
+        let flat = [
+            0x09800100,
+            0x01000080,
+            0,
+            0,
+            240 << 16,
+            0,
+            260 << 16,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut sloping = flat;
+        sloping[9] = 1;
+        let mut large = flat;
+        large[4] = 180 << 16;
+        for (s, c, marked, expected) in [
+            (inset, flat, true, true),
+            (state, flat, true, false),
+            (depth, flat, false, true),
+            (
+                State {
+                    mode: [0x2f000000, 0x20],
+                    ..state
+                },
+                flat,
+                false,
+                false,
+            ),
+            (depth, sloping, false, false),
+            (depth, large, false, false),
+            (state, flat, false, false),
+        ] {
+            let mut g = Gauges::default();
+            g.observe(s, &c, marked);
+            g.observe(state, &panel, false);
+            let mut next = g.finish(320);
+            assert_eq!(next.observe(state, &panel, false), expected);
+            assert!(!next.observe(
+                State {
+                    color: [0x3f10027f, 0x200000],
+                    ..state
+                },
+                &panel,
+                false
+            ));
+        }
+        let mut g = Gauges::default();
+        g.observe(depth, &[0x24500100, 0x003c0080, 0, 0], false);
+        assert!(g.fixed.is_empty());
+        g.observe(depth, &flat, false);
+        for _ in 0..256 {
+            g.observe(state, &panel, false);
+        }
+        assert!(g.finish(320).previous.is_empty());
     }
 
     #[test]
