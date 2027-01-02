@@ -8384,6 +8384,9 @@ fn flat_shape_never_draws_into_an_unseen_image() {
     ] {
         let mut list = list.to_vec();
         if tiled {
+            // No prior fill color. Replace its command with a pipe sync
+            // so the submission still splits at the same word.
+            list[4..6].copy_from_slice(&[0x27000000, 0]);
             // Two 320-pixel tiles and a blended overlay in the same submission.
             list.splice(
                 8..12,
