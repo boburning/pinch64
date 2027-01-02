@@ -1889,6 +1889,9 @@ struct InputSample {
     latches: [ButtonLatch; gamepad::PORTS],
     /// Buttons that press again and again while held, for each port.
     repeats: [u16; gamepad::PORTS],
+    /// Gameplay input stopped since the last guest step, even if the next
+    /// sample already has a button held again.
+    released: bool,
     /// Ports whose gamepad has published a live sample since input last
     /// became active. Inactive samples carry released buttons.
     live_pads: [bool; gamepad::PORTS],
@@ -1949,6 +1952,7 @@ impl InputSample {
     // that, or after it is assigned, is its baseline: a button it already
     // holds toggles only on its next press.
     fn observe_latches(&mut self, active: bool, gamepads_published: bool) {
+        self.released |= !active;
         for (port, latch) in self.latches.iter_mut().enumerate() {
             if !active {
                 latch.release();
@@ -1980,6 +1984,7 @@ impl InputSample {
     fn pickup(&mut self) -> (Self, Option<Instant>) {
         let changed = self.keyboard_change.latest.is_some() || self.gamepad_change.latest.is_some();
         let snapshot = *self;
+        self.released = false;
         self.clear_changes();
         (snapshot, changed.then(Instant::now))
     }
@@ -5910,6 +5915,9 @@ impl Active {
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let machine = self.session.machine();
         let reads = std::array::from_fn(|port| Some(machine.last_cartridge_poll(port)?.0));
+        if input.released {
+            self.repeats = Repeats::default();
+        }
         let mut ports = self
             .repeats
             .apply(input.repeats, reads, input.gameplay(self.presence));

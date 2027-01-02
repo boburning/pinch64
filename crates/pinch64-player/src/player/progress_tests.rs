@@ -1996,6 +1996,47 @@ fn a_held_repeat_button_reaches_the_game_as_presses() {
 }
 
 #[test]
+fn a_restart_or_load_does_not_inherit_a_gap_between_repeated_presses() {
+    use super::presence_tests::{REPLY, polling_rom};
+    const A: u16 = 0x8000;
+    let scratch = Scratch::new("repeat-timeline");
+    let mut active = boot(&scratch.0, "reads.z64", polling_rom());
+    active.presence[0] = Presence::Auto;
+    let exchange = Exchange::default();
+    active.step(&exchange, &|| {}, false);
+    let before = active.point().unwrap();
+    let held = ControllerState {
+        buttons: A,
+        x: 0,
+        y: 0,
+    };
+    exchange.input.lock().unwrap().repeats[0] = A;
+    let press = |game: &mut Active| {
+        exchange.input.lock().unwrap().set_keyboard(held, true);
+        let replies = [(); 4].map(|_| {
+            game.step(&exchange, &|| {}, false);
+            let address = pinch64_core::PhysicalAddress(REPLY + 3);
+            game.session.machine().observe_bytes(address, 2).unwrap()[0]
+        });
+        // Pause in the gap. No guest step samples the release before resume.
+        exchange
+            .input
+            .lock()
+            .unwrap()
+            .set_keyboard(ControllerState::default(), false);
+        replies
+    };
+    let first = press(&mut active);
+    assert_eq!(first, [0x80, 0x80, 0x80, 0]);
+    let resumed = press(&mut active);
+    active.restart(&exchange);
+    let restarted = press(&mut active);
+    active.enter(&before, None).unwrap();
+    let loaded = press(&mut active);
+    assert_eq!([resumed, restarted, loaded], [first; 3]);
+}
+
+#[test]
 fn cheats_change_only_while_paused_and_outlast_a_state_saved_without_them() {
     let mut code = guest::vi_ntsc(0x2000);
     code.extend([
