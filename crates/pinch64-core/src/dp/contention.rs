@@ -516,9 +516,10 @@ mod tests {
             assert!(planned.write(0x0c, 0, time, no_fetch, source, Some(&deferral)));
             assert_eq!(actual.next_due(), planned.next_due());
             assert_eq!(seen(&actual, at), seen(&planned, at));
+            // Cloning materializes the lazy shifts before serialization.
             assert_eq!(
-                postcard::to_allocvec(&actual).unwrap(),
-                postcard::to_allocvec(&planned).unwrap(),
+                postcard::to_allocvec(&actual.clone()).unwrap(),
+                postcard::to_allocvec(&planned.clone()).unwrap(),
                 "after write at tick {at}"
             );
         }
