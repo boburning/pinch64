@@ -1420,7 +1420,12 @@ fn a_burst_returns_to_a_thread_as_the_exact_step_does() {
         assert!(matches!(progress, Progress::Used(5)), "{status:x}");
         assert_eq!(burst.state_digest(), step.state_digest(), "{status:x}");
     }
-    for (status, due) in [(mode | IE | PENDING, SLICE), (mode, 0)] {
+    // Rounds are looked for from a time on, here the ERET's own. A tick later
+    // is too late to keep it from running.
+    let mut m = machine(mode);
+    m.yields.due = 16;
+    assert!(matches!(m.burst_fast(&request(18), 0), Progress::Used(5)));
+    for (status, due) in [(mode | IE | PENDING, SLICE), (mode, 0), (mode, 15)] {
         let mut m = machine(status);
         m.yields.due = due;
         let progress = m.burst_fast(&request(18), 0);

@@ -327,7 +327,7 @@ enum Flow {
     /// It cost and recorded only what an exact step would. A read of Count has
     /// yet to set its register, by the time taken until then.
     Stepped,
-    /// ERET, which costs and records the same way.
+    /// ERET, which has yet to run, by the time taken until then.
     Return,
     Branch {
         target: u64,
@@ -558,6 +558,9 @@ impl Burst<'_> {
                         pc & 0xffc == 0
                     }
                     Flow::Return => {
+                        if self.return_with(self.left - spent).is_err() {
+                            break 'burst End::Step;
+                        }
                         spent += 1;
                         self.stepped(pc, at);
                         pc = self.epc;
@@ -1430,14 +1433,7 @@ impl Burst<'_> {
                 self.stall(1);
                 return Ok(Flow::Stepped);
             }
-            0x10 if PEEK && word.0 == Cop0::ERET => {
-                require(self.left > self.returns_above)?;
-                self.change_status(self.status & !Cop0::EXL)?;
-                self.returned = true;
-                // No round that reads EPC can be told to repeat.
-                self.rounds.forget();
-                return Ok(Flow::Return);
-            }
+            0x10 if PEEK && word.0 == Cop0::ERET => return Ok(Flow::Return),
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
                 match word.rs() {
                     0 => self.set(word.rt(), sign(self.status)),
@@ -1890,6 +1886,16 @@ impl Burst<'_> {
         require(!self.rsp_can_signal || !changes_rcp_gate(self.status, status))?;
         self.status = status;
         self.stall(1);
+        Ok(())
+    }
+
+    /// ERET to [`Self::epc`] with this much left.
+    fn return_with(&mut self, left: i64) -> Done {
+        require(left > self.returns_above)?;
+        self.change_status(self.status & !Cop0::EXL)?;
+        self.returned = true;
+        // No round that reads EPC can be told to repeat.
+        self.rounds.forget();
         Ok(())
     }
 
