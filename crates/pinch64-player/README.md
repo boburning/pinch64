@@ -395,7 +395,8 @@ followed by the 32-byte SHA-256 of the selected N64 image before patching.
 Choosing another member refuses the launch. Forget the entry to start
 with another member. Versions 1–7 have no bindings.
 The player writes version 7 when no entry has a Transfer Pak binding,
-so Preview 25 can still show those games and their Continue buttons.
+so Preview 25 can still list those games and offer Continue for compatible
+states. An unchanged list keeps its existing format until rewritten.
 Even one empty Transfer Pak binding requires version 8 for the list.
 Preview 25 cannot read that list. Forgetting a game removes the binding
 and leaves its cartridge save alone.
