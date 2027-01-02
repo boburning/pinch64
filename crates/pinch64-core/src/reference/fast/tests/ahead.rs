@@ -161,8 +161,12 @@ fn a_change_from_no_line_breaks_a_round_and_only_the_first_is_free() {
             event_at: None,
         };
         let progress = m.burst_fast(&request, 0);
-        let count = if held { 3 } else { 1 };
-        assert!(matches!(progress, Progress::Used(n) if n == count));
+        if held {
+            // The second change has to look at the RSP first.
+            assert!(matches!(progress, Progress::Stopped(3)));
+        } else {
+            assert!(matches!(progress, Progress::Used(1)));
+        }
         assert_eq!(m.yields.broken, !held);
     }
 }
