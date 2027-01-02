@@ -3995,7 +3995,7 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
     let empty = std::fs::read_to_string(&plain)
         .unwrap()
         .replace("\ntrace\n", "\npak 1 2 none\ntrace\n");
-    std::fs::write(&plain, empty).unwrap();
+    std::fs::write(&plain, &empty).unwrap();
     let (output, json) = run_json(
         &rom,
         &[
@@ -4015,6 +4015,27 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
         serde_json::json!(["pak"])
     );
     assert_eq!(json["fields"].as_array().unwrap().len(), 2);
+
+    // Report both outcomes if the recording also claims a halt at
+    // that same boundary.
+    let both = empty.replace("pak 1 2 none", "pak 5 2 none\nhalt unsupported_address");
+    std::fs::write(&plain, both).unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "5:2=none",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 5);
+    assert_eq!(
+        json["movie"]["divergence"]["columns"],
+        serde_json::json!(["pak", "halt"])
+    );
 
     // A refused change leaves no movie: port 2 has no Pak to remove.
     let refused = scratch.0.join("refused.movie");

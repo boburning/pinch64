@@ -40,21 +40,25 @@ impl TraceVerifier {
     /// Check the next row. Stop on the first difference, including any
     /// separate timing record supplied by the standalone trace reader.
     pub fn check(&mut self, actual: &str, timing_differs: bool) -> bool {
-        self.check_request(self.matched, actual, timing_differs.then_some("timing"))
+        self.check_request(
+            self.matched,
+            actual,
+            if timing_differs { &["timing"] } else { &[] },
+        )
     }
 
-    /// Check one absolute request, including a separately recorded outcome.
+    /// Check one absolute request, including separately recorded outcomes.
     pub fn check_request(
         &mut self,
         request: u32,
         actual: &str,
-        difference: Option<&'static str>,
+        differences: &[&'static str],
     ) -> bool {
         if self.divergence.is_some() {
             return true;
         }
         let expected = &self.lines[self.matched as usize];
-        if expected == actual && difference.is_none() {
+        if expected == actual && differences.is_empty() {
             self.matched += 1;
             return false;
         }
@@ -64,7 +68,7 @@ impl TraceVerifier {
             .skip(1)
             .zip(COLUMNS)
             .filter_map(|((want, got), column)| (want != got).then_some(column))
-            .chain(difference)
+            .chain(differences.iter().copied())
             .collect();
         self.divergence = Some(Divergence {
             request,

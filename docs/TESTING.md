@@ -1897,9 +1897,8 @@ renaming one makes movies that name it fail.
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless
-build. Record the commit or binary that made each run. A movie from another
-core build is verified, not refused: its first divergence shows where that build first behaves
-differently. The state digest also changes when the core's canonical state
+build. Record the commit or binary that made each run. The headless verifier can check a boot
+movie from another core build and reports the first differing request. The state digest also changes when the core's canonical state
 encoding does, so treat a `state`-only divergence from another build with
 care. The video column depends on the renderer and Vulkan device, as for
 `--verify-trace`. `--roundtrip-after N` combines with `--movie` to check a

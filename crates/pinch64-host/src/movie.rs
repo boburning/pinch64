@@ -190,7 +190,7 @@ impl Cartridge {
     ///
     /// [`Display`]: std::fmt::Display
     fn parse(line: &str) -> Option<Self> {
-        let words: Vec<&str> = line.split(' ').collect();
+        let words: Vec<&str> = line.split(' ').take(8).collect();
         let [
             "cartridge",
             "save",
@@ -204,7 +204,7 @@ impl Cartridge {
             return None;
         };
         let bytes = |text: &str| text.parse::<usize>().ok().filter(|&bytes| bytes > 0);
-        let save = match save.split('-').collect::<Vec<_>>()[..] {
+        let save = match save.split('-').take(4).collect::<Vec<_>>()[..] {
             ["none"] => None,
             ["eeprom", count] => Some((SaveDevice::Eeprom, bytes(count)?)),
             ["sram", count] => Some((SaveDevice::Sram, bytes(count)?)),
@@ -377,7 +377,11 @@ impl std::fmt::Display for DiskDrive {
 
 impl DiskDrive {
     fn parse(line: &str) -> Option<Self> {
-        let words: Vec<&str> = line.strip_prefix("disk-drive ")?.split(' ').collect();
+        let words: Vec<&str> = line
+            .strip_prefix("disk-drive ")?
+            .split(' ')
+            .take(4)
+            .collect();
         let (ipl, disk) = match words[..] {
             [ipl] => (ipl, None),
             [ipl, "disk", disk] if crate::is_sha256(disk) => (ipl, Some(disk.to_owned())),
@@ -807,11 +811,20 @@ impl Movie {
         if !found_trace {
             return Err(format!("no `{TRACE}` line follows the controller script"));
         }
-        let trace: Vec<String> = lines.map(str::to_owned).collect();
+        // Count borrowed lines before allocating rows. Neither a declared
+        // end nor repeated empty lines should determine the allocation.
+        let rows = lines.clone().count();
         if checkpoint.is_some() && (voice.is_some() || !paks.is_empty() || !disks.is_empty()) {
             return Err("a checkpoint cannot resume a voice unit or Pak or disk changes".into());
         }
-        let script = check_script(&script_text, first_script_line, start, trace.len())?;
+        let script = check_script(&script_text, first_script_line, start, rows)?;
+        let mut trace = Vec::new();
+        for (offset, line) in lines.enumerate() {
+            let index = u64::from(start) + offset as u64;
+            crate::check_trace_line(index, line)
+                .map_err(|problem| format!("trace row {index}: {problem}"))?;
+            trace.push(line.to_owned());
+        }
         check_disks(drive.as_ref(), &disks, trace.len())?;
         check_devices(&devices, voice.as_ref(), &script, &paks)?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
@@ -827,7 +840,6 @@ impl Movie {
         if !presses.is_empty() && cheats.is_none() {
             return Err("`gameshark` lines need `cheat` lines".to_owned());
         }
-        check_rows(start, &trace)?;
         Ok(Self {
             core,
             render,
@@ -1242,15 +1254,6 @@ fn check_paks(paks: &[PakEvent], rows: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn check_rows(start: u32, trace: &[String]) -> Result<(), String> {
-    for (index, row) in trace.iter().enumerate() {
-        let index = u64::from(start) + index as u64;
-        crate::check_trace_line(index, row)
-            .map_err(|problem| format!("trace row {index}: {problem}"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1432,6 +1435,26 @@ mod tests {
         ] {
             assert!(!Movie::parse(&bad).unwrap_err().is_empty(), "{bad}");
         }
+    }
+
+    #[test]
+    fn invalid_trace_rows_are_bounded_before_copying() {
+        let prefix = format!(
+            "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\n{}trace\n",
+            script(2)
+        );
+        let empty = format!("{prefix}{}", "\n".repeat(4096));
+        assert!(
+            Movie::parse(&empty)
+                .unwrap_err()
+                .contains("4096 trace rows")
+        );
+        let long = format!("{prefix}{}\n{}\n", " ".repeat(4096), rows(2)[1]);
+        assert!(
+            Movie::parse(&long)
+                .unwrap_err()
+                .contains("trace row 0: exceeds 256 bytes")
+        );
     }
 
     #[test]

@@ -1482,7 +1482,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         // A refused action can leave the guest unchanged. A busy port
         // cannot defer a replayed change past its recorded boundary.
-        let difference = movie_paks.as_ref().and_then(|expected| {
+        let mut differences = Vec::new();
+        if let Some(expected) = &movie_paks {
             if expected
                 .get(pak_changes.len())
                 .is_some_and(|event| event.request <= index)
@@ -1490,25 +1491,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     .iter()
                     .any(|change| change.outcome != "done")
             {
-                Some("pak")
-            } else if disk_change_reports[disk_start..]
+                differences.push("pak");
+            }
+            if disk_change_reports[disk_start..]
                 .iter()
                 .any(|report| report.problem().is_some())
             {
-                Some("disk")
-            } else if voice
+                differences.push("disk");
+            }
+            if voice
                 .as_mut()
                 .is_some_and(|unit| unit.differs(&session, index == requests - 1))
             {
-                Some("voice")
-            } else {
-                halt_problem.is_some().then_some("halt")
+                differences.push("voice");
             }
-        });
+            if halt_problem.is_some() {
+                differences.push("halt");
+            }
+        }
         let diverged = verifier
             .as_mut()
             .zip(trace_line.as_deref())
-            .is_some_and(|(verifier, line)| verifier.check(index, line, &timing, difference));
+            .is_some_and(|(verifier, line)| verifier.check(index, line, &timing, differences));
         if recorder.is_some() {
             movie_rows.push(trace_line.clone().expect("traced for the movie"));
         }
@@ -2984,6 +2988,18 @@ fn write_movie(
         .ok()?;
     let first = checkpoint.as_ref().map_or(0, |point| point.request);
     let script = recorder.finish(u64::from(first) + rows.len() as u64);
+    // Reject a script and trace that already exceed the file limit
+    // before making a second copy. Check again with every event included.
+    let too_large = || {
+        format!(
+            "--movie-out: the recording exceeds the {MOVIE_READ_LIMIT}-byte movie limit, record fewer requests"
+        )
+    };
+    let trace_bytes = rows.iter().map(|row| row.len() as u64 + 1).sum::<u64>();
+    if script.len() as u64 + trace_bytes > MOVIE_READ_LIMIT {
+        problems.push(too_large());
+        return None;
+    }
     let movie = Movie::new(
         &pinch64_core::snapshot_schema(),
         render.map_or(Render::Off, Render::Scale),
@@ -3009,7 +3025,7 @@ fn write_movie(
     .ok()?;
     let text = movie.to_text();
     if text.len() as u64 > MOVIE_READ_LIMIT {
-        problems.push(format!("--movie-out: the recording exceeds the {MOVIE_READ_LIMIT}-byte movie limit, record fewer requests"));
+        problems.push(too_large());
         return None;
     }
     match write_new_private(path, text.as_bytes()) {

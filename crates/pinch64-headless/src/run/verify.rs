@@ -78,18 +78,17 @@ impl Verifier {
         request: u32,
         actual: &str,
         running: &Timing,
-        movie_difference: Option<&'static str>,
+        mut differences: Vec<&'static str>,
     ) -> bool {
         let timing_differs = self
             .recorded_timing
             .as_ref()
             .is_some_and(|recorded| !recorded.matches_through(request, running));
         // A standalone trace has timing metadata, a movie has guest events.
-        self.trace.check_request(
-            request,
-            actual,
-            timing_differs.then_some("timing").or(movie_difference),
-        )
+        if timing_differs {
+            differences.push("timing");
+        }
+        self.trace.check_request(request, actual, &differences)
     }
 
     pub(super) fn result(&self) -> &'static str {
@@ -169,12 +168,12 @@ mod tests {
             ],
         );
         let timing = Timing::new(Engine::Exact);
-        assert!(!verifier.check(0, &format!("0 {DIGEST} - -"), &timing, None));
+        assert!(!verifier.check(0, &format!("0 {DIGEST} - -"), &timing, Vec::new()));
         assert!(verifier.check(
             1,
             &format!("1 {other} 2x2:{DIGEST} 4:{DIGEST}"),
             &timing,
-            None
+            Vec::new()
         ));
         let json = verifier.json();
         assert_eq!(json["result"], "diverged");

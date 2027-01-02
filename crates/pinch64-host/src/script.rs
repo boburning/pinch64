@@ -310,7 +310,9 @@ impl Script {
             if end.is_some() {
                 return Err(format!("line {}: nothing may follow `end`", index + 1));
             }
-            let fields: Vec<&str> = line.split_whitespace().collect();
+            // Even a boot with four clocked Transfer Paks fits in 43
+            // words. Keep one extra to reject any trailing tokens.
+            let fields: Vec<&str> = line.split_whitespace().take(44).collect();
             if let ["end", field] = fields[..] {
                 let field: u64 = field
                     .parse()
