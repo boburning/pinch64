@@ -2609,6 +2609,13 @@ pub unsafe extern "C" fn retro_run() {
             }
             #[cfg(feature = "rdp")]
             Some(Content::Cartridge(cartridge)) if cartridge.awaiting_context() => {
+                // GET_VARIABLE_UPDATE may only report this change once. Keep
+                // the latest request for the usual slot and SI checks before
+                // the next guest field, without touching the paused machine.
+                if let Some(requested) = updated_paks {
+                    cartridge.pending_paks = requested;
+                    cartridge.report_paks = true;
+                }
                 // The renderer waits for the frontend's next Vulkan context;
                 // the frontend gets dupes, never software frames.
                 hardware = cartridge.hardware_context;
