@@ -72,6 +72,10 @@ impl Machine {
             if to >= owed {
                 return true;
             }
+            if !self.rsp.as_ref().is_some_and(Rsp::goes_ahead) {
+                // It has met the word that the CPU or a device could notice.
+                return false;
+            }
             self.return_rsp();
         }
         if !self.rsp.as_ref().is_some_and(Rsp::goes_ahead) {

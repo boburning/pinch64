@@ -1160,16 +1160,21 @@ impl Machine {
                 self.start_slice(self.cpu.time);
             }
             let progress = if std::mem::take(&mut stopped) && !ended {
-                #[cfg(debug_assertions)]
-                {
-                    let needs_step = match self.burst_fast(request, retired) {
-                        Progress::Used(0) => self.fast_state().slice_end == 0,
+                if cfg!(debug_assertions) {
+                    let now = self.cpu.time.ticks();
+                    let progress = self.burst_fast(request, retired);
+                    let stops = match progress {
+                        Progress::Used(0) => {
+                            self.fast_state().slice_end == 0 || self.rsp_ahead.quiet_ticks(now) > 0
+                        }
                         Progress::Step { .. } => !self.rdp_output_pending(),
                         _ => false,
                     };
-                    assert!(needs_step, "a burst runs the word at {:x}", self.cpu.pc.0);
+                    assert!(stops, "a burst runs the word at {:x}", self.cpu.pc.0);
+                    progress
+                } else {
+                    self.stop_for_step()
                 }
-                self.stop_for_step()
             } else {
                 self.burst_fast(request, retired)
             };
@@ -1329,6 +1334,15 @@ impl Machine {
     fn owes_rsp_word(&self) -> bool {
         let reached = self.fast.as_ref().expect("the fast engine runs").rsp_time;
         2 * self.cpu.time.ticks() >= reached + RSP_WORD
+    }
+
+    /// Whether the word that makes `after` of `status` must first know what
+    /// the RSP has raised by now.
+    fn gate_waits_for_rsp(&self, status: u32, after: u32) -> bool {
+        burst::changes_rcp_gate(status, after)
+            && self.rsp_can_signal()
+            && self.rsp_ahead.quiet_ticks(self.cpu.time.ticks()) == 0
+            && self.owes_rsp_word()
     }
 
     /// Run a burst toward the slice's end.
@@ -1549,9 +1563,10 @@ impl Machine {
         }
     }
 
-    /// Whether the word at the PC needs the exact step in every burst before
-    /// the devices change: one of COP0 that no burst runs, or an access to a
-    /// page that isn't in RDRAM. Saves the burst that would find out.
+    /// Whether no burst can run the word at the PC before the devices change or
+    /// [`Self::stop_for_step`] has looked at it: one of COP0 that no burst runs
+    /// or that waits for the RSP, or an access to a page that isn't in RDRAM.
+    /// Saves the burst that would find out.
     fn needs_step(&self) -> bool {
         let map = self.fast_map.as_ref().expect("a burst ran");
         let Some(word) = map.word(&self.ram, self.cpu.pc.0) else {
@@ -1565,7 +1580,8 @@ impl Machine {
             let cause = cop0.cause(self.rcp_interrupt_requested());
             let now = self.cpu.time.ticks();
             return !burst::only_sets_mask(cop0.status, after, cause)
-                || word == Cop0::ERET && self.yields.ignores_returns_for(now).is_none();
+                || word == Cop0::ERET && self.yields.ignores_returns_for(now).is_none()
+                || self.gate_waits_for_rsp(cop0.status, after);
         }
         match word >> 26 {
             // MFC0 of Count or Status, MTC0 to EPC.
@@ -1593,11 +1609,7 @@ impl Machine {
             .as_ref()
             .and_then(|map| map.word(&self.ram, pc));
         let after = word.and_then(|word| status_after(word, &self.cpu.gpr, status));
-        if after.is_some_and(|after| burst::changes_rcp_gate(status, after))
-            && self.rsp_can_signal()
-            && self.rsp_ahead.quiet_ticks(now) == 0
-            && self.owes_rsp_word()
-        {
+        if after.is_some_and(|after| self.gate_waits_for_rsp(status, after)) {
             if !self.owed_rsp_words_are_quiet() {
                 // End the slice before catching up. If its last RSP word
                 // needs drawing, the retry still has to sample interrupts
