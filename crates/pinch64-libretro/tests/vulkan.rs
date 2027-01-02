@@ -1217,6 +1217,27 @@ fn a_blank_field_clears_the_software_picture() {
 }
 
 #[test]
+fn a_dark_field_after_restore_replaces_the_frontends_image() {
+    let core = Core::load_rom(Some(1), true, &image(Some((8, 0x24))));
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    let early = serialize();
+    let frames = core.run(16);
+    assert!(frames.contains(&Frame::Hardware(640, 240)));
+    assert_eq!(frames.last(), Some(&Frame::Hardware(320, 240)));
+    let dark = serialize();
+
+    assert!(unserialize(&early));
+    assert!(core.run(4).contains(&Frame::Hardware(640, 240)));
+    assert!(unserialize(&dark));
+    frontend().images.clear();
+    assert_eq!(core.run(1), [Frame::Hardware(320, 240)]);
+    assert_eq!(frontend().images.len(), 1);
+    instance.destroy_context();
+}
+
+#[test]
 fn presentations_wait_for_the_current_sparse_sync_index() {
     const INITIAL_MASK: u32 = (1 << 3) | (1 << 11) | (1 << 17) | (1 << 29);
     const CHANGED_MASK: u32 = (1 << 5) | (1 << 11) | (1 << 31);

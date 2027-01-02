@@ -87,6 +87,34 @@ struct p64_rdp
 	// noise, so equal sources scan out as equal pixels.
 	bool vi_gamma_dither = true;
 
+	// Clear once on the frontend's graphics queue. No staging allocation
+	// or host mapping is needed, and every sync slot can share the image.
+	bool prepare_black_image()
+	{
+		if (black_image)
+			return true;
+		auto info = Vulkan::ImageCreateInfo::immutable_2d_image(320, 240, VK_FORMAT_R8G8B8A8_UNORM);
+		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+		info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		auto image = device.create_image(info);
+		if (!image)
+			return false;
+		auto cmd = device.request_command_buffer();
+		if (!cmd)
+			return false;
+		cmd->image_barrier(*image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+		VkClearValue black = {};
+		black.color.float32[3] = 1.0f;
+		cmd->clear_image(*image, black);
+		cmd->image_barrier(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+		                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		device.submit(cmd);
+		black_image = std::move(image);
+		return true;
+	}
+
 	// The upstream defaults, less what the host switched off.
 	RDP::ScanoutOptions scanout_options() const
 	{
@@ -1384,19 +1412,10 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 			return P64_RDP_INTERNAL_ERROR;
 		// A frontend can still be displaying a picture from before a reset
 		// or restore. A dark field must replace it, even on a fresh device.
-		// Share one immutable image across fields and frontend sync slots.
 		if (!rdp->latest_image && rdp->frontend)
 		{
-			if (!rdp->black_image)
-			{
-				auto info = Vulkan::ImageCreateInfo::immutable_2d_image(320, 240, VK_FORMAT_R8G8B8A8_UNORM);
-				info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-				std::vector<uint32_t> black(info.width * info.height, 0xff000000u);
-				Vulkan::ImageInitialData initial{black.data(), 0, 0};
-				rdp->black_image = rdp->device.create_image(info, &initial);
-				if (!rdp->black_image)
-					return P64_RDP_ALLOCATION_FAILED;
-			}
+			if (!rdp->prepare_black_image())
+				return P64_RDP_ALLOCATION_FAILED;
 			rdp->latest_image = rdp->black_image;
 		}
 		// Submit now: the frontend's own work that samples the image follows

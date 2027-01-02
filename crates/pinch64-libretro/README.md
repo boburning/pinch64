@@ -8,20 +8,23 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 ## Install the cartridge core in RetroArch
 
 **Upgrading from Preview 25 or earlier?** This build [can't load those
-cartridge states](#states-from-another-version). If your progress is only
-in a state, open it with the old core and save in the game first.
+cartridge states](#states-from-another-version). Carry progress over with
+an in-game save.
 
-1. In RetroArch's saving settings, turn off automatic state loading and
-   saving (**Auto Load State** and **Auto Save State** in RetroArch 1.20).
-   Close the game normally and quit RetroArch. Back up the old core, saves
-   and states together.
-2. Replace the core and its info file. Start the game from power-on and
-   check your progress through the game's own load screen. If you saved
-   on a Controller Pak, check that the card is connected on the same port.
-3. [Check save protection for that game](#protect-saves-from-state-loads).
+1. With RetroArch closed, back up the old core, saves and states together.
+   Before opening a game, turn off automatic state loading and saving in
+   RetroArch's saving settings (**Auto Load State** and **Auto Save State**
+   in RetroArch 1.20).
+2. If your progress is only in a state, work on a copy of the backup.
+   Use the matching old core to load that state, save in the game and
+   close the game normally. [Check save protection and the instructions
+   for intentional rollback](#protect-saves-from-state-loads) first.
    RetroArch can keep an earlier **allow rollback** choice across updates.
-   Keep the old states separate before making new ones or turning automatic
-   saving and loading back on.
+3. Quit RetroArch. Replace the core and its info file. Keep the old states
+   separate. If you recovered a save in step 2, use that save. Start the
+   game from power-on and check your progress in the game. If you used a
+   Controller Pak, check that the card is connected on the same port.
+   Confirm save protection is enabled before using new states.
 
 On x86-64, versions after Preview 23 run games on the [fast engine](#engine)
 unless you choose otherwise. Earlier ones had only the accurate one.
