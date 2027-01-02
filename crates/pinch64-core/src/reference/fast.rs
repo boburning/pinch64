@@ -606,6 +606,9 @@ enum Progress {
     /// How much of the request's budget it used: the retired instructions, or
     /// the ticks that the CPU waited.
     Used(u64),
+    /// It retired this many instructions. Until the devices change, any
+    /// burst would leave the word at the PC to an exact step.
+    Stopped(u64),
     /// Nothing: the word at the PC needs an exact step. Whether that step is
     /// [`cpu_local`], and whether it is an ERET.
     Step { local: bool, returns: bool },
@@ -1035,6 +1038,8 @@ impl Machine {
             event_at: None,
             ..*request
         };
+        // A burst has stopped at a word of the exact step, and nothing since.
+        let mut stopped = false;
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -1071,9 +1076,28 @@ impl Machine {
                 }
                 self.start_slice(self.cpu.time);
             }
-            let (local, returns) = match self.burst_fast(request, retired) {
+            let progress = if std::mem::take(&mut stopped) && !ended {
+                #[cfg(debug_assertions)]
+                {
+                    let needs_step = match self.burst_fast(request, retired) {
+                        Progress::Used(0) => self.fast_state().slice_end == 0,
+                        Progress::Step { .. } => !self.rdp_output_pending(),
+                        _ => false,
+                    };
+                    assert!(needs_step, "a burst runs the word at {:x}", self.cpu.pc.0);
+                }
+                self.stop_for_step()
+            } else {
+                self.burst_fast(request, retired)
+            };
+            let (local, returns) = match progress {
                 Progress::Used(count) => {
                     retired += count;
+                    continue;
+                }
+                Progress::Stopped(count) => {
+                    retired += count;
+                    stopped = true;
                     continue;
                 }
                 Progress::Step { local, returns } => (local, returns),
@@ -1207,6 +1231,17 @@ impl Machine {
             && self.rdram_map().is_identity(self.ram.len())
     }
 
+    /// Whether the RSP runs and the guest would see an interrupt of it or the
+    /// RDP.
+    fn rsp_can_signal(&self) -> bool {
+        self.rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+            && self.mi.as_ref().is_some_and(|mi| {
+                mi.interrupt_requested(MipsInterface::SP_INTERRUPT | MipsInterface::DP_INTERRUPT)
+            })
+    }
+
     /// Run a burst toward the slice's end.
     fn burst_fast(&mut self, request: &RunRequest, retired: u64) -> Progress {
         if !self.can_burst() {
@@ -1221,10 +1256,7 @@ impl Machine {
             .rsp
             .as_ref()
             .is_some_and(crate::rsp::Rsp::cpu_clock_active);
-        let mut rsp_can_signal = rsp_runs
-            && self.mi.as_ref().is_some_and(|mi| {
-                mi.interrupt_requested(MipsInterface::SP_INTERRUPT | MipsInterface::DP_INTERRUPT)
-            });
+        let mut rsp_can_signal = self.rsp_can_signal();
         let pc = self.cpu.pc.0;
         let now = self.cpu.time.ticks();
         // A burst can end one instruction late, after a delay slot.
@@ -1405,40 +1437,77 @@ impl Machine {
                 // end while the video output is off.
                 Progress::Used((end - now).min(budget))
             }
-            End::Step if count == 0 => {
-                let word = self
-                    .fast_map
-                    .as_ref()
-                    .and_then(|map| map.word(&self.ram, pc));
-                if rsp_can_signal
-                    && 2 * now - self.fast_state().rsp_time >= RSP_WORD
-                    && word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
-                    && !self.owed_rsp_words_are_quiet()
-                {
-                    // End the slice before catching up. If its last RSP word
-                    // needs drawing, the retry still has to sample interrupts
-                    // even though the RSP now owes no whole word.
-                    self.fast_state().slice_end = 0;
-                    return Progress::Used(0);
-                }
-                let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
-                let fast = self.fast_state();
-                if !local && fast.posts as usize == POSTED {
-                    // Perhaps only the full list refused this word. A step now
-                    // would sync first, which empties the list. If the word
-                    // then had to wait for drawing, a burst would run it after
-                    // that, so the host would decide which of them does.
-                    fast.slice_end = 0;
-                    return Progress::Used(0);
-                }
-                let repeats = word.is_some_and(|word| yields::repeats(word, &self.cpu.gpr));
-                self.yields.broken |= !repeats || !self.holds_code(pc);
-                Progress::Step {
-                    local,
-                    returns: word == Some(Cop0::ERET),
-                }
-            }
+            End::Step if count == 0 => self.stop_for_step(),
+            End::Step if self.needs_step() => Progress::Stopped(count),
             _ => Progress::Used(count),
+        }
+    }
+
+    /// Whether the word at the PC needs the exact step in every burst before
+    /// the devices change: one of COP0 that no burst runs, or an access to a
+    /// page that isn't in RDRAM. Saves the burst that would find out.
+    fn needs_step(&self) -> bool {
+        let map = self.fast_map.as_ref().expect("a burst ran");
+        let Some(word) = map.word(&self.ram, self.cpu.pc.0) else {
+            return false;
+        };
+        if self.cpu.delay_slot.is_some() {
+            return false;
+        }
+        match word >> 26 {
+            0x10 if word & 0xffe0_ffff == 0x4080_6000 => {
+                let cop0 = self.cop0.as_ref().expect("checked");
+                let value = self.cpu.gpr[(word >> 16 & 31) as usize] as u32;
+                let cause = cop0.cause(self.rcp_interrupt_requested());
+                !burst::only_sets_mask(cop0.status, value, cause)
+            }
+            // MFC0 of Status.
+            0x10 => word & 0xffe0_ffff != 0x4000_6000,
+            0x20..=0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
+                let base = self.cpu.gpr[(word >> 21 & 31) as usize];
+                let address = base.wrapping_add(word as i16 as u64) as u32;
+                let flags = NO_READ | NO_WRITE | UNFILLED | GUARD_READ | GUARD_WRITE;
+                map.entries[(address >> 12) as usize] & flags == NO_READ | NO_WRITE
+            }
+            _ => false,
+        }
+    }
+
+    /// The burst at the PC can't run the word there.
+    fn stop_for_step(&mut self) -> Progress {
+        let (now, pc) = (self.cpu.time.ticks(), self.cpu.pc.0);
+        let status = self.cop0.as_ref().expect("checked").status;
+        let word = self
+            .fast_map
+            .as_ref()
+            .and_then(|map| map.word(&self.ram, pc));
+        if word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
+            && self.rsp_can_signal()
+            && self.rsp_ahead.quiet_ticks(now) == 0
+            && 2 * now - self.fast_state().rsp_time >= RSP_WORD
+            && !self.owed_rsp_words_are_quiet()
+        {
+            // End the slice before catching up. If its last RSP word
+            // needs drawing, the retry still has to sample interrupts
+            // even though the RSP now owes no whole word.
+            self.fast_state().slice_end = 0;
+            return Progress::Used(0);
+        }
+        let local = word.is_some_and(|word| cpu_local(word, &self.cpu.gpr));
+        let fast = self.fast_state();
+        if !local && fast.posts as usize == POSTED {
+            // Perhaps only the full list refused this word. A step now
+            // would sync first, which empties the list. If the word
+            // then had to wait for drawing, a burst would run it after
+            // that, so the host would decide which of them does.
+            fast.slice_end = 0;
+            return Progress::Used(0);
+        }
+        let repeats = word.is_some_and(|word| yields::repeats(word, &self.cpu.gpr));
+        self.yields.broken |= !repeats || !self.holds_code(pc);
+        Progress::Step {
+            local,
+            returns: word == Some(Cop0::ERET),
         }
     }
 

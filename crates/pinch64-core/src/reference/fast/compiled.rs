@@ -15,8 +15,8 @@
 
 use super::burst::{NO_READ, PAGES};
 use pinch64_native::cpu::{Code, Function, reach};
-use std::collections::BTreeMap;
-use std::hash::{BuildHasher, RandomState};
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use worker::{Job, Worker};
 
 #[cfg(test)]
@@ -125,6 +125,26 @@ fn way(pc: u32) -> usize {
     (pc >> 2 ^ pc >> 15) as usize % WAYS
 }
 
+/// Hashes an address in the same way in each run, so that training counts stay
+/// the same.
+#[derive(Default)]
+struct Spread(u64);
+
+impl Hasher for Spread {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("addresses are u32");
+    }
+
+    fn write_u32(&mut self, address: u32) {
+        self.0 = u64::from(address).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table uses the lowest bits, which the product mixes least.
+        self.0.rotate_left(32)
+    }
+}
+
 /// Compiled functions of one machine, whose machine code is in a [`Code`].
 pub(crate) struct Compiled {
     mode: CpuCompilation,
@@ -135,8 +155,7 @@ pub(crate) struct Compiled {
     /// Where control can enter a function in KSEG0, by the physical word, or
     /// at another address: a place in `chain`, plus one.
     entries: Box<[u32]>,
-    // Random table probes in this map and asked would change training counts.
-    mapped: BTreeMap<u32, u32>,
+    mapped: HashMap<u32, u32, BuildHasherDefault<Spread>>,
     /// A part and the next place for the same address. Longer parts are first.
     chain: Vec<(u32, u32)>,
     ways: Box<[Way]>,
@@ -162,6 +181,7 @@ pub(crate) struct Compiled {
     /// A bit for each word that was called, by its address without the top.
     called: Box<[u64]>,
     /// Hashes of what was asked for, by its start.
+    // Random table probes here would change training counts.
     asked: BTreeMap<u32, Vec<u64>>,
     hasher: RandomState,
     worker: Worker,
@@ -179,7 +199,7 @@ impl Compiled {
             most_code: MOST_CODE,
             parts: Vec::new(),
             entries: vec![0; ram_bytes / 4].into(),
-            mapped: BTreeMap::new(),
+            mapped: HashMap::default(),
             chain: Vec::new(),
             ways: vec![EMPTY; WAYS].into(),
             generation: 1,
