@@ -78,6 +78,9 @@ struct p64_rdp
 	// The latest scanout that was not waited for reads RDRAM until this
 	// signals. Neither the processor's idle nor a frame rotation waits for it.
 	Vulkan::Fence pending_scanout;
+	// The scaled copy of the last hidden RDRAM the host wrote, which reads
+	// that memory. The processor's idle does not wait for it.
+	Vulkan::Fence pending_hidden_copy;
 	// Test hook: the next wait for `pending_scanout` reports a lost device.
 	bool fail_pending_scanout = false;
 	bool count_host_blocks = false;
@@ -146,6 +149,10 @@ struct p64_rdp
 			processor->arm_host_block_after_idle();
 			processor_work_pending = false;
 		}
+		// Later passes follow it on its queue, so it is done if they are.
+		if (pending_hidden_copy && !pending_hidden_copy->wait_timeout(UINT64_MAX))
+			return false;
+		pending_hidden_copy.reset();
 		return true;
 	}
 
@@ -350,6 +357,7 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
 	bool ok = rdp->finish_pending_scanout();
 	rdp->pending_scanout.reset();
+	rdp->pending_hidden_copy.reset();
 	if (rdp->processor)
 	{
 		rdp->processor->invalidate_host_block_retirement();
@@ -1013,11 +1021,14 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 	}
 }
 
-extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size)
+extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const p64_rdp_hidden_span *spans, size_t count)
 {
-	if (!rdp || (!in && size) || offset > rdp->hidden_rdram_size || size > rdp->hidden_rdram_size - offset ||
-	    rdp->host_access)
+	if (!rdp || (!spans && count) || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
+	for (size_t i = 0; i < count; i++)
+		if ((!spans[i].in && spans[i].size) || spans[i].offset > rdp->hidden_rdram_size ||
+		    spans[i].size > rdp->hidden_rdram_size - spans[i].offset)
+			return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
 		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
@@ -1030,17 +1041,20 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 			return P64_RDP_INTERNAL_ERROR;
 		// Keep further commands blocked if the host bytes cannot be published.
 		rdp->host_access = true;
-		if (size)
-			std::copy_n(in, size, hidden + offset);
+		for (size_t i = 0; i < count; i++)
+			std::copy_n(spans[i].in, spans[i].size, hidden + spans[i].offset);
 		if (!rdp->processor->end_write_hidden_rdram())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;
 		// Upstream refreshes the scaled copy only where a color or depth
 		// word changed. Publish hidden-only changes to it as well.
-		if (rdp->scale > 1 && size)
+		if (rdp->scale > 1)
 		{
-			rdp->processor_work_pending = true;
-			rdp->processor->refresh_upscaled_hidden_rdram(offset, size);
+			std::vector<VkBufferCopy> copies;
+			for (size_t i = 0; i < count; i++)
+				if (spans[i].size)
+					copies.push_back({ spans[i].offset, spans[i].offset, spans[i].size });
+			rdp->pending_hidden_copy = rdp->processor->refresh_upscaled_hidden_rdram(copies);
 		}
 		return P64_RDP_OK;
 	}

@@ -299,10 +299,17 @@ int p64_rdp_end_host_access(p64_rdp *rdp);
 // coverage/"9th bit" data per RDRAM halfword in upstream's representation)
 // after a full wait. The range must lie within hidden RDRAM.
 int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size);
-// Replaces `size` values of hidden RDRAM from value `offset`, in the same
-// representation, after a full wait. The range must lie within hidden RDRAM.
-// A failed flush leaves the renderer closed to commands until destruction.
-int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size);
+// `size` values of hidden RDRAM from value `offset`, in the same representation.
+typedef struct
+{
+	size_t offset;
+	const uint8_t *in;
+	size_t size;
+} p64_rdp_hidden_span;
+// Replaces the values of every span after one full wait. Each span must lie
+// within hidden RDRAM and overlap no other. A failed flush leaves the
+// renderer closed to commands until destruction.
+int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const p64_rdp_hidden_span *spans, size_t count);
 
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.
 int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);

@@ -20,6 +20,13 @@ pub(crate) struct Rdp {
 }
 
 #[repr(C)]
+pub(crate) struct HiddenSpan {
+    pub(crate) offset: usize,
+    pub(crate) input: *const u8,
+    pub(crate) size: usize,
+}
+
+#[repr(C)]
 pub(crate) struct PendingScanout {
     _opaque: [u8; 0],
 }
@@ -356,9 +363,8 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_write_hidden_rdram(
         rdp: *mut Rdp,
-        offset: usize,
-        input: *const u8,
-        size: usize,
+        spans: *const HiddenSpan,
+        count: usize,
     ) -> i32;
     pub(crate) fn p64_rdp_read_tmem(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
     pub(crate) fn p64_rdp_host_tile_stats(
