@@ -812,9 +812,9 @@ see while you go back with rewind to before the change.
 With **Wider 3D view** on, **Keep scores and menus in shape for this game**
 appears below it. This second choice starts **Off**. Try it if scores, menus
 or title pictures look stretched. Some games look worse or run slower. Small
-letters can lose strokes and parts of a picture can move apart. Games can
-read their own pictures back, so turn it off if play changes. Some pictures
-stay wide. Just after you load a state, others are wide for a moment.
+letters can lose strokes and parts of a picture can move apart. Some pictures
+stay wide. After you load a state or turn on the correction, a score or menu
+can look wide for a while before it returns to shape.
 
 Turning off **Wider 3D view** also stops the correction. The game remembers
 your choice for next time. Both choices apply from the next field, including
@@ -839,12 +839,21 @@ found 17 of the 24 better on a 16:9 screen than with black bars, five no differe
 and two worse. Of the six without a 3D scene, one looked worse and none better. An
 earlier build, tried on 40 other games, left five unchanged.
 
-Unlike the other picture settings, it changes what the game draws and can change
-its timing a little. Saves and states work with it on or off, but a state keeps
-the picture it was saved with until the game draws the next one. **Play with
-another player** never uses it. Several players on this computer can. If the
-wider view setting is damaged or from a newer version, the row resets it and
-the old file is kept.
+Both choices can affect play. With **Wider 3D view**, drawing more of a scene
+can change when the game reads a button or plays a sound. **Keep scores and
+menus in shape** changes pixels in the game’s own memory. If the game reads
+those pixels back, it can get a different answer.
+
+Turning a choice off can’t undo what the game has already done. If play
+changes, turn it off. If you can still load a state from before you turned
+it on, try that part again. A state keeps the pixels the game drew,
+so you may see the old picture again when play resumes. To compare from the
+beginning, choose your settings before restarting. Restarting loses unsaved
+play.
+
+Saves and states work with either choice. Players sharing this computer
+can use both choices together. If the wider view setting is damaged or from
+a newer version, the row resets it and the old file is kept.
 
 The other picture settings don't change what the game does or its own
 filtering. Screenshots have the resolution that the game is drawn at and the
@@ -1088,9 +1097,10 @@ keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 
 While the game is paused, **Picture…** changes how this computer alone draws
-it. The page has the choices of the [pause menu](#controls) of a game alone,
-also for this game only, except **Game resolution**: a game together is always
-drawn at its original one. The page closes when someone goes on with the game,
+it. You can use the [picture settings](#controls) for all games or just this
+one. **Game resolution** and both [wider view choices](#wider-3d-view) are
+unavailable. Everyone plays at the original resolution with the original view.
+The page closes when someone goes on with the game,
 and when the menu has news, such as a lost connection. **Text size** is for this
 computer alone too.
 
