@@ -365,11 +365,11 @@ fn sp_merge_stores_drive_whole_words_in_both_banks() {
                 m.cpu.gpr[9] = 0x1122_3344_5566_7788;
                 install(&mut m, bank, &[KEEP as u32; 2]);
                 // Store through t0, then LWU both words into v0 and v1.
-                for (dst, word) in
-                    m.ram[0x1000..]
-                        .chunks_exact_mut(4)
-                        .zip([store, 0x9d02_0000u32, 0x9d03_0004])
-                {
+                for (dst, word) in m.ram[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip([
+                    store,
+                    0x9d02_0000u32,
+                    0x9d03_0004,
+                ]) {
                     dst.copy_from_slice(&word.to_be_bytes());
                 }
                 m.set_engine(engine);
