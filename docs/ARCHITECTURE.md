@@ -946,11 +946,19 @@ cartridge is
 [like LH and LB](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cart_memory/mod.rs)
 and measures SWL and SWR as
 [one word on the bus](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs).
-Partial stores to these targets and the start of LWR are inferred from those
-and the narrow accesses. Pinned ares reads the aligned word for LWL, so it
+[Accu64 PRL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#pi-cpu-rom-read-starting-halfword)
+confirms both load starts through console data and the drained PI cursor.
+Partial stores to these targets remain inferred. Pinned ares reads the aligned word for LWL, so it
 differs at offsets 2 and 3. With MI Repeat armed, uncached SWL and SWR
-outside RDRAM still stop. LDL, LDR, SDL and SDR keep the existing
-unsupported boundary outside RAM. Cached merge loads see the selected
+outside RDRAM still stop. Uncached SDL and SDR also reach SP local memory
+with ordinary MI settings. [Accu64 SLL1](https://github.com/rcombs/Accu64/blob/6de3fc7511084fd127b86cdab82bec756b157ea3/docs/qualification/memory-map.md#sll1-cpu-store-lanes-in-halted-sp-memory)
+observed both banks through direct and uncached TLB aliases on a halted SP.
+A full mask behaves like SD and preserves the second word. A partial mask
+writes the whole shifted word at each selected address, including both
+words for SDL offsets 1–3 and SDR offsets 4–6. The model reuses ordinary
+word stores at one retirement. The probe does not resolve individual
+beat timing or races with a running RSP. Other SDL/SDR targets outside
+RAM and LDL/LDR outside RAM remain unsupported. Cached merge loads see the selected
 bytes from the data cache. Cached stores merge into the selected line and
 mark it dirty. Uncached RDRAM sees the prior bytes until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)

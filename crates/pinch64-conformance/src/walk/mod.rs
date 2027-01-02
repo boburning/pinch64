@@ -22,7 +22,7 @@ use std::{
 };
 
 const REPOSITORY: &str = "https://github.com/thelemmy/nemu64-test";
-const REVISION: &str = "2084333b19399632d9f33a734b3c053392d60b65";
+const REVISION: &str = "7c07e811515105a83688a9f2c602681a8bdd17fe";
 const ROM: &str = "target/mips-nintendo64-none/release/n64-systemtest.z64";
 const PATCH: &str = "conformance/nemu64-test/skip.patch";
 type Skips = BTreeMap<String, String>;

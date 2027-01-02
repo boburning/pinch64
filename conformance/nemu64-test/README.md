@@ -56,16 +56,16 @@ output and paraLLEl-RDP.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
-git -C /tmp/nemu64-test checkout 2084333b19399632d9f33a734b3c053392d60b65
+git -C /tmp/nemu64-test checkout 7c07e811515105a83688a9f2c602681a8bdd17fe
 (cd /tmp/nemu64-test && rustup toolchain install --no-self-update)
-cargo build --locked --release -p pinch64-headless --features rdp
+cargo build --locked --release -p pinch64-headless --features rdp,native-rsp,compiled-cpu
 cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-reference \
     --engine reference --pinch64-source "$(git rev-parse HEAD)"
 cargo xtask conformance walk /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-fast \
     --engine fast --pinch64-source "$(git rev-parse HEAD)"
 ```
 
-The pinned [Cargo features](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/Cargo.toml#L6-L25)
+The pinned [Cargo features](https://github.com/thelemmy/nemu64-test/blob/7c07e811515105a83688a9f2c602681a8bdd17fe/Cargo.toml#L6-L25)
 default to Base. Omitting `--level` keeps that build. For separate Exact
 walks use the same pinned checkout and executable, one walk at a time
 (the guest builds share an output path).
@@ -81,8 +81,7 @@ These builds use `--no-default-features --features timing` or
 `--no-default-features --features cycle`. Adding a feature alone also runs
 Base. New walks bind `identity.options.level` to the build and reject
 a missing, different or additional summary category. Compare records only
-within a level. Both historical records identify Base in their ROM
-`summary` and predate the level option. Start fresh for a different level.
+within a level. The historical Timing and Cycle records use `2084333`. Start fresh for a different level.
 
 Omitting `--engine` selects `reference` (Exact). Only `fast` passes `--fast`
 to the headless executable. Check `identity.options.engine` before comparing
@@ -94,12 +93,28 @@ executable, not a forwarding script whose digest cannot identify its target.
 Bare executable names refer to files in the current directory, not `PATH`.
 Supply the commit only for a binary built from that revision.
 
+The ordinary Fast walk leaves CPU compilation off. For a player-path
+comparison, repeat both runs on the same built Base ROM before changing
+levels. Require native RSP calls and check Fast CPU instructions in the
+reports. Compare each IS-Viewer output and field sequence with its walk.
+
+```sh
+rom=/tmp/nemu64-test/target/mips-nintendo64-none/release/n64-systemtest.z64
+for engine in reference fast; do
+    set --
+    if [ "$engine" = fast ]; then set -- --fast --compile-cpu on; fi
+    PINCH64_NATIVE_RSP=1 target/release/pinch64 cartridge run "$rom" \
+        --fields 6000 --expansion-pak --is-viewer --until-output "Finished in" \
+        --render --require-rsp-segment --format json "$@" >"/tmp/native-$engine.json"
+done
+```
+
 ### Diagnose a guest stop
 
 Without the hook a missing summary ends the run with an error, the last
 report and text, no attributed skip and no new baseline. The pinned
-[runner](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mod.rs#L717-L720)
-sends each progress line in three pieces. Its [IS-Viewer writer](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/isviewer.rs#L44-L50)
+[runner](https://github.com/thelemmy/nemu64-test/blob/7c07e811515105a83688a9f2c602681a8bdd17fe/src/tests/mod.rs#L717-L720)
+sends each progress line in three pieces. Its [IS-Viewer writer](https://github.com/thelemmy/nemu64-test/blob/7c07e811515105a83688a9f2c602681a8bdd17fe/src/isviewer.rs#L44-L50)
 waits **before** the length store. The last piece can still be in flight at
 a stop, so the last complete line may describe an earlier test.
 
@@ -108,7 +123,7 @@ directory. To walk past a reproducible blocker, use a separate patched
 checkout and output directory. Keep the original report for comparison.
 
 ```sh
-git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 2084333b19399632d9f33a734b3c053392d60b65
+git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 7c07e811515105a83688a9f2c602681a8bdd17fe
 git -C /tmp/nemu64-diagnostic apply "$PWD/conformance/nemu64-test/skip.patch"
 cargo xtask conformance walk /tmp/nemu64-diagnostic target/release/pinch64 /tmp/nemu64-stops \
     --pinch64-source "$(git rev-parse HEAD)"
@@ -183,7 +198,7 @@ The walker checks each round against the headless report before publishing
 a report, skip decision or baseline. Reference requires Exact throughout.
 Fast requires the Fast request and engine marker, an Exact boot and a switch
 to the requested profile during the run. New records retain the report's
-`timing` in `observed`. The historical reference record predates this field.
+`timing` in `observed`.
 
 New baseline v2 records contain `identity` and `observed`. Executable SHA-256
 identifies the staged build. `--pinch64-source FULL_COMMIT` may associate the
@@ -245,7 +260,7 @@ earlier rounds and therefore omits their annotations.
 ### Timing and Cycle on Reference
 
 Pinch64 `61f71608a14bf22e14cc8484b8f9a0b2af858d48` ran the unmodified
-pin on Linux x86-64 with lavapipe, Expansion Pak and Exact v1 throughout.
+`2084333` on Linux x86-64 with lavapipe, Expansion Pak and Exact v1 throughout.
 Both walks finished in one round without skips. Positions below are
 one-based within each record.
 
@@ -316,24 +331,28 @@ cannot establish a console value.
 ### Fast and Reference on the same build
 
 On Linux x86-64 with lavapipe, Pinch64
-`dcd5f5cb2d24d929437856e981319907bd1a240b` ran the unmodified pin twice.
-Both runs used the ROM SHA-256 in [the Fast record](baseline-fast.json).
-The source fingerprint matches the historical Reference run below, though
-the rebuilt ROM digest differs. All 1,121 names and occurrences agree in
-order, including seven repeats. Neither run blocked.
+`457089f189e41cf5d539d141c49d020eae669136` ran the unmodified
+`7c07e811` Base ROM with an Expansion Pak. The two records agree on
+ROM digest and all 1,120 names in order. Neither walk skipped a test.
 
-| Engine | Requests | Entries passed | Failed checks out of 4,742 | Host wall time |
-| --- | ---: | ---: | ---: | ---: |
-| Reference (Exact v1) | 623 | 1,121 | 0 | 41 s |
-| Fast v4 | 611 | 1,042 | 162 | 92 s |
+| Engine | Requests | Entries passed | Failed checks out of 4,773 |
+| --- | ---: | ---: | ---: |
+| Reference (Exact v1) | 667 | 1,120 | 0 |
+| Fast v7 | 653 | 1,041 | 162 |
 
-The fresh Reference `tests` array matches [the original](baseline.json)
-exactly. Fast switched from Exact at tick 5,957,528 in request 0.
-These single walks used warm builds. Fast overlapped other builds and ran
-first with a cold shader cache. Use the times to budget a manual paired walk
-for engine changes or release qualification. Keep PR checks on the fixtures
-and checked-in records. Cold guest and RDP headless builds took another
-4m22s and 5m11s respectively while running concurrently.
+Fast switched from Exact at tick 5,957,528 in request 0. The separate
+native runs above made 604,103 and 389,854 RSP segment calls respectively.
+Fast executed 242,244,411 compiled CPU instructions. Each engine reproduced
+its walk's IS-Viewer output and fields. These counts describe one run.
+
+Compared with [the previous records](https://github.com/boburning/pinch64/tree/457089f189e41cf5d539d141c49d020eae669136/conformance/nemu64-test),
+upstream dropped duplicate software interrupt and VRSQL registrations,
+disambiguated names and added 33 signed DIV cases at entry 394.
+Those expectations derive from Accu64's revision 2.2 model. Entries
+998–1,001 now check all four reciprocal high outputs instead of storing
+one twice and missing the last. Both engines pass those entries. No
+new per-case console capture is implied. The same 79 Fast tests fail.
+Seven failure reports differ in cache tag values.
 
 #### All 79 differing entries
 
@@ -346,17 +365,17 @@ memory. Those records cannot supply separate stale bytes or arbitrary tags.
 
 | Positions | Why the ROM fails on Fast |
 | --- | --- |
-| 411–425, 512–513, 517 | Cached and uncached aliases see stores immediately. The ROM expects stale bytes or RAM unchanged until writeback, including both occurrences of the index writeback test. |
-| 426–430, 437, 456, 504–506, 514–515 | Index Load Tag reconstructs TagLo from a present line or returns zero. Dropping a line loses its physical tag. Index Store Tag drops the line even when the ROM installs a valid tag. The data record reports a held line as dirty. |
-| 431, 433–434, 436, 439–442 | Create Dirty Exclusive, manual tag changes and invalidation cannot retain, move or redirect dirty bytes independently of RAM. |
-| 443–445, 453–455, 508 | Modified instructions are visible before the expected invalidation or fill, including a write within a block. |
-| 457, 510 | Instruction hit writeback has no older instruction bytes to copy back over RAM. |
-| 544–548, 550–551, 558–563 | All 96 parameter failures compare FCSR. The only missing fields are the Inexact flag and cause, which burst arithmetic omits. |
-| 580–591 | The randomized hashes include FCSR as well as the result. See the diagnostic below. |
+| 412–426, 513–514, 518 | Cached and uncached aliases see stores immediately. The ROM expects stale bytes or RAM unchanged until writeback, including both occurrences of the index writeback test. |
+| 427–431, 438, 457, 505–507, 515–516 | Index Load Tag reconstructs TagLo from a present line or returns zero. Dropping a line loses its physical tag. Index Store Tag drops the line even when the ROM installs a valid tag. The data record reports a held line as dirty. |
+| 432, 434–435, 437, 440–443 | Create Dirty Exclusive, manual tag changes and invalidation cannot retain, move or redirect dirty bytes independently of RAM. |
+| 444–446, 454–456, 509 | Modified instructions are visible before the expected invalidation or fill, including a write within a block. |
+| 458, 511 | Instruction hit writeback has no older instruction bytes to copy back over RAM. |
+| 545–549, 551–552, 559–564 | All 96 parameter failures compare FCSR. The only missing fields are the Inexact flag and cause, which burst arithmetic omits. |
+| 581–592 | The randomized hashes include FCSR as well as the result. See the diagnostic below. |
 | 749, 751, 756–759 | The cached stores already reached RAM before MI Repeat was armed. No subsequent dirty writeback reaches MI to consume Repeat on eviction or a CACHE operation, so bit 7 stays set across the count and wrap cases. |
 | 763 | The [failed SC probe](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/mi/repeat.rs#L2296-L2311) passes its SC status and armed Repeat checks. Its earlier cached store already exposed byte `0x11` over sentinel `0x5a`. |
 
-To isolate the 12 hashes, a separate diagnostic checkout changed only
+On the earlier `2084333` pin, a separate diagnostic isolated the 12 hashes by changing only
 [the FCSR hash input](https://github.com/thelemmy/nemu64-test/blob/2084333b19399632d9f33a734b3c053392d60b65/src/tests/cop1/randomized.rs#L63-L64)
 to `(result_fcsr.raw_value() & !0x1004) as u64`, masking bits 2 and 12.
 Both engines ran that ROM (SHA-256
@@ -368,7 +387,7 @@ baseline.
 
 ### Historical Reference run
 
-The checked-in Reference walk ran the unmodified ROM on `main` at
+The earlier Reference walk ran the unmodified `2084333` ROM on `main` at
 `20d3cd8daa4e8a21c905bf235d7346dd4ea7f1a7`, on Linux x86_64 with lavapipe
 and the reference engine. The record is v2 and carries the run identity.
 
@@ -402,7 +421,7 @@ failure messages that the ROM printed. Their expectations come from nemu64-test,
 [n64-systemtest](https://github.com/lemmy-64/n64-systemtest/blob/196f5421173220eb2f63a7a99c64795dc0ea0698/README.md)
 directs users to nemu64-test. The two histories share
 [65abf15](https://github.com/thelemmy/nemu64-test/commit/65abf1591637174554495517242ca7ff29181955).
-The [pinned revision](https://github.com/thelemmy/nemu64-test/commit/2084333b19399632d9f33a734b3c053392d60b65)
+The [pinned revision](https://github.com/thelemmy/nemu64-test/commit/7c07e811515105a83688a9f2c602681a8bdd17fe)
 includes later work such as the [COP0 move timings](https://github.com/thelemmy/nemu64-test/blob/69a7a1415ccdb607f1b58b1cd73f1b44bf608c57/src/tests/timing/mod.rs#L403-L423).
 The original suite was developed against hardware. Console verification of
 individual additions remains unconfirmed. Investigate failures against

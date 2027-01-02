@@ -3947,6 +3947,24 @@ impl Machine {
                     value
                 },
             );
+        } else if !one_word
+            && !cached
+            && self.rsp.is_some()
+            && SpLocalMemory::in_cpu_aperture(physical)
+            && !self.mi_upper_active()
+        {
+            // Accu64 SLL1: a full SDL/SDR behaves like SD (high word
+            // only). Otherwise SP takes each selected SysAD word whole.
+            // Both words of an aligned pair are always in the same bank.
+            let first = PhysicalAddress(physical.0 & !3);
+            if first.0 & 4 != 0 {
+                self.write_uncached_word(address, first, sysad as u32)?;
+            } else {
+                self.write_uncached_word(address, first, (sysad >> 32) as u32)?;
+                if (5..8).contains(&lanes.len()) {
+                    self.write_uncached_word(address, PhysicalAddress(first.0 + 4), sysad as u32)?;
+                }
+            }
         } else if one_word
             && !cached
             && let Some(start) = self.store_bus_word(physical)
