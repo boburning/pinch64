@@ -441,15 +441,15 @@ impl Recent {
     }
 
     fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
-        SETTINGS.update(
+        SettingsFile::update(
             profile,
             || Self::load(profile),
             |current| Ok(change(current)),
-            |next| next.payload(profile),
+            |next| next.record(profile),
         )
     }
 
-    fn payload(&self, profile: &Path) -> Vec<u8> {
+    fn record(&self, profile: &Path) -> (SettingsFile<'static>, Vec<u8>) {
         let mut payload = vec![PLATFORM, self.games.len() as u8];
         for game in &self.games {
             payload.extend(encode_in(profile, &game.path).expect("only encodable paths are added"));
@@ -481,6 +481,21 @@ impl Recent {
                 put_digest(&mut payload, game.patched);
             }
         }
+        // Preview 25 can still open the whole list unless a game needs
+        // Transfer Pak records. Even an explicitly empty Pak needs one.
+        if self
+            .games
+            .iter()
+            .all(|game| game.transfers.iter().all(Option::is_none))
+        {
+            return (
+                SettingsFile {
+                    header: SEVENTH,
+                    ..SETTINGS
+                },
+                payload,
+            );
+        }
         // Version 8 appends a fixed number of port records per game.
         for game in &self.games {
             for pak in game.transfers.iter() {
@@ -502,7 +517,7 @@ impl Recent {
                 payload.extend(game.member.expect("a selected image for bound cartridges"));
             }
         }
-        payload
+        (SETTINGS, payload)
     }
 
     /// Write a list whose files move with this profile, but which does not
@@ -513,9 +528,8 @@ impl Recent {
         if recent.games.is_empty() {
             return Ok(());
         }
-        SETTINGS.replace(profile, &recent.payload(profile), || {
-            Ok(Self::load(profile)? == recent)
-        })
+        let (file, payload) = recent.record(profile);
+        file.replace(profile, &payload, || Ok(Self::load(profile)? == recent))
     }
 }
 
@@ -592,12 +606,12 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x08\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps\x01++++++++++++++++++++++++++++++++\0\0\0\0\0\0\0\0"
+            b"P64RCT\x07\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps\x01++++++++++++++++++++++++++++++++"
         );
         #[cfg(windows)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x08\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0\x01++++++++++++++++++++++++++++++++\0\0\0\0\0\0\0\0"
+            b"P64RCT\x07\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0\x01++++++++++++++++++++++++++++++++"
         );
     }
 
@@ -808,7 +822,7 @@ mod tests {
             ..at(Path::new("/b"))
         };
         assert_eq!(Recent::add(profile, &known).unwrap().games(), [known, a]);
-        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x08"));
+        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x07"));
     }
 
     #[test]
@@ -887,7 +901,7 @@ mod tests {
         Recent::add(profile, &cheating).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x08\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x\x00\0\0\0\0\0\0\0\0"
+            b"P64RCT\x07\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x\x00"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [cheating, patched]);
     }
@@ -914,7 +928,7 @@ mod tests {
         Recent::add(profile, &chosen).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x08\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0\0\0\0\0\0\0\0\0"
+            b"P64RCT\x07\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [chosen, other]);
     }
@@ -979,7 +993,7 @@ mod tests {
         let list = [chosen, other, patched, plain];
         assert_eq!(Recent::load(profile).unwrap().games(), list);
         let bytes = fs::read(&path).unwrap();
-        let start = b"P64RCT\x08\x00\x04\x02\x00/a\x00\x03\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L\x02\x00/p\x01++++++++++++++++++++++++++++++++\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/q\x00\x02\x00/a";
+        let start = b"P64RCT\x07\x00\x04\x02\x00/a\x00\x03\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L\x02\x00/p\x01++++++++++++++++++++++++++++++++\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/q\x00\x02\x00/a";
         assert!(bytes.starts_with(start), "{bytes:?}");
         // A patch path that can't be kept keeps the entry out.
         let long = "/".repeat(LONGEST + 1);
@@ -1014,6 +1028,31 @@ mod tests {
         let long = "/".repeat(LONGEST + 1);
         let kept = Recent::add(profile, &game("/b", Some(&long))).unwrap();
         assert_eq!(kept.games().len(), 2);
+    }
+
+    #[test]
+    fn only_lists_with_transfer_bindings_need_a_newer_player_than_preview_25() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("recent.bin");
+        let plain = at(Path::new("/a"));
+        let mut bound = at(Path::new("/b"));
+        bound.digest = Some([1; 32]);
+        bound.transfers = [None, Some(Transfer::Empty), None, None].into();
+
+        Recent::add(profile, &bound).unwrap();
+        Recent::add(profile, &plain).unwrap();
+        assert_eq!(
+            Recent::load(profile).unwrap().games(),
+            [plain, bound.clone()]
+        );
+        Recent::forget(profile, &bound).unwrap();
+
+        // Preview 25 needs the exact v7 record, with no port trailer.
+        let mut expected = b"P64RCT\x07".to_vec();
+        expected.extend([PLATFORM, 1]);
+        expected.extend(encode_in(profile, Path::new("/a")).unwrap());
+        expected.extend([0, 0]);
+        assert_eq!(fs::read(path).unwrap(), expected);
     }
 
     #[test]
