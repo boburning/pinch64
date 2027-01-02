@@ -1504,6 +1504,50 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
 }
 
 #[test]
+fn unsigned_fractional_products_promote_alone_and_overwrite_a_source() {
+    // J needs no generated body. Only the product in its slot can earn promotion.
+    for function in [1, 9] {
+        let mut ordinary = loaded(&[0x0800_0000, 0x4a02_0840 | function], 0); // VD = VS = v1
+        // VMUDH seeds 0x7fff_0000 in lanes 0 and 1. VMACU lands just
+        // below the overflow boundary in one lane and exactly on it in the other.
+        let left = [0x3fff, 0x4000, 0x8000, 0x8000, 0xffff, 0, 1, 0x7fff];
+        let right = [2, 2, 0x8000, 0x7fff, 1, 0, 0x4000, 0x7fff];
+        for lane in 0..8 {
+            ordinary.vector.write_scalar(1, lane * 2, left[lane]);
+            ordinary.vector.write_scalar(2, lane * 2, right[lane]);
+        }
+        for byte in [0, 2] {
+            ordinary.vector.write_scalar(3, byte, 1);
+            ordinary.vector.write_scalar(4, byte, 0x7fff);
+        }
+        assert!(ordinary.vector.execute(0x4a04_1807)); // VMUDH v0, v3, v4
+        let mut blocks = enabled();
+        let clocks = ordinary.clone().try_block(&mut blocks, 16).unwrap();
+        let code = blocks.code.last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, VECTOR_ARITHMETIC);
+        code.until_promotion = code.until_promotion.min(1);
+        let mut hot = ordinary.clone();
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(blocks.stats().product_words, u64::from(VECTOR_ARITHMETIC));
+        assert_eq!(digest(&hot), digest(&ordinary));
+        for row in 8..=10 {
+            let vsar = 0x4a00_015d | row << 21; // VSAR v5
+            assert!(ordinary.vector.execute(vsar));
+            assert!(hot.vector.execute(vsar));
+            for byte in (0..16).step_by(2) {
+                assert_eq!(
+                    hot.vector.read_scalar(5, byte),
+                    ordinary.vector.read_scalar(5, byte)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
     let mut random = Random(0x4840_00ff);
     let mut blocks = enabled();
@@ -1801,8 +1845,8 @@ fn compare_hot_arithmetic(with_sums: bool) {
                 vector(0, 10, 31, 10), // VMULF overwrites the shuffled source
                 vector(8, 11, 10, 31),
                 vector(9, 12, 10, 1),  // VMACU reads the generated accumulator
-                vector(8, 12, 2, 12),  // VMACF reloads the helper result
-                vector(1, 13, 12, 31), // VMULU stays with the core too
+                vector(8, 12, 2, 12),  // VMACF uses the saturated result
+                vector(1, 13, 12, 31), // VMULU replaces the accumulator
             ]);
         }
         words.extend([
@@ -1843,7 +1887,7 @@ fn compare_hot_arithmetic(with_sums: bool) {
         assert!(blocks.stats().move_words >= before.move_words + 2);
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 4);
-            assert_eq!(calls, 2); // VMACU and VMULU
+            assert_eq!(calls, 0);
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
             assert_eq!(calls, 1); // VABS

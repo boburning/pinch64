@@ -3567,6 +3567,7 @@ accounting can fail these checks even with matching guest results. Rerun
 with both counters to verify that work.
 On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
+Before generated VMULU and VMACU, it excludes those two products.
 Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
 Before generated MFC2 and MTC2, `move_words` covers only VSAR and VMOV.
 Before generated clipping and CFC2, `select_words` excludes VCL, VCH

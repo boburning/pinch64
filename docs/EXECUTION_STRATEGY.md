@@ -278,7 +278,7 @@ the same either way.
   little-endian AArch64, the plan can also generate LQV, SQV, LRV, LPV and LUV.
   MFC2 and MTC2 can use live lanes on x86-64 even without SSSE3 and on
   little-endian AArch64. On both targets the same plan can generate
-  CFC2, VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
+  CFC2, VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMULU, VMACF, VMACU, VADD, VSUB,
   VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, VAND, VNAND, VOR, VNOR,
   VXOR, VNXOR, VMOV and VSAR.
   CTC2 still calls the core. RSP blocks remain opt-in on AArch64.
@@ -295,10 +295,11 @@ the same either way.
   guest state leaves [the refusal](TESTING.md#rsp-issue-attribution) in effect.
   Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers,
-  accumulator, VCO, VCC and VCE and the divider's latches for one call. VMULF rounds the doubled
-  signed product. VMACF adds the doubled product without rounding.
-  Both keep the raw 48-bit result and saturate only the signed destination.
-  VMULU and VMACU still call the core. VADDC and VSUBC write the
+  accumulator, VCO, VCC and VCE and the divider's latches for one call. VMULF and
+  VMULU round the doubled signed product. VMACF and VMACU add it without
+  rounding. All four keep the raw 48-bit accumulator and saturate only the
+  destination. VMULU and VMACU map negative results to zero and values
+  above 32767 to 0xffff. VADDC and VSUBC write the
   wrapping result to the destination and low slice. Keep carry or
   borrow and the VSUBC nonzero bits as lane masks until VCO must be
   packed. VADD and VSUB consume the incoming low bits, keep the wrapping

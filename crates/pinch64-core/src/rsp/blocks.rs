@@ -6,7 +6,7 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
+//! Frequently reused code can also execute VMUD, VMAD, VMULF/U, VMACF/U, VADD,
 //! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, bitwise logic,
 //! VMOV, VSAR, contiguous vector transfers, LRV, LPV, LUV, MFC2, MTC2 and CFC2.
 //! The generated code calls the vector unit for the remaining COP2 moves,
@@ -92,7 +92,7 @@ pub struct RspBlockStats {
     pub compiled: u64,
     /// Successful replacements included in `compiled`.
     pub promotions: u64,
-    /// Generated VMUD, VMAD, VMULF, VMACF, VRCP(L) and VRSQ(L) words, including
+    /// Generated VMUD, VMAD, VMULF/U, VMACF/U, VRCP(L) and VRSQ(L) words, including
     /// discarded leads.
     pub product_words: u64,
     /// Generated VADD, VSUB, VADDC and VSUBC words, including discarded leads.
@@ -946,6 +946,7 @@ fn arithmetic(word: u32) -> Option<Vector> {
     };
     let op = match word & 63 {
         0x00 | 0x08 => product(ProductKind::F),
+        0x01 | 0x09 => product(ProductKind::U),
         0x04 | 0x0c => product(ProductKind::L),
         0x05 | 0x0d => product(ProductKind::M),
         0x06 | 0x0e => product(ProductKind::N),
