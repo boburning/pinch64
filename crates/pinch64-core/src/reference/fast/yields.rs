@@ -16,8 +16,8 @@
 //! A running RSP goes ahead for this, and rounds pass up to the first word that
 //! could be noticed. The round that meets it runs. What repeats after it is the
 //! same as before, unless the word wrote or drew over memory that a round
-//! reads. A round that fills no line and creates none reads only lines that the
-//! caches hold.
+//! reads. A round that fills no line, creates none and runs no word from outside
+//! them reads only lines that the caches hold.
 
 use std::ops::Range;
 

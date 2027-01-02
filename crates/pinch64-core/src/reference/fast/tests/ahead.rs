@@ -57,6 +57,82 @@ fn a_status_change_waits_for_a_break_only_once_it_is_due() {
     }
 }
 
+/// Beside an RSP that could raise an interrupt, a burst runs the change itself
+/// where no whole word is due or none that is due could raise one. The RSP
+/// then isn't moved.
+#[test]
+fn a_burst_changes_the_gate_where_nothing_can_have_been_raised() {
+    let request = |instruction_budget| RunRequest {
+        instruction_budget,
+        stop_at: None,
+        event_at: None,
+    };
+    for (before, after) in [(IE | IP2, IP2), (IP2, IE | IP2)] {
+        // MFC0 r1, DPC_STATUS can't be foreseen, NOPs can.
+        for (task, due_runs) in [([0x4001_5800; 64], false), ([0; 64], true)] {
+            for owed in 0..=6 {
+                let machine = || {
+                    let mut m = at_a_word(MTC0_STATUS | 8 << 16, before);
+                    m.set_engine(Engine::Fast);
+                    m.cpu.gpr[8] = after.into();
+                    start_rsp(&mut m, &task);
+                    m.cpu.time = crate::GuestTime::from_ticks(50);
+                    m.fast_state().slice_end = 50 + SLICE;
+                    m.fast_state().rsp_time = 100 - owed;
+                    m
+                };
+                let name = format!("{before:x} to {after:x}, {due_runs}, {owed} owed");
+                let mut burst = machine();
+                let mut progress = burst.burst_fast(&request(1), 0);
+                if owed >= RSP_WORD {
+                    assert!(matches!(progress, Progress::Used(0)), "{name}");
+                    assert_eq!(burst.fast_state().slice_end == 0, !due_runs, "{name}");
+                    if !due_runs {
+                        continue;
+                    }
+                    progress = burst.burst_fast(&request(1), 0);
+                }
+                assert!(matches!(progress, Progress::Used(1)), "{name}");
+                assert_eq!(burst.fast_state().rsp_time, 100 - owed, "{name}");
+                burst.return_rsp();
+                let mut step = machine();
+                assert!(step.step::<false, false>(None).is_ok(), "{name}");
+                step.pay_fast_stall();
+                assert_eq!(burst.observe_cpu(), step.observe_cpu(), "{name}");
+                assert_eq!(burst.state_digest(), step.state_digest(), "{name}");
+            }
+        }
+    }
+}
+
+/// The RSP may write over a word that no line holds, so a round with one
+/// can't pass. After the first change the gate is no longer free.
+#[test]
+fn a_change_from_no_line_breaks_a_round_and_only_the_first_is_free() {
+    for held in [false, true] {
+        let mut m = at_a_word(CLOSE, IE | IP2);
+        m.set_engine(Engine::Fast);
+        write(&mut m.ram, CODE, &[CLOSE, 0, 0, OPEN]);
+        m.cpu.gpr[11] = (IE | IP2).into();
+        start_rsp(&mut m, &[0x4001_5800; 64]);
+        m.fast_state().slice_end = SLICE;
+        if held {
+            m.fast_state().fetched[(CODE >> 5) as usize % FETCH_LINES] =
+                ((CODE & 0x1fff_ffff) >> 5) + 1;
+        }
+        m.yields.broken = false;
+        let request = RunRequest {
+            instruction_budget: if held { 100 } else { 1 },
+            stop_at: None,
+            event_at: None,
+        };
+        let progress = m.burst_fast(&request, 0);
+        let count = if held { 3 } else { 1 };
+        assert!(matches!(progress, Progress::Used(n) if n == count));
+        assert_eq!(m.yields.broken, !held);
+    }
+}
+
 #[test]
 fn a_status_change_does_not_wait_for_an_rsp_that_waits_for_current() {
     let mut m = at_a_word(MTC0_STATUS | 8 << 16, IE | IP2);

@@ -73,6 +73,9 @@ impl Machine {
             }
             self.return_rsp();
         }
+        if !self.rsp.as_ref().is_some_and(Rsp::goes_ahead) {
+            return false;
+        }
         self.save_rsp();
         let ahead = &mut self.rsp_ahead;
         let rsp = self.rsp.as_mut().expect("a running RSP");

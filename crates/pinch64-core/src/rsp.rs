@@ -654,6 +654,12 @@ impl Rsp {
         done
     }
 
+    /// Whether [`Self::run_foreseen`] can run the word at the PC.
+    pub(crate) fn goes_ahead(&self) -> bool {
+        let word = self.memory.instruction(self.pc);
+        !self.halted && !self.single_step && (Self::local_word(word) || current_read(word))
+    }
+
     /// Like [`Self::run_untimed`], from one half tick towards another with
     /// words costing `cost`, also reading DPC_CURRENT from `view`, which must
     /// hold until the end. Returns the half tick reached, and whether it read.
