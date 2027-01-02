@@ -7250,7 +7250,10 @@ what the data cache would not have written back yet, or what the CPU changed
 since the time that the RSP has reached, an instruction and a line fill have
 fixed costs, and the RSP and the devices catch up with the CPU at the end of
 slices of up to 3,072 ticks, or before any instruction that they could
-notice.
+notice. While neither the RSP nor the RDP has work, a slice can take 24,576
+ticks and pass most video lines. An instruction that could start such work
+ends it. Sound samples due in it are read from RDRAM when it ends, so they can
+show what the CPU or a transfer wrote up to 262 microseconds after them.
 
 Instruction results are the exact ones, apart from the FPU Inexact flag: an
 instruction that the fast engine does not run takes the exact engine's own

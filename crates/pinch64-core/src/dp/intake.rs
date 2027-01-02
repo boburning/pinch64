@@ -154,17 +154,26 @@ pub(super) struct Schedule<'a> {
     cmd: Option<command::Busy>,
 }
 
-/// DPC_CURRENT as a local RSP lead may read it. Only a DPC write changes
-/// what CURRENT reports at a tick, and a lead ends before any: the CPU's
-/// DPC writes catch a lead up first, and the RSP's own are not local.
-/// Device ticks during a lead retire intakes, which keeps later reads but
-/// not earlier ones, so a lead and its replay read this copy taken when
-/// the lead began.
+/// DPC_CURRENT as a local RSP lead may read it, and on the fast engine
+/// DPC_STATUS. Only a DPC write changes what CURRENT reports at a tick,
+/// and a lead ends before any: the CPU's DPC writes catch a lead up first,
+/// and the RSP's own are not local. Device ticks during a lead retire
+/// intakes, which keeps later reads but not earlier ones, so a lead and its
+/// replay read this copy taken when the lead began.
 #[derive(Default)]
 pub(crate) struct CurrentView {
     known: bool,
     shown: u32,
     intakes: Vec<Intake>,
+    /// What DPC_STATUS reads where the lead met it, in order.
+    statuses: Vec<Steady>,
+}
+
+/// DPC_STATUS over ticks in which nothing moves it.
+struct Steady {
+    from: u64,
+    to: u64,
+    value: u32,
 }
 
 impl CurrentView {
@@ -203,6 +212,22 @@ impl CurrentView {
             .min()
             .map_or(u64::MAX, |change| change - 1)
     }
+
+    /// DPC_STATUS at tick `now` and the last tick through which it holds, if
+    /// [`Dpc::status_view`] has added that.
+    pub(crate) fn status(&self, now: u64) -> Option<(u32, u64)> {
+        let added = self.statuses.partition_point(|steady| steady.from <= now);
+        let steady = &self.statuses[added.checked_sub(1)?];
+        (now < steady.to).then_some((steady.value, steady.to - 1))
+    }
+
+    /// Whether STATUS moved after a tick from `reached` on that the lead may
+    /// have read it at, and by `time`.
+    pub(crate) fn status_moves(&self, reached: u64, time: u64) -> bool {
+        let passed = self.statuses.partition_point(|steady| steady.to <= reached);
+        let next = self.statuses.get(passed);
+        next.is_some_and(|steady| steady.from < time && steady.to <= time)
+    }
 }
 
 impl Dpc {
@@ -240,12 +265,30 @@ impl Dpc {
     pub(crate) fn current_view(&self, view: &mut CurrentView, through: u64) {
         view.known = !self.current_unknown();
         view.shown = self.shown_current;
+        view.statuses.clear();
         view.intakes.clear();
         view.intakes.extend(
             self.intakes
                 .iter()
                 .take_while(|intake| intake.tick <= through),
         );
+    }
+
+    /// Add what STATUS reports from `now` until it can change, but no further
+    /// than `through`. Returns whether that is known. A SyncFull that comes
+    /// ends it, because the DPC has to advance to one. Until then no debt
+    /// settles, so the schedule is what a later read would see.
+    pub(crate) fn status_view(&self, view: &mut CurrentView, now: u64, through: u64) -> bool {
+        let end = self.next_due().map_or(through, |due| due.min(through));
+        let Some(steady) = self.status_steady_through(now).filter(|_| now < end) else {
+            return false;
+        };
+        view.statuses.push(Steady {
+            from: now,
+            to: end.min(steady.saturating_add(1)),
+            value: self.status(now),
+        });
+        true
     }
 
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
@@ -1096,6 +1139,17 @@ mod tests {
                 assert!(through >= at);
                 let held = &values[at..=through.min(values.len() - 1)];
                 assert!(held.iter().all(|&value| value == values[at]), "{name} {at}");
+                // A view of it says the same, up to the SyncFull.
+                let (now, mut view) = (from + at as u64, CurrentView::default());
+                let due = dpc.next_due().unwrap_or(u64::MAX);
+                assert_eq!(dpc.status_view(&mut view, now, from + 5_000), now < due);
+                if let [seen] = &view.statuses[..] {
+                    assert_eq!((seen.from, seen.value), (now, values[at]), "{name}");
+                    assert_eq!(
+                        seen.to,
+                        (steady.saturating_add(1)).min(due).min(from + 5_000)
+                    );
+                }
             }
             // It must not end at every tick either.
             let mut windows = 0;
@@ -1134,6 +1188,42 @@ mod tests {
             }
         }
         assert!(at_start > 0);
+    }
+
+    /// Wherever a lead begins, its view holds what reads of an untouched DPC
+    /// return, and nothing from the SyncFull on or from an earlier lead.
+    #[test]
+    fn the_status_view_ends_at_the_sync_full() {
+        let words = [0, 0x2900_0000_0000_0000];
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(write(&mut dpc, 0, 0, 10, &words));
+        assert!(write(&mut dpc, 4, 16, 10, &words));
+        let due = dpc.next_due().unwrap();
+        let mut view = CurrentView::default();
+        let mut moves = 0;
+        for from in 10..due + 5 {
+            dpc.current_view(&mut view, due + 50);
+            assert_eq!(view.status(from), None, "{from}");
+            let mut now = from;
+            while dpc.status_view(&mut view, now, due + 50) {
+                let (value, last) = view.status(now).unwrap();
+                for tick in now..=last {
+                    let time = GuestTime::from_ticks(tick);
+                    assert_eq!(Some(value), dpc.read(0x0c, time), "{tick}");
+                    assert_eq!(view.status(tick), Some((value, last)), "{tick}");
+                }
+                assert!(!view.status_moves(now, last), "{now}");
+                assert!(view.status_moves(now, last + 1), "{now}");
+                now = last + 1;
+                moves += 1;
+            }
+            assert_eq!(now, due.max(from), "{from}");
+            assert_eq!(view.status(now), None, "{from}");
+        }
+        assert!(moves > due, "{moves} up to {due}");
     }
 
     #[test]

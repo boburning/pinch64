@@ -4630,13 +4630,13 @@ mod tests {
         assert_eq!(timing_report(Exact, Exact), "exact v1");
         assert_eq!(
             timing_report(Fast, Exact),
-            "fast v7 requested, exact v1 active"
+            "fast v8 requested, exact v1 active"
         );
-        assert_eq!(timing_report(Fast, Fast), "fast v7");
+        assert_eq!(timing_report(Fast, Fast), "fast v8");
         // A state of the other engine, before the next run.
         assert_eq!(
             timing_report(Exact, Fast),
-            "exact v1 requested, fast v7 active"
+            "exact v1 requested, fast v8 active"
         );
     }
 
@@ -4739,7 +4739,7 @@ mod tests {
         // The first restore, retry and load after reset must each report.
         // The repeat and refusal add no success message.
         let expected = if FAST_ENGINE {
-            "fast v7 requested, exact v1 active"
+            "fast v8 requested, exact v1 active"
         } else {
             "exact v1"
         };
@@ -4756,7 +4756,7 @@ mod tests {
             .collect();
         assert_eq!(counts, [1, 1, 1, 2, 3], "{lines:?}");
         let before = format!("Pinch64: loaded state, timing {expected}\n");
-        let running = if FAST_ENGINE { "fast v7" } else { "exact v1" };
+        let running = if FAST_ENGINE { "fast v8" } else { "exact v1" };
         let after = format!("Pinch64: loaded state, timing {running}\n");
         assert_eq!(loads, [&before, &before, &before, &after]);
     }

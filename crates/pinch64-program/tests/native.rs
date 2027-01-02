@@ -213,8 +213,8 @@ impl Work {
 }
 
 fn contract() -> Value {
-    json!({"drawing_percent":100,"timing":{"name":"fast","version":7,"costs":{
-        "slice_ticks":3072,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}}})
+    json!({"drawing_percent":100,"timing":{"name":"fast","version":8,"costs":{
+        "slice_ticks":3072,"idle_slice_ticks":24576,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}}})
 }
 
 fn total(value: &Value, keys: &[&str]) -> u64 {

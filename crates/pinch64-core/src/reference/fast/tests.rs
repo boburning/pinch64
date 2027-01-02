@@ -14,6 +14,7 @@ mod changed_code;
 mod compiled_accesses;
 #[cfg(feature = "compiled-cpu")]
 mod compiled_boundaries;
+mod idle_slices;
 mod interrupts;
 mod shortcuts;
 mod snapshot;

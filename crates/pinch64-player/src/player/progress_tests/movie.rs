@@ -418,7 +418,7 @@ fn check_playback(player: &mut Player, profile: &Path, number: u32, text: &str, 
     let other_engine = if let Some(line) = timing {
         text.replace(&format!("{line}\n"), "")
     } else {
-        text.replace("program ", "timing fast 7\nprogram ")
+        text.replace("program ", "timing fast 8\nprogram ")
     };
     let core = text.lines().nth(1).unwrap();
     let program = text.lines().find(|l| l.starts_with("program ")).unwrap();

@@ -61,6 +61,14 @@ impl Edge for Busy {
 }
 
 impl Dpc {
+    /// One whose CMD_BUSY clears at `fall`.
+    #[cfg(test)]
+    pub(crate) fn with_cmd_busy(fall: u64) -> Self {
+        let mut dp = Self::default();
+        dp.cmd.push_back(Busy { rise: 0, fall });
+        dp
+    }
+
     pub(super) fn cmd_busy(&self, now: u64) -> bool {
         self.cmd
             .iter()

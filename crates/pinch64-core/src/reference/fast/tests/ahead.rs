@@ -74,7 +74,7 @@ fn a_burst_changes_the_gate_where_nothing_can_have_been_raised() {
         (IE | IP2, closed),
         (closed, IE | IP2),
     ] {
-        // MFC0 r1, DPC_STATUS can't be foreseen, NOPs can.
+        // Without a DPC, MFC0 r1, DPC_STATUS can't be foreseen. NOPs can.
         for (task, due_runs) in [([0x4001_5800; 64], false), ([0; 64], true)] {
             for owed in 0..=6 {
                 let machine = || {
@@ -140,17 +140,22 @@ fn a_change_from_no_line_breaks_a_round_and_only_the_first_is_free() {
 }
 
 #[test]
-fn a_status_change_does_not_wait_for_an_rsp_that_waits_for_current() {
-    let mut m = at_a_word(MTC0_STATUS | 8 << 16, IE | IP2);
-    m.set_engine(Engine::Fast);
-    m.dp = Some(Default::default());
-    m.cpu.gpr[8] = IE.into();
+fn a_status_change_does_not_wait_for_an_rsp_that_waits_for_the_rdp() {
     // MFC0 r3, DPC_CURRENT, again while it is 0
-    start_rsp(&mut m, &[0x4003_5000, i(4, 3, 0, 0xfffe), 0, 13]);
-    m.cpu.time = crate::GuestTime::from_ticks(1000);
-    m.fast_state().slice_end = 1000 + SLICE;
-    assert_eq!(run(&mut m, 1), ExecutionExit::BudgetExhausted);
-    assert_eq!(m.fast_state().rsp_time, 0);
+    let current = [0x4003_5000, i(4, 3, 0, 0xfffe), 0, 13, 0];
+    // MFC0 r3, DPC_STATUS, again while CBUF_READY is set
+    let status = [0x4003_5800, i(12, 3, 3, 0x80), i(5, 3, 0, 0xfffd), 0, 13];
+    for task in [current, status] {
+        let mut m = at_a_word(MTC0_STATUS | 8 << 16, IE | IP2);
+        m.set_engine(Engine::Fast);
+        m.dp = Some(Default::default());
+        m.cpu.gpr[8] = IE.into();
+        start_rsp(&mut m, &task);
+        m.cpu.time = crate::GuestTime::from_ticks(1000);
+        m.fast_state().slice_end = 1000 + SLICE;
+        assert_eq!(run(&mut m, 1), ExecutionExit::BudgetExhausted);
+        assert_eq!(m.fast_state().rsp_time, 0);
+    }
 }
 
 /// Runs the words in one request and in requests of one instruction, which
@@ -221,6 +226,25 @@ fn an_rsp_ahead_reads_current_as_one_that_waited() {
     }
 }
 
+/// The same for STATUS. Once the DPC has come to the fall of CMD_BUSY, it is
+/// clear for earlier ticks too.
+#[test]
+fn an_rsp_ahead_reads_status_as_one_that_waited() {
+    for (padding, falls) in (5..13).flat_map(|padding| (94..106).map(move |at| (padding, at))) {
+        let mut words = vec![0, CLOSE, OPEN];
+        words.extend(vec![0; padding]);
+        words.push(i(35, 8, 17, 8)); // LW MI_INTR
+        words.extend([0; 200]);
+        whole_and_stepped(&words, |m| {
+            m.dp = Some(crate::dp::Dpc::with_cmd_busy(falls));
+            // MFC0 r3, DPC_STATUS, again while CMD_BUSY is set, then count
+            let wait = [0x4003_5800, i(12, 3, 3, 0x40), i(5, 3, 0, 0xfffd)];
+            let count = i(ADDIU, 4, 4, 1);
+            start_rsp(m, &[&wait[..], &[count, i(4, 0, 0, 0xffff), 0]].concat());
+        });
+    }
+}
+
 /// The CPU opens and closes the gate over and over beside a task that
 /// computes, submits commands, waits for them and breaks. The handler lets
 /// it go on. Some rounds touch SP memory or registers.
@@ -260,9 +284,17 @@ fn guest(rng: &mut Rng) -> Machine {
     if rng.below(4) != 0 {
         task.extend([0x4081_4000, 0x4082_4800]); // DPC_START, END
         let pads = rng.below(4);
-        task.push(0x4003_5000); // MFC0 r3, DPC_CURRENT
-        task.extend(vec![0; pads as usize]);
-        task.extend([i(5, 3, 2, (-2 - pads as i32) as u32 & 0xffff), 0]);
+        if rng.below(2) == 0 {
+            task.push(0x4003_5000); // MFC0 r3, DPC_CURRENT
+            task.extend(vec![0; pads as usize]);
+            task.extend([i(5, 3, 2, (-2 - pads as i32) as u32 & 0xffff), 0]);
+        } else {
+            // Until DMA_BUSY, CMD_BUSY or PIPE_BUSY clears, counting.
+            let busy = [0x100, 0x40, 0x20][rng.below(3) as usize];
+            task.extend([0x4003_5800, i(12, 3, 3, busy)]); // MFC0 r3, DPC_STATUS
+            task.extend(vec![i(ADDIU, 7, 7, 1); pads as usize]);
+            task.extend([i(5, 3, 0, (-3 - pads as i32) as u32 & 0xffff), 0]);
+        }
     }
     if rng.below(2) == 0 {
         count(&mut task, 1 + rng.below(900));
@@ -360,7 +392,7 @@ fn where_requests_end_changes_nothing_while_the_rsp_is_ahead() {
             go(&mut m, budget, longest, rng);
             if exact {
                 m.set_engine(Engine::Exact);
-                go(&mut m, 2000, longest, rng);
+                go(&mut m, 10_000, longest, rng);
                 assert_eq!(m.engine(), Engine::Exact);
             }
             m

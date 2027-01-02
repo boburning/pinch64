@@ -192,7 +192,7 @@ fn seeded_device_snapshots_continue_like_uninterrupted_execution() {
 fn a_state_of_an_earlier_version_goes_on_under_this_one() {
     assert_eq!(
         (CONTINUES, PROFILE),
-        (4, 7),
+        (4, 8),
         "check that stored state means the same in every version from CONTINUES"
     );
     let mut cut = 0;

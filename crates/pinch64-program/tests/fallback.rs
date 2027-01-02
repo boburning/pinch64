@@ -66,8 +66,8 @@ fn capture(next: Option<u32>, loss: u64) -> (Value, Value) {
         "stepped_inside":5,"stepped_outside":pairs});
     let last = json!({"at":{"retired":27+pairs*4+loss,"faults":1},"event_tick":null,"ticks":1200});
     let rom = digest(&image());
-    let timing = json!({"name":"fast","version":7,"costs":{
-        "slice_ticks":3072,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}});
+    let timing = json!({"name":"fast","version":8,"costs":{
+        "slice_ticks":3072,"idle_slice_ticks":24576,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3}});
     let report = json!({"rom_sha256":rom,"state_digest":"c".repeat(64),"timing":timing,
         "drawing_percent":100,"takeover_ticks":100,"fields":[{"at":{"retired":1,"faults":0},
             "event_tick":149,"ticks":150},last],
@@ -182,7 +182,8 @@ fn rehashed_corruption_still_fails_the_inner_contract() {
         ("/timing/version", json!(3)),
         ("/timing/version", json!(4)),
         ("/timing/version", json!(6)),
-        ("/timing/version", json!(8)),
+        ("/timing/version", json!(7)),
+        ("/timing/version", json!(9)),
         ("/timing/version", json!(true)),
         ("/drawing_percent", json!(99)),
         ("/interval/requests", json!(1)),
