@@ -562,7 +562,9 @@ This organization does not attach website approval labels or qualify an announce
    depends on where the proc-macro crates were built. Windows omits it too,
    for one layout on both hosts. The Windows build
    uses clang-cl with C++ exceptions and prefix maps and lld-link with
-   `/Brepro`, `/DEBUG:NONE` and `/MAP`. lld derives a DLL's PDB signature
+   `/Brepro`, `/DEBUG:NONE` and `/MAP`. `/call-graph-profile-sort:no` is
+   needed because LLD 20 to 23 look that order up by symbol name, so private
+   functions that share a name move from link to link. lld derives a DLL's PDB signature
    from a hash of the PDB, which holds absolute object and temporary paths,
    so a DLL with a PDB would differ between build directories. The linker
    map names objects by file name only.

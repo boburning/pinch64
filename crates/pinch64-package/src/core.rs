@@ -38,6 +38,9 @@ fn flags(build: &mut Build<'_>, registry: Option<&str>) -> Result<()> {
                 "-Clink-arg=/Brepro".into(),
                 "-Clink-arg=/DEBUG:NONE".into(),
                 "-Clink-arg=/MAP".into(),
+                // LLD 20 to 23 key this order by symbol name while walking a map
+                // of pointers, so private functions that share a name move.
+                "-Clink-arg=/call-graph-profile-sort:no".into(),
             ],
             Vec::new(),
         )
@@ -252,7 +255,7 @@ pub(crate) fn build(build: &mut Build<'_>, registry: Option<&str>, pgo: bool) ->
     let rust = "path prefixes mapped to /pinch64, /target and /cargo";
     if windows {
         manifest["rustflags"] = json!(format!(
-            "{rust}, lld-link /Brepro /DEBUG:NONE, /MAP moved to the symbols archive"
+            "{rust}, lld-link /Brepro /DEBUG:NONE /call-graph-profile-sort:no, /MAP moved to the symbols archive"
         ));
         manifest["c_flags"] = json!(format!("{rust}, /EHsc for C++"));
         manifest["msvc_tools"] =
