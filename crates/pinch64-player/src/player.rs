@@ -2023,7 +2023,7 @@ struct Repeats {
 impl Repeats {
     /// The controllers of the next guest step, with repeating buttons pressed
     /// or between presses. `reads` is when the guest last read each one. A
-    /// loaded state or restart changes that too, which can end one press or
+    /// rewind with live input changes that too, which can end one press or
     /// gap before the guest has read it.
     fn apply(
         &mut self,
