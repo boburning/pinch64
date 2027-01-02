@@ -4,9 +4,37 @@
 //! wrapping, transposition and packed stores visit exactly the guest bytes.
 
 use super::{SpLocalMemory, VectorUnit};
+#[cfg(feature = "native-rsp")]
+use pinch64_native::rsp::{Banks, MarkBanks};
 use std::{collections::HashMap, sync::Arc};
 
-type Page = Arc<HashMap<u32, ([u8; 8], [u8; 8])>>;
+/// Doublewords in a page of the index.
+const PAGE: usize = 512;
+
+/// What DMA wrote to one 4 KiB page of RDRAM: the values, to recognize later
+/// changes, and their marks. Only the doublewords in `held` have an entry.
+#[derive(Clone)]
+struct Page {
+    values: [[u8; 8]; PAGE],
+    marks: [[u8; 8]; PAGE],
+    held: [u64; PAGE / 64],
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            values: [[0; 8]; PAGE],
+            marks: [[0; 8]; PAGE],
+            held: [0; PAGE / 64],
+        }
+    }
+}
+
+impl Page {
+    fn holds(&self, slot: usize) -> bool {
+        self.held[slot / 64] >> (slot % 64) & 1 != 0
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Camera {
@@ -14,13 +42,13 @@ pub(crate) struct Camera {
     vector: VectorUnit,
     scalar: [u32; 32],
     accumulator: [[u16; 8]; 3],
-    pending_high: u16,
+    // The pending input and the last output of the divider.
+    divider: [u32; 2],
     // A byte snapshot or late enable has no history for existing lists.
     unknown_lists: bool,
-    divider: u16,
     // A CPU or renderer write can replace a DMA result. Only reuse a mark
     // for intact bytes. Clones share untouched pages of the index.
-    ram: Arc<HashMap<u32, Page>>,
+    ram: Arc<HashMap<u32, Arc<Page>>>,
     // Live selects the compiled plan after the first projection.
     // Resting keeps that plan cached while no local inputs carry marks.
     pub(super) resting: bool,
@@ -47,9 +75,8 @@ impl Clone for Camera {
             vector,
             scalar,
             accumulator,
-            pending_high,
-            unknown_lists,
             divider,
+            unknown_lists,
             ram,
             resting,
             live,
@@ -58,9 +85,8 @@ impl Clone for Camera {
         self.vector.clone_from(vector);
         self.scalar = *scalar;
         self.accumulator = *accumulator;
-        self.pending_high = *pending_high;
-        self.unknown_lists = *unknown_lists;
         self.divider = *divider;
+        self.unknown_lists = *unknown_lists;
         self.ram.clone_from(ram);
         self.resting = *resting;
         self.live = *live;
@@ -75,6 +101,19 @@ impl Camera {
         self.live
     }
 
+    /// The masks as generated code sees them, laid out like the guest's banks.
+    #[cfg(feature = "native-rsp")]
+    pub(super) fn banks(&mut self) -> MarkBanks<'_> {
+        MarkBanks {
+            banks: Banks {
+                accumulator: &mut self.accumulator,
+                divider: &mut self.divider,
+                ..self.vector.banks(self.local.dmem_mut())
+            },
+            scalars: &mut self.scalar,
+        }
+    }
+
     pub(crate) fn resume(&mut self) {
         self.unknown_lists = true;
         self.resting = false;
@@ -82,8 +121,7 @@ impl Camera {
         self.scalar[1..].fill(u32::MAX);
         self.vector.registers.fill([u16::MAX; 8]);
         self.accumulator.fill([u16::MAX; 8]);
-        self.pending_high = u16::MAX;
-        self.divider = u16::MAX;
+        self.divider = [u16::MAX.into(); 2];
         self.local.write_dmem(0, &[255; 4096]);
     }
 
@@ -94,8 +132,7 @@ impl Camera {
             self.resting = self.scalar == [0; 32]
                 && self.vector.registers == [[0; 8]; 32]
                 && self.accumulator == [[0; 8]; 3]
-                && self.pending_high == 0
-                && self.divider == 0
+                && self.divider == [0; 2]
                 && (0..3).all(|i| self.vector.read_control(i) == 0)
                 && self.local.bytes()[..4096].iter().all(|&x| x == 0);
         }
@@ -114,21 +151,24 @@ impl Camera {
             self.local.write_dmem(offset as u32, &[0; 4]);
         }
     }
-    fn lookup(&self, address: u32, data: [u8; 8]) -> [u8; 8] {
-        self.ram
-            .get(&(address >> 12))
-            .and_then(|page| page.get(&address))
-            .map_or(
-                if self.unknown_lists { [255; 8] } else { [0; 8] },
-                |(old, mask)| std::array::from_fn(|i| if data[i] == old[i] { mask[i] } else { 0 }),
-            )
+    /// The marks of a doubleword that now holds `data`.
+    fn lookup(&self, page: Option<&Page>, slot: usize, data: [u8; 8]) -> [u8; 8] {
+        match page {
+            Some(page) if page.holds(slot) => {
+                let (old, marks) = (page.values[slot], page.marks[slot]);
+                std::array::from_fn(|i| if data[i] == old[i] { marks[i] } else { 0 })
+            }
+            _ if self.unknown_lists => [255; 8],
+            _ => [0; 8],
+        }
     }
     pub(crate) fn marked(&self, address: u32, xbus: bool, data: [u32; 2]) -> bool {
         if xbus {
             return self.local.read_dmem::<8>(address) != [0; 8];
         }
         self.lookup(
-            address,
+            self.ram.get(&(address >> 12)).map(|page| &**page),
+            address as usize / 8 % PAGE,
             (u64::from(data[0]) << 32 | u64::from(data[1])).to_be_bytes(),
         ) != [0; 8]
     }
@@ -140,34 +180,62 @@ impl Camera {
         if imem && to_sp {
             return;
         }
-        for (i, &value) in data.as_chunks::<8>().0.iter().enumerate() {
-            let a = dram + 8 * i as u32;
-            let d = u32::from(sp) + 8 * i as u32;
+        // Look each page up once, however many doublewords the row has.
+        let mut rest = data.as_chunks::<8>().0;
+        let (mut sp, mut dram) = (u32::from(sp), dram);
+        while !rest.is_empty() {
+            let first = dram as usize / 8 % PAGE;
+            let (row, later) = rest.split_at(rest.len().min(PAGE - first));
             if to_sp {
-                let marks = self.lookup(a, value);
-                self.resting &= marks == [0; 8];
-                self.local.write_dmem(d, &marks);
+                self.load_page(sp, dram >> 12, first, row);
             } else {
-                let marks = if imem {
-                    [0; 8]
-                } else {
-                    self.local.read_dmem(d)
-                };
-                if marks == [0; 8] && !self.unknown_lists {
-                    let key = a >> 12;
-                    if self.ram.get(&key).is_some_and(|page| page.contains_key(&a)) {
-                        let pages = Arc::make_mut(&mut self.ram);
-                        let page = pages.get_mut(&key).expect("entry checked above");
-                        Arc::make_mut(page).remove(&a);
-                        if page.is_empty() {
-                            pages.remove(&key);
-                        }
-                    }
-                } else {
-                    Arc::make_mut(Arc::make_mut(&mut self.ram).entry(a >> 12).or_default())
-                        .insert(a, (value, marks));
-                }
+                self.store_page((!imem).then_some(sp), dram >> 12, first, row);
             }
+            let bytes = 8 * row.len() as u32;
+            (sp, dram, rest) = (sp + bytes, dram + bytes, later);
+        }
+    }
+
+    fn load_page(&mut self, sp: u32, key: u32, first: usize, row: &[[u8; 8]]) {
+        let page = self.ram.get(&key).cloned();
+        for (i, &value) in row.iter().enumerate() {
+            let marks = self.lookup(page.as_deref(), first + i, value);
+            self.resting &= marks == [0; 8];
+            self.local.write_dmem(sp + 8 * i as u32, &marks);
+        }
+    }
+
+    /// IMEM has no marks, so it has no address here.
+    fn store_page(&mut self, sp: Option<u32>, key: u32, first: usize, row: &[[u8; 8]]) {
+        let marks = |local: &SpLocalMemory, i: usize| {
+            sp.map_or([0; 8], |sp| local.read_dmem(sp + 8 * i as u32))
+        };
+        let slots = first..first + row.len();
+        let plain = !self.unknown_lists && (0..row.len()).all(|i| marks(&self.local, i) == [0; 8]);
+        if plain
+            && !self
+                .ram
+                .get(&key)
+                .is_some_and(|page| slots.clone().any(|slot| page.holds(slot)))
+        {
+            return;
+        }
+        let pages = Arc::make_mut(&mut self.ram);
+        let page = Arc::make_mut(pages.entry(key).or_default());
+        for (i, slot) in slots.enumerate() {
+            let marks = marks(&self.local, i);
+            let bit = 1 << (slot % 64);
+            // After a restore only an entry can say that there is no mark.
+            if marks == [0; 8] && !self.unknown_lists {
+                page.held[slot / 64] &= !bit;
+            } else {
+                page.held[slot / 64] |= bit;
+                page.values[slot] = row[i];
+                page.marks[slot] = marks;
+            }
+        }
+        if page.held == [0; PAGE / 64] {
+            pages.remove(&key);
         }
     }
 
@@ -241,17 +309,18 @@ impl Camera {
             0x30..=0x36 => {
                 *low = selected();
                 let lane = vs & 7;
-                let input = source[e & 7];
+                let input = u32::from(source[e & 7]);
+                let [pending, output] = &mut self.divider;
                 lanes[vd][lane] = match f {
                     0x33 => low[lane],
                     0x32 | 0x36 => {
-                        self.pending_high = input;
-                        self.divider
+                        *pending = input;
+                        *output as u16
                     }
                     _ => {
-                        let high = std::mem::take(&mut self.pending_high);
-                        self.divider = input | if f & 1 == 1 { high } else { 0 };
-                        self.divider
+                        let high = std::mem::take(pending);
+                        *output = input | if f & 1 == 1 { high } else { 0 };
+                        *output as u16
                     }
                 };
             }
@@ -294,13 +363,42 @@ impl Camera {
 
 #[cfg(all(test, feature = "native-rsp"))]
 impl Camera {
+    /// Put sparse marks everywhere they can be.
+    pub(super) fn scatter(&mut self, mut next: impl FnMut() -> u64) {
+        self.live = true;
+        self.resting = false;
+        let mut mask = || {
+            let (kind, bits) = (next() % 4, next() as u16);
+            [0, 0, bits, u16::MAX][kind as usize]
+        };
+        for scalar in &mut self.scalar[1..] {
+            *scalar = if mask() == 0 { 0 } else { u32::MAX };
+        }
+        self.vector.registers = std::array::from_fn(|_| std::array::from_fn(|_| mask()));
+        // The two upper slices always depend on the same inputs.
+        let [high, low] = std::array::from_fn(|_| std::array::from_fn(|_| mask()));
+        self.accumulator = [high, high, low];
+        self.divider = std::array::from_fn(|_| mask().into());
+        for control in 0..3 {
+            self.vector.write_control(control, mask().into());
+        }
+        for address in (0..4096).step_by(2) {
+            self.local.write_dmem(address, &mask().to_be_bytes());
+        }
+    }
+
     pub(super) fn assert_matches(&self, other: &Self) {
         assert_eq!(self.local.bytes(), other.local.bytes());
         assert_eq!(self.scalar, other.scalar);
         assert_eq!(self.vector.registers, other.vector.registers);
         assert_eq!(self.accumulator, other.accumulator);
         assert_eq!(self.divider, other.divider);
-        assert_eq!(self.pending_high, other.pending_high);
+        for control in 0..3 {
+            assert_eq!(
+                self.vector.read_control(control),
+                other.vector.read_control(control)
+            );
+        }
     }
 }
 
@@ -325,17 +423,16 @@ mod tests {
                     let prior = [0x100, 0x200, 0x400]
                         .map(|part| std::array::from_fn(|i| part | (i as u16) << 13));
                     c.accumulator = prior;
-                    c.pending_high = 0x800;
-                    c.divider = 0x1000;
+                    c.divider = [0x800, 0x1000];
                     c.compute(e, vs, vt, vd, f);
                     let input = b[e % 8];
                     let expected = match f {
-                        0x32 | 0x36 => (input, 0x1000),
-                        0x31 | 0x35 => (0, input | 0x800),
-                        0x30 | 0x34 => (0, input),
-                        _ => (0x800, 0x1000),
+                        0x32 | 0x36 => [input, 0x1000],
+                        0x31 | 0x35 => [0, input | 0x800],
+                        0x30 | 0x34 => [0, input],
+                        _ => [0x800, 0x1000],
                     };
-                    assert_eq!((c.pending_high, c.divider), expected);
+                    assert_eq!(c.divider, expected.map(u32::from));
                     for i in 0..8 {
                         let [high, middle, low] = prior.map(|part| part[i]);
                         let selected = b[match e {

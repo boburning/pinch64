@@ -27,12 +27,17 @@ fn operation(mut item: Item) -> Option<Item> {
             // The ordinary emitter matches these variants. Regions reject
             // ordinary host calls, have a separate vector helper ABI and
             // leave through their own exits.
-            for name in ["Call", "SaveBase", "CallPair", "Boundary"] {
+            for name in ["Call", "SaveBase", "CallPair", "Boundary", "Mark"] {
                 let variant = e.variants.iter_mut().find(|v| v.ident == name).unwrap();
                 variant.attrs.push(
                     syn::parse_quote!(#[expect(dead_code, reason = "no ordinary host in a region")]),
                 );
             }
+        }
+        Item::Enum(e) if ["Mark", "Slice", "Lane"].iter().any(|name| e.ident == name) => {
+            e.attrs.push(
+                syn::parse_quote!(#[expect(dead_code, reason = "no camera marks in a region")]),
+            );
         }
         Item::Const(_) | Item::Enum(_) => {}
         Item::Struct(s)

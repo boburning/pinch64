@@ -127,7 +127,7 @@ pub(super) struct Vectors {
     registers: [Option<Value>; 32],
     written: [bool; 32],
     upper: Option<[Value; 2]>,
-    low: Option<Value>,
+    pub(super) low: Option<Value>,
     /// Address to write back if an operation has changed VCO. Keep the low and
     /// high flags as lane masks until a call or exit. No masks means clear.
     vco: Option<Value>,
@@ -139,11 +139,11 @@ pub(super) struct Vectors {
 
 // Checked offsets span one [u16; 8] or 8 or 16 bytes within DMEM.
 // Neither bank guarantees SIMD alignment, even at offset zero.
-fn row() -> MemFlagsData {
+pub(super) fn row() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
-fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
+pub(super) fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
     let pointer = b.func.dfg.value_type(frame);
     b.ins()
         .load(pointer, MemFlagsData::trusted(), frame, offset as i32)
@@ -234,7 +234,7 @@ fn divide(
 }
 
 impl Vectors {
-    fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
+    pub(super) fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
         *self.pointers.get_or_insert_with(|| {
             (
                 bank(b, frame, offset_of!(Frame<()>, vectors)),
@@ -243,14 +243,14 @@ impl Vectors {
         })
     }
 
-    fn read(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: u8) -> Value {
+    pub(super) fn read(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: u8) -> Value {
         *self.registers[usize::from(i)].get_or_insert_with(|| {
             b.ins()
                 .load(types::I16X8, row(), vectors, i32::from(i) * 16)
         })
     }
 
-    fn write(&mut self, i: u8, value: Value) {
+    pub(super) fn write(&mut self, i: u8, value: Value) {
         self.registers[usize::from(i)] = Some(value);
         self.written[usize::from(i)] = true;
     }
@@ -756,7 +756,7 @@ impl Vectors {
     }
 }
 
-fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
+pub(super) fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
     let zero = b.ins().iconst(types::I16, 0);
     b.ins().splat(types::I16X8, zero)
 }
@@ -849,7 +849,7 @@ fn sum(
     (low, b.ins().bitselect(mask, carried, plain))
 }
 
-fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
+pub(super) fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
     match element {
         0 | 1 => vt,
         8..=15 => {

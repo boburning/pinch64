@@ -39,8 +39,9 @@ use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use compiler::{Compiler, Job, Made};
 use pinch64_native::CompileError;
 use pinch64_native::rsp::{
-    Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Logic, Operand, Operation,
-    Outcome, ProductKind, Runner, Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
+    Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Lane, Logic, Mark, MarkBanks,
+    Operand, Operation, Outcome, ProductKind, Runner, Slice, Transfer, TransferKind, Vector,
+    VectorByte, VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -379,6 +380,10 @@ impl Host for BlockHost<'_> {
         self.vector.banks(self.memory.dmem_mut())
     }
 
+    fn marks(&mut self) -> Option<MarkBanks<'_>> {
+        self.memory.camera.as_mut().map(|camera| camera.banks())
+    }
+
     fn call(&mut self, calls: &Vec<Call>, index: u32, operand: u32) -> u32 {
         match calls[index as usize] {
             Call::Camera(ref words) => {
@@ -587,7 +592,9 @@ impl Code {
             Call::Compute(_, word) => computation(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(word) => scalar_move(word).is_some(),
-            Call::Control(_) | Call::Camera(_) => false,
+            // A promoted plan updates marks in place.
+            Call::Camera(_) => Vector::SUPPORTED,
+            Call::Control(_) => false,
         };
         if self.first < self.words.len() || plan.calls.iter().any(improves) {
             self.until_promotion = PROMOTION_RUNS;
@@ -1105,9 +1112,29 @@ impl Plan {
         let mut segments = Vec::new();
         // The end of the segment, once its branch or jump has been seen.
         let mut end = words.len();
+        // Generated vector code updates marks beside each word. Without it
+        // they take calls in groups.
+        let inline = camera && promote && Vector::SUPPORTED;
+        let grouped = camera && !inline;
         let mut group = CameraGroup::default();
         for (index, (word_pc, word)) in addresses(pc, words).enumerate() {
-            if camera && word >> 26 >= 0x20 {
+            if inline {
+                match mark(word) {
+                    Some(mark) => operations.extend(mark.map(Operation::Mark)),
+                    None => {
+                        operations.push(Operation::Call {
+                            index: calls.len() as u32,
+                            input: if word >> 26 >= 0x20 {
+                                ((word >> 21) & 31) as u8
+                            } else {
+                                0
+                            },
+                            output: 0,
+                        });
+                        calls.push(Call::Camera([word].into()));
+                    }
+                }
+            } else if grouped && word >> 26 >= 0x20 {
                 group.address(operations.len(), ((word >> 21) & 31) as u8);
             }
             let before = operations.len();
@@ -1180,7 +1207,7 @@ impl Plan {
             }
             work.words += 1;
             let boundary = index + 1 == end;
-            if camera && (boundary || (group.second.is_some() && words[index + 1] >> 26 >= 0x20)) {
+            if grouped && (boundary || (group.second.is_some() && words[index + 1] >> 26 >= 0x20)) {
                 group.finish(&words[..=index], &mut operations, &mut calls);
             }
             if boundary {
@@ -1343,6 +1370,128 @@ fn camera_words(words: &[u32]) -> Box<[u32]> {
     }
     kept.reverse();
     kept.into()
+}
+
+/// The update of the camera's marks for `word`, as [`Camera::step`] makes it.
+/// The inner option is empty for a word without one, the outer for a word that
+/// takes a call.
+///
+/// [`Camera::step`]: super::camera::Camera::step
+fn mark(word: u32) -> Option<Option<Mark>> {
+    let field = |shift: u32| ((word >> shift) & 31) as u8;
+    let (rs, rt, rd) = (field(21), field(16), field(11));
+    let join = |output, left, right| {
+        // A register joined with itself or with register zero stays as it is.
+        let same = (left == output || left == 0) && (right == output || right == 0);
+        let kept = same && (left == output || right == output);
+        (output != 0 && !kept).then_some(Mark::Join {
+            output,
+            left,
+            right,
+        })
+    };
+    let offset = word as i16;
+    let width = match (word >> 26) & 3 {
+        0 => Width::Byte,
+        1 => Width::Halfword,
+        _ => Width::Word,
+    };
+    Some(match word >> 26 {
+        0 => match word & 63 {
+            9 => join(rd, 0, 0),
+            0..=7 | 32.. => join(rd, rs, rt),
+            _ => None,
+        },
+        1 if matches!(rt, 16 | 17) => join(31, 0, 0),
+        3 => join(31, 0, 0),
+        8..=14 => join(rt, rs, 0),
+        15 => join(rt, 0, 0),
+        0x10 if rs == 0 => join(rt, 0, 0),
+        0x20 | 0x21 | 0x23..=0x25 | 0x27 => (rt != 0).then_some(Mark::Load {
+            output: rt,
+            base: rs,
+            offset,
+            width,
+        }),
+        0x28 | 0x29 | 0x2b => Some(Mark::Store {
+            source: rt,
+            base: rs,
+            offset,
+            width,
+        }),
+        0x32 | 0x3a => Some(Mark::Transfer(transfer(word)?)),
+        0x12 if rs < 16 => match scalar_move(word)? {
+            Operation::ReadVector { output, source } => {
+                (output != 0).then_some(Mark::ReadVector { output, source })
+            }
+            Operation::ReadControl { output, source } => {
+                (output != 0).then_some(Mark::ReadControl { output, source })
+            }
+            Operation::WriteVector { input, destination } => {
+                Some(Mark::WriteVector { input, destination })
+            }
+            _ => return None,
+        },
+        0x12 => vector_mark(word),
+        _ => None,
+    })
+}
+
+/// Products replace the accumulator. Multiply-adds depend on its earlier
+/// slices and carry between them. Everything else replaces the low slice.
+fn vector_mark(word: u32) -> Option<Mark> {
+    use Slice::{Clear, Join, Keep};
+    let field = |shift: u32| ((word >> shift) & 31) as u8;
+    let (vt, vs, vd) = (field(16), field(11), field(6));
+    let element = field(21) & 15;
+    let function = word & 63;
+    let spread = |sources, accumulator, high, low, output| {
+        Some(Mark::Vector {
+            vd,
+            vs,
+            vt,
+            element,
+            sources,
+            accumulator,
+            high,
+            low,
+            output,
+        })
+    };
+    let lane = |kind| {
+        Some(Mark::Lane {
+            kind,
+            vd,
+            lane: vs & 7,
+            vt,
+            element,
+        })
+    };
+    match function {
+        0x37 | 0x3f => None,
+        0x1d => Some(Mark::ReadAccumulator { vd, element }),
+        0x33 => lane(Lane::Move),
+        0x32 | 0x36 => lane(Lane::High),
+        0x31 | 0x35 => lane(Lane::Double),
+        0x30 | 0x34 => lane(Lane::Single),
+        0..=15 => spread(
+            function != 11,
+            matches!(function, 2 | 8..=15),
+            if function == 4 { Clear } else { Join },
+            match function {
+                3 | 7 => Clear,
+                11 | 15 => Keep,
+                _ => Join,
+            },
+            Join,
+        ),
+        // A register without itself is zero whatever it held.
+        0x2c if vs == vt && element <= 1 => spread(false, false, Keep, Clear, Clear),
+        0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
+            spread(true, false, Keep, Join, Clear)
+        }
+        _ => spread(true, false, Keep, Join, Join),
+    }
 }
 
 /// Append the operations for `word` at `pc` and classify it. Mirrors
