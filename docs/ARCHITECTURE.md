@@ -5956,7 +5956,18 @@ Command `1d` with 11 bytes sent and one requested is the PixelFX N64 Game ID,
 which [libdragon](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h)
 sends to port 1 for a video mod that only listens. A controller gives it no
 response either. This rests on the command being fire and forget, not on a
-controller capture. Other unknown controller commands stop.
+controller capture. Other unknown controller commands requesting a reply
+still stop.
+
+For a standard controller, Read (`01`) has no arguments and returns four
+bytes. See [libdragon's Read structure](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L369-L404)
+and [N64brew Joybus](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942).
+The [PIF handshake](https://n64brew.dev/wiki/PIF-NUS?oldid=5759)
+sends the full TX count before receiving. For padded Reads we infer that
+the controller still answers the opcode. A short RX takes the prefix,
+a long one sets bit 6 and preserves the tail, and an empty port sets
+bit 7 without supplying data. The controller's response to surplus TX
+bytes needs a hardware capture.
 
 The one-byte PIF line-reset escape `fd` occupies the selected channel and
 advances to the next one. It has no reply header or data. The prepared
@@ -5969,13 +5980,14 @@ does not sample input. Clearing bit 6 allows a later read to use the same
 offset without configuring again. See the SM5 [channel transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L641-L658)
 and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L734-L755).
 The reference models the frame and RD64B completion. Wire pulse duration,
-device-specific reset effects and send-only transfers to connected
-devices remain uncovered. On an empty controller port a send-only
-packet clears both RX flags and leaves the next packet intact. This
-assumes successful transmission. The [SM5 transfer loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L658-L705)
-skips receive-error polling for a zero count. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L131-L181)
-sets bit 7 even then. The firmware model is the basis here, pending
-a console measurement.
+device-specific reset effects and send-only operations with known
+controller effects remain uncovered. On an empty controller port, or for
+an unknown command on a standard controller, a send-only packet clears
+both RX flags and leaves the next packet intact. We assume no device
+effect for an unknown command and successful transmission. The SM5
+[receive count copy](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L749-L755)
+clears both flags and the [transfer loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L658-L705)
+skips receive-error polling for a zero count.
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·

@@ -1692,9 +1692,9 @@ impl Si {
             let packet = &mut frame[window];
             packet[1] &= 0x3f;
             if packet[1] == 0 {
-                // Only an empty port accepts a send-only command. Like a
-                // live 00 00 header it clears stale flags, but the SM5
-                // receive loop never checks for a missing response.
+                // Admitted send-only commands have no device effects.
+                // The SM5 clears the flags even for a live 00 00 header,
+                // then skips the receive loop and its error check.
                 continue;
             }
             let poll = match channel {
@@ -2423,6 +2423,91 @@ mod tests {
         let mut expected = [0; 64];
         expected[..reply.len()].copy_from_slice(reply);
         assert_eq!(&ram[64..], &expected);
+    }
+
+    #[test]
+    fn send_only_unknown_commands_leave_controller_and_next_channel_alone() {
+        for port in 0..4 {
+            for tx in [1, 3, 8] {
+                let mut si = Si::cartridge(None);
+                assert!(si.set_cartridge_controller(port, Some(ControllerState::default())));
+                si.change_pak(port, super::PakChange::InsertRumble).unwrap();
+                let mut frame = vec![0; port];
+                frame.extend([tx, 0xc0, 0x42]);
+                frame.resize(port + 2 + usize::from(tx), 0xfe);
+                let next = frame.len();
+                frame.extend([1, 3, 0, 7, 8, 9, 0xfe]);
+                let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
+                frame[port + 1] = 0;
+                frame[next + 1] = 0x83;
+                complete_reply(&mut si, &mut ram, 12, &frame);
+                assert!(si.last_poll(port).is_none());
+
+                // No accidental Info command consuming the insertion latch.
+                let mut info = vec![0; port];
+                info.extend([1, 3, 0, 0, 0, 0, 0xfe]);
+                let mut ram = issue_reply(&mut si, &info, 20, 30, false);
+                info[port + 3..port + 6].copy_from_slice(&[5, 0, 3]);
+                complete_reply(&mut si, &mut ram, 32, &info);
+            }
+        }
+    }
+
+    #[test]
+    fn send_only_before_padded_read_keeps_each_port_independent() {
+        for plugged in [false, true] {
+            let mut si = Si::cartridge(None);
+            let pad = ControllerState {
+                buttons: 0x1000,
+                x: 2,
+                y: 3,
+            };
+            assert!(si.set_cartridge_controller(1, Some(pad)));
+            assert!(si.set_cartridge_controller(2, plugged.then_some(pad)));
+            assert!(si.set_cartridge_controller(3, Some(pad)));
+            let mut frame = [
+                0x81, 0xc1, 1, 0xaa, // counted skip
+                3, 0xc0, 0x0f, 0, 0, // send only
+                2, 5, 1, 0xfe, 9, 9, 9, 9, 9, // padded Read
+                1, 3, 0, 0, 0, 0, 0xfe, // Info
+            ];
+            let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
+            frame[5] = 0;
+            frame[10] = if plugged { 0x45 } else { 0x85 };
+            if plugged {
+                frame[13..17].copy_from_slice(&[0x10, 0, 2, 3]);
+            }
+            frame[21..24].copy_from_slice(&[5, 0, 2]);
+            complete_reply(&mut si, &mut ram, 12, &frame);
+        }
+    }
+
+    #[test]
+    fn padded_reads_use_the_counted_window_on_each_controller() {
+        for port in 0..4 {
+            for (tx, rx) in [(1u8, 2u8), (2, 4), (15, 15)] {
+                let mut si = Si::cartridge(None);
+                let pad = ControllerState {
+                    buttons: 0x8000,
+                    x: 7,
+                    y: -1,
+                };
+                assert!(si.set_cartridge_controller(port, Some(pad)));
+                let mut frame = vec![0xfd; port];
+                frame.extend([0xff, tx, rx | 0xc0, 1]);
+                let start = port + 3 + usize::from(tx);
+                frame.resize(start, 0xfe);
+                frame.resize(start + usize::from(rx), 0xaa);
+                frame.extend([0xfe, 1, 3, 0, 0, 0, 0]);
+                let mut ram = issue_reply(&mut si, &frame, 0, 10, false);
+                let received = usize::from(rx.min(4));
+                frame[port + 2] = if rx > 4 { rx | 0x40 } else { rx };
+                let expected = &[0x80, 0, 7, 0xff][..received];
+                frame[start..start + received].copy_from_slice(expected);
+                complete_reply(&mut si, &mut ram, 12, &frame);
+                assert_eq!(si.last_poll(port).unwrap().1, expected);
+            }
+        }
     }
 
     #[test]

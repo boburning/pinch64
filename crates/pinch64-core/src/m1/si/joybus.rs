@@ -119,10 +119,17 @@ fn supported(
     cartridge: CartridgeDevices,
 ) -> bool {
     match channel {
-        port if port < PORTS && ports[port] == PortDevice::Controller => matches!(
-            (tx, rx, command),
-            (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (4..=35, 1.., 3) | (11, 1, GAME_ID)
-        ),
+        port if port < PORTS && ports[port] == PortDevice::Controller => match command {
+            0 | RESET_INFO => tx == 1 && rx != 0,
+            // Read has no arguments. The PIF sends the whole counted
+            // request before receiving the controller's four-byte reply.
+            1 => rx != 0,
+            2 => tx == 3 && rx != 0,
+            3 => (4..=35).contains(&tx) && rx != 0,
+            // No modeled controller operation. Only Game ID has a
+            // qualified no-answer result when a reply is requested.
+            _ => rx == 0 || (tx, rx, command) == (11, 1, GAME_ID),
+        },
         // A mouse answers Info, reset and reads. It gives Pak commands no
         // answer.
         port if port < PORTS && ports[port] == PortDevice::Mouse => matches!(
