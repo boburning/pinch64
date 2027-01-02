@@ -19,6 +19,11 @@ impl MipsInterface {
     pub(crate) const PI_INTERRUPT: u8 = 1 << 4;
     pub(crate) const DP_INTERRUPT: u8 = 1 << 5;
 
+    /// The interrupts that reach the CPU.
+    pub(crate) fn mask(&self) -> u8 {
+        self.mask
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress, sources: u8) -> Option<u32> {
         match physical.0 & 0xfff0_000f {
             0x0430_0000 => Some(u32::from(self.mode())),

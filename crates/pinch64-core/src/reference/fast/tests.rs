@@ -503,7 +503,10 @@ impl Bench {
             },
             status: probe.status,
             write_latch: probe.write_latch,
-            epc: None,
+            epc: probe.epc,
+            returned: false,
+            returns_above: i64::MIN,
+            interrupt_mask: 0,
             cause: PENDING,
             pc: probe.pc,
             slot: probe.slot,
@@ -548,7 +551,7 @@ impl Bench {
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
         (probe.status, probe.write_latch) = (burst.status, burst.write_latch);
-        probe.epc = burst.epc.unwrap_or(probe.epc);
+        probe.epc = burst.epc;
         (end, count, left)
     }
 }
@@ -1366,6 +1369,136 @@ fn moves_of_status_in_a_burst_leave_what_the_exact_step_leaves() {
         assert!(matches!(progress, Progress::Step { .. }), "{word:08x}");
         assert_eq!(machine.state_digest(), before, "{word:08x}");
     }
+}
+
+/// A burst returns to a thread as the exact step does, unless that lets an
+/// interrupt in or is when rounds of a waiting thread are looked for.
+#[test]
+fn a_burst_returns_to_a_thread_as_the_exact_step_does() {
+    let other = CODE + 0x1008;
+    let words = [
+        i(0x23, 11, 13, 12), // lw t5, MI_INTR_MASK
+        i(ADDIU, 13, 14, 1),
+        MTC0_EPC | 8 << 16,
+        Cop0::ERET,
+    ];
+    let machine = |status: u32| {
+        let mut m = at_a_word(0, status);
+        write(&mut m.ram, CODE, &words);
+        // It reads the LLbit, which ERET clears: SC r0, 0(t4).
+        write(&mut m.ram, other, &[i(ADDIU, 13, 15, 2), i(0x38, 12, 0, 0)]);
+        // No line is filled, so that the exact steps take the same time.
+        for line in [CODE, other].map(|at| (at & 0x1fff_ffff) >> 5) {
+            m.fast_state().fetched[line as usize % FETCH_LINES] = line + 1;
+        }
+        m.cpu.gpr[8] = other as i32 as u64;
+        m.cpu.gpr[11] = 0xffff_ffff_a430_0000;
+        m.cpu.gpr[12] = DATA as i32 as u64;
+        m.cop0.as_mut().unwrap().ll_bit = true;
+        m.cpu_stall.as_mut().unwrap().cop1_result = None;
+        m.yields.due = SLICE;
+        m
+    };
+    let request = |instruction_budget| RunRequest {
+        stop_at: None,
+        instruction_budget,
+        event_at: None,
+    };
+    let mode = CU1 | FR | EXL;
+    for status in [mode, mode | IE, mode & !EXL] {
+        let mut step = machine(status);
+        for _ in 0..5 {
+            assert!(step.step::<false, false>(None).is_ok());
+            step.pay_fast_stall();
+        }
+        assert_eq!(step.cpu.pc.0, other as i32 as u64 + 4);
+        assert_eq!(step.cpu.gpr[13..16], [1, 2, 3]);
+        assert!(!step.cop0.as_ref().unwrap().ll_bit);
+        // The budget counts ticks: five words, a read and two moves of COP0.
+        let mut burst = machine(status);
+        let progress = burst.burst_fast(&request(18), 0);
+        assert!(matches!(progress, Progress::Used(5)), "{status:x}");
+        assert_eq!(burst.state_digest(), step.state_digest(), "{status:x}");
+    }
+    // Rounds are looked for from a time on, here the ERET's own. A tick later
+    // is too late to keep it from running.
+    let mut m = machine(mode);
+    m.yields.due = 16;
+    assert!(matches!(m.burst_fast(&request(18), 0), Progress::Used(5)));
+    for (status, due) in [(mode | IE | PENDING, SLICE), (mode, 0), (mode, 15)] {
+        let mut m = machine(status);
+        m.yields.due = due;
+        let progress = m.burst_fast(&request(18), 0);
+        assert!(matches!(progress, Progress::Stopped(3)), "{status:x}");
+        let before = m.state_digest();
+        let progress = m.burst_fast(&request(18), 3);
+        let to_step = matches!(
+            progress,
+            Progress::Step {
+                local: true,
+                returns: true
+            }
+        );
+        assert!(to_step, "{status:x}");
+        assert_eq!(m.state_digest(), before, "{status:x}");
+    }
+    // Alone, ERET closes the row in the bank of the code as a step does.
+    let [mut burst, mut step] = [(); 2].map(|()| {
+        let mut m = at_a_word(Cop0::ERET, mode);
+        m.cop0.as_mut().unwrap().epc = VirtualAddress(other as i32 as u64);
+        m.yields.due = SLICE;
+        m
+    });
+    assert!(matches!(
+        burst.burst_fast(&request(1), 0),
+        Progress::Used(1)
+    ));
+    assert!(step.step::<false, false>(None).is_ok());
+    step.pay_fast_stall();
+    assert_eq!(burst.state_digest(), step.state_digest());
+    // Only the exact step loads the mask in a delay slot.
+    let mut m = machine(mode);
+    write(&mut m.ram, CODE, &[i(4, 0, 0, 2), words[0]]);
+    assert!(matches!(m.burst_fast(&request(18), 0), Progress::Used(1)));
+    assert!(matches!(
+        m.burst_fast(&request(18), 1),
+        Progress::Step { local: true, .. }
+    ));
+}
+
+/// The second round leaves the same registers, but its ERET leads elsewhere.
+#[test]
+fn a_round_that_returns_by_epc_is_not_told_to_repeat() {
+    let mode = CU1 | FR;
+    let mut m = at_a_word(0, mode);
+    // States are kept only after some time.
+    let round = CODE + 0x300;
+    let words = [
+        MTC0_STATUS | 8 << 16,
+        Cop0::ERET,
+        MTC0_EPC | 9 << 16, // where the first ERET leads
+        i(4, 0, 0, -4i32 as u32),
+        0,
+        i(ADDIU, 0, 15, 1), // where the second one does
+        i(4, 0, 0, -1i32 as u32),
+        0,
+    ];
+    write(&mut m.ram, round, &words);
+    write(&mut m.ram, round - 8, &[i(4, 0, 0, 1), 0]);
+    for line in (CODE & 0x1fff_ffff) / 32..=(round & 0x1fff_ffff) / 32 {
+        m.fast_state().fetched[line as usize % FETCH_LINES] = line + 1;
+    }
+    m.cpu.gpr[8] = (mode | EXL).into();
+    m.cpu.gpr[9] = (round + 20) as i32 as u64;
+    m.cop0.as_mut().unwrap().epc = VirtualAddress((round + 8) as i32 as u64);
+    m.yields.due = SLICE;
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1000,
+        event_at: None,
+    };
+    m.burst_fast(&request, 0);
+    assert_eq!(m.cpu.gpr[15], 1);
 }
 
 /// A burst reads Count at the time at which the exact step would, and doesn't

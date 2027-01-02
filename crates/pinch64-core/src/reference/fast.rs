@@ -4,9 +4,10 @@
 //!
 //! Bounded bursts of ordinary instructions run over this machine's registers
 //! and RDRAM in [`burst`]. Anything that a burst does not implement, including
-//! every device register, exception, unusual arithmetic case and COP0 operation
-//! but the usual moves of Status, reads of Count and writes of EPC, goes to
-//! [`Machine::step`]. Nothing recognizes a title, a library or a routine.
+//! every exception, unusual arithmetic case, device register but MI's interrupt
+//! mask in a load, and COP0 operation but the usual moves of Status, reads of
+//! Count, writes of EPC and ERET, goes to [`Machine::step`]. Nothing recognizes a
+//! title, a library or a routine.
 //!
 //! The timing differs from the exact engine's and is part of the guest's
 //! state, as [`PROFILE`]:
@@ -43,9 +44,10 @@
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
 //!   and for computations in another rounding mode than nearest. Those two, the
-//!   moves of Status, the reads of Count and the writes of EPC run in a burst
-//!   only to save host time, and cost and record what an exact step would, but
-//!   for a result that the next word can't wait for;
+//!   moves of Status, the reads of Count, the writes of EPC, ERET and the loads
+//!   of MI's interrupt mask run in a burst only to save host time, and cost and
+//!   record what an exact step would, but for a result that the next word can't
+//!   wait for;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -457,15 +459,15 @@ impl Lines {
 /// An entry of [`FastState::posted`] that names no line of RDRAM.
 const NOTHING: u32 = u32::MAX;
 
-/// Only these local instructions can change whether IP2 is visible.
-/// can_burst excludes ERL, so ERET clears EXL.
-fn changes_rcp_delivery(word: u32, gpr: &[u64; 32], status: u32) -> bool {
-    let after = match word {
-        Cop0::ERET => status & !2,
-        _ if word & 0xffe0_ffff == 0x4080_6000 => gpr[(word >> 16 & 31) as usize] as u32,
-        _ => return false,
-    };
-    burst::changes_rcp_gate(status, after)
+/// What ERET or MTC0 to Status leaves there. Only these local instructions
+/// can change whether IP2 is visible. can_burst excludes ERL, so ERET clears
+/// EXL.
+fn status_after(word: u32, gpr: &[u64; 32], status: u32) -> Option<u32> {
+    match word {
+        Cop0::ERET => Some(status & !Cop0::EXL),
+        _ if word & 0xffe0_ffff == 0x4080_6000 => Some(gpr[(word >> 16 & 31) as usize] as u32),
+        _ => None,
+    }
 }
 
 /// After checking for a change to the RCP interrupt gate, whether
@@ -483,16 +485,10 @@ fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
             word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14 | 28)
         }
         0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
-        _ if word >> 26 == 0x23 => names_interrupt_mask(word, gpr),
+        _ if word >> 26 == 0x23 => burst::names_interrupt_mask(word, gpr),
         _ if word >> 26 == 0x2f => matches!(word >> 16 & 31, 4 | 5),
         _ => word >> 26 == 0x11,
     }
-}
-
-/// Whether a load or store names MI_INTR_MASK.
-fn names_interrupt_mask(word: u32, gpr: &[u64; 32]) -> bool {
-    let base = gpr[(word >> 21 & 31) as usize];
-    base.wrapping_add(word as i16 as u64) == 0xffff_ffff_a430_000c
 }
 
 /// Host translations for bursts, derived from the machine and not guest
@@ -1368,6 +1364,10 @@ impl Machine {
             }
         }
         let rsp_is_current = rsp_can_signal && !self.owes_rsp_word();
+        let returns_above = self
+            .yields
+            .ignores_returns_for(now)
+            .map_or(i64::MAX, |time| left.saturating_sub_unsigned(time));
         let map = self
             .fast_map
             .get_or_insert_with(|| Box::new(PageMap::new(self.ram.len())));
@@ -1463,7 +1463,10 @@ impl Machine {
             fcsr,
             status: cop0.status,
             write_latch: cop0.write_latch,
-            epc: None,
+            epc: cop0.epc.0,
+            returned: false,
+            returns_above,
+            interrupt_mask: self.mi.as_ref().map_or(0, MipsInterface::mask),
             cause: cop0.cause(rcp_interrupt),
             publish: None,
             turn: None,
@@ -1484,7 +1487,8 @@ impl Machine {
             .and_then(|(fd, next)| (next == burst.pc).then_some(fd));
         let stepped_banks = burst.stepped_banks;
         self.yields.broken |= burst.breaks_round;
-        let (status, write_latch, epc) = (burst.status, burst.write_latch, burst.epc);
+        let (status, write_latch) = (burst.status, burst.write_latch);
+        let (epc, returned) = (VirtualAddress(burst.epc), burst.returned);
         // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time - (burst.fills + burst.data_fills) * u64::from(LINE_FILL) - burst.stalls;
@@ -1500,10 +1504,8 @@ impl Machine {
         });
         if count != 0 {
             let cop0 = self.cop0.as_mut().expect("checked");
-            (cop0.status, cop0.write_latch) = (status, write_latch);
-            if let Some(epc) = epc {
-                cop0.epc = VirtualAddress(epc);
-            }
+            (cop0.status, cop0.write_latch, cop0.epc) = (status, write_latch, epc);
+            cop0.ll_bit &= !returned;
             cop0.tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = result;
             if stepped_banks != 0
@@ -1558,18 +1560,20 @@ impl Machine {
         if self.cpu.delay_slot.is_some() {
             return false;
         }
+        let cop0 = self.cop0.as_ref().expect("checked");
+        if let Some(after) = status_after(word, &self.cpu.gpr, cop0.status) {
+            let cause = cop0.cause(self.rcp_interrupt_requested());
+            let now = self.cpu.time.ticks();
+            return !burst::only_sets_mask(cop0.status, after, cause)
+                || word == Cop0::ERET && self.yields.ignores_returns_for(now).is_none();
+        }
         match word >> 26 {
-            0x10 if word & 0xffe0_ffff == 0x4080_6000 => {
-                let cop0 = self.cop0.as_ref().expect("checked");
-                let value = self.cpu.gpr[(word >> 16 & 31) as usize] as u32;
-                let cause = cop0.cause(self.rcp_interrupt_requested());
-                !burst::only_sets_mask(cop0.status, value, cause)
-            }
             // MFC0 of Count or Status, MTC0 to EPC.
             0x10 => !matches!(
                 word & 0xffe0_ffff,
                 burst::READS_COUNT | 0x4000_6000 | burst::WRITES_EPC
             ),
+            0x23 if burst::names_interrupt_mask(word, &self.cpu.gpr) => false,
             0x20..=0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
                 let base = self.cpu.gpr[(word >> 21 & 31) as usize];
                 let address = base.wrapping_add(word as i16 as u64) as u32;
@@ -1588,7 +1592,8 @@ impl Machine {
             .fast_map
             .as_ref()
             .and_then(|map| map.word(&self.ram, pc));
-        if word.is_some_and(|word| changes_rcp_delivery(word, &self.cpu.gpr, status))
+        let after = word.and_then(|word| status_after(word, &self.cpu.gpr, status));
+        if after.is_some_and(|after| burst::changes_rcp_gate(status, after))
             && self.rsp_can_signal()
             && self.rsp_ahead.quiet_ticks(now) == 0
             && self.owes_rsp_word()

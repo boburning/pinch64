@@ -4,9 +4,11 @@
 //!
 //! Each word either completes with the exact architectural result (less the
 //! FPU Inexact flag, see [`Burst::compute_in_mode`]) or is refused before any
-//! effect, and then goes to the exact step. Refused are every device address,
-//! exception, subnormal, NaN, infinity and reserved encoding, and every COP0
-//! word but the moves of Status that [`Burst::write_status`] allows.
+//! effect, and then goes to the exact step. Refused are every device address but
+//! that of MI's interrupt mask in a load, every exception, subnormal, NaN,
+//! infinity and reserved encoding, and every COP0 word but reads of Count,
+//! writes of EPC, and the moves of Status and ERET that
+//! [`Burst::change_status`] allows.
 
 use super::{DATA_LINES, FETCH_LINES, LINE_FILL};
 use crate::cop0::Cop0;
@@ -28,6 +30,12 @@ mod modes;
 pub(super) fn changes_rcp_gate(before: u32, after: u32) -> bool {
     let open = |status| Cop0::interrupt_enabled(status, 1 << 10);
     open(before) != open(after)
+}
+
+/// Whether a load or store names MI_INTR_MASK.
+pub(super) fn names_interrupt_mask(word: u32, gpr: &[u64; 32]) -> bool {
+    let base = gpr[(word >> 21 & 31) as usize];
+    base.wrapping_add(word as i16 as u64) == 0xffff_ffff_a430_000c
 }
 
 /// Whether a new Status only enables or disables interrupts, if by the
@@ -98,8 +106,15 @@ pub(super) struct Burst<'a> {
     /// caller puts them back.
     pub status: u32,
     pub write_latch: u64,
-    /// What a word has written to COP0's EPC. `None` at the start.
-    pub epc: Option<u64>,
+    /// COP0's EPC, which the caller puts back too.
+    pub epc: u64,
+    /// An ERET has run, which clears COP0's LLbit.
+    pub returned: bool,
+    /// An ERET runs only while more than this is left. A later one is for the
+    /// caller, which then looks for rounds of a waiting thread.
+    pub returns_above: i64,
+    /// MI's interrupt mask, which nothing in a burst changes.
+    pub interrupt_mask: u8,
     /// COP0's Cause, which nothing in a burst changes.
     pub cause: u32,
     pub ram: &'a mut [u8],
@@ -312,6 +327,8 @@ enum Flow {
     /// It cost and recorded only what an exact step would. A read of Count has
     /// yet to set its register, by the time taken until then.
     Stepped,
+    /// ERET, which has yet to run, by the time taken until then.
+    Return,
     Branch {
         target: u64,
         /// The next word is a delay slot, not one that a likely branch skips.
@@ -540,6 +557,15 @@ impl Burst<'_> {
                         }
                         pc & 0xffc == 0
                     }
+                    Flow::Return => {
+                        if self.return_with(self.left - spent).is_err() {
+                            break 'burst End::Step;
+                        }
+                        spent += 1;
+                        self.stepped(pc, at);
+                        pc = self.epc;
+                        continue 'burst;
+                    }
                     Flow::Next | Flow::Transfer(false) => {
                         spent += 1;
                         self.fetched(pc, at);
@@ -734,7 +760,7 @@ impl Burst<'_> {
         if self.rounds.pc == pc
             && let Some(kept) = &self.rounds.kept
         {
-            // No line was filled, so none will be. Nothing in a burst reads
+            // No line was filled, so none will be. Nothing in a round reads
             // the hidden bits, EPC or COP0's last write. This round has left
             // them as any later one would.
             let same = !self.rounds.changed
@@ -805,7 +831,7 @@ impl Burst<'_> {
     #[inline(never)]
     fn delay_slot(&mut self, word: Word) -> Done {
         match self.operate::<false>(word, 0, 0)? {
-            Flow::Branch { .. } => Err(Refused),
+            Flow::Branch { .. } | Flow::Return => Err(Refused),
             Flow::Next | Flow::Transfer(_) | Flow::Stepped => Ok(()),
         }
     }
@@ -1403,10 +1429,11 @@ impl Burst<'_> {
             }
             0x10 if PEEK && word.0 & 0xffe0_ffff == WRITES_EPC => {
                 self.write_latch = self.b(word);
-                self.epc = Some(self.write_latch);
+                self.epc = self.write_latch;
                 self.stall(1);
                 return Ok(Flow::Stepped);
             }
+            0x10 if PEEK && word.0 == Cop0::ERET => return Ok(Flow::Return),
             0x10 if PEEK && word.0 & 0xffff == 12 << 11 => {
                 match word.rs() {
                     0 => self.set(word.rt(), sign(self.status)),
@@ -1472,7 +1499,10 @@ impl Burst<'_> {
                 ));
             }
             0x23 => {
-                let value = u32::from_be_bytes(self.load(word)?);
+                let Ok(bytes) = self.load(word) else {
+                    return self.load_interrupt_mask::<PEEK>(word);
+                };
+                let value = u32::from_be_bytes(bytes);
                 self.set(word.rt(), sign(value));
                 return Ok(Flow::Transfer(
                     self.next::<PEEK>(pc, at).names_loaded(word.rt()),
@@ -1843,15 +1873,41 @@ impl Burst<'_> {
         Ok(())
     }
 
-    /// MTC0 to Status as [`only_sets_mask`] allows. One that lets an interrupt in
-    /// goes to the exact step, which ends the slice for it.
     fn write_status(&mut self, value: u64) -> Done {
-        let status = value as u32;
+        self.change_status(value as u32)?;
+        self.write_latch = value;
+        Ok(())
+    }
+
+    /// MTC0 to Status or ERET, as [`only_sets_mask`] allows. One that lets an
+    /// interrupt in goes to the exact step, which ends the slice for it.
+    fn change_status(&mut self, status: u32) -> Done {
         require(only_sets_mask(self.status, status, self.cause))?;
         require(!self.rsp_can_signal || !changes_rcp_gate(self.status, status))?;
-        (self.status, self.write_latch) = (status, value);
+        self.status = status;
         self.stall(1);
         Ok(())
+    }
+
+    /// ERET to [`Self::epc`] with this much left.
+    fn return_with(&mut self, left: i64) -> Done {
+        require(left > self.returns_above)?;
+        self.change_status(self.status & !Cop0::EXL)?;
+        self.returned = true;
+        // No round that reads EPC can be told to repeat.
+        self.rounds.forget();
+        Ok(())
+    }
+
+    /// LW of MI_INTR_MASK, which threads save and load with their registers.
+    #[cold]
+    #[inline(never)]
+    fn load_interrupt_mask<const PEEK: bool>(&mut self, word: Word) -> Result<Flow, Refused> {
+        require(PEEK && names_interrupt_mask(word.0, self.gpr))?;
+        self.set(word.rt(), self.interrupt_mask.into());
+        // This port takes the same time whenever it is read.
+        self.stall(cpu_stall::RcpReadPort::Mips.word_read(0));
+        Ok(Flow::Stepped)
     }
 
     /// MFC0 of Count with this much left. What a round does may follow from it,
