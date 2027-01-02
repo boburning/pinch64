@@ -171,7 +171,7 @@ export component PictureRows inherits VerticalLayout {
         clicked => { root.request(Intent.picture-flashing); }
     }
     if root.resolution : MenuButton {
-        private property <bool> explain-change: root.screen.paused && root.screen.display-editable
+        private property <bool> explain-change: root.screen.paused
             && root.screen.resolution != GameResolution.original-next
             && root.screen.resolution != GameResolution.double-next;
         caption: self.explain-change ? @tr("Game resolution (changes on reopening)") : @tr("Game resolution");
@@ -180,7 +180,7 @@ export component PictureRows inherits VerticalLayout {
             : root.screen.resolution == GameResolution.original-next ? @tr("Original when reopened")
             : root.screen.resolution == GameResolution.double-next ? @tr("Double when reopened")
             : @tr("Double couldn’t start");
-        description: root.screen.paused && root.screen.display-editable
+        description: root.screen.paused
             ? @tr("Double draws the game more finely and needs a faster graphics card.")
             : @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
         read-below: root.skipped-wider;

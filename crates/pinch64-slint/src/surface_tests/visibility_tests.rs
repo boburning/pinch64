@@ -4325,7 +4325,7 @@ fn a_controller_can_read_settings_when_only_back_is_enabled() {
         (
             SettingsPage::Picture,
             "Picture settings · Couldn’t use this game’s",
-            "Game resolution · Original",
+            "Game resolution (changes on reopening) · Original",
         ),
         (
             SettingsPage::Speed,
@@ -5114,6 +5114,17 @@ fn repeated_setting_changes_stay_on_their_row() {
                 .unwrap()
                 .contains("faster graphics card")
         );
+        // Saving temporarily disables the row. A changed description
+        // here would announce the explanation again before the result.
+        let before = row.accessible_description();
+        ui.set_screen(Screen {
+            waiting: true,
+            display_editable: false,
+            ..ui.get_screen()
+        });
+        draw(&ui);
+        assert_eq!(row.accessible_label().as_deref(), Some(label.as_str()));
+        assert_eq!(row.accessible_description(), before);
     }
     show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
