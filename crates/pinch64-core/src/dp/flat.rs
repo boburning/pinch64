@@ -2146,9 +2146,7 @@ mod tests {
                 list.push(&c);
             }
             page.iter().for_each(|c| list.push(c));
-            if split {
-                capture.submission_boundaries = (4..=list.len()).collect();
-            }
+            capture.submission_boundaries = (4..=list.len()).collect();
             let mut camera = vec![false; list.len()];
             for _ in 0..20 {
                 list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
