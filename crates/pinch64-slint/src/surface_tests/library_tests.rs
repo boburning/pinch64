@@ -966,6 +966,12 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
         ui.get_folders().status == FolderStatus::Ready
     });
     assert_eq!(ui.get_folders().folder, "");
+    // The focused list already describes the places.
+    assert!(
+        !ElementHandle::find_by_accessible_label(&ui, "Choose where to look.")
+            .any(|e| e.accessible_live_region()
+                == Some(i_slint_backend_testing::AccessibleLiveness::Polite))
+    );
     press(MenuCommand::Activate);
     until(&ui, "the first place opens", || {
         ui.get_folders().status == FolderStatus::Ready
@@ -1022,6 +1028,14 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
         let all = ["more (folder)", "bad.z64", "Fix.BPS", "notes.txt"];
         assert_eq!(files(), all);
         assert!(shows(&ui, "3 files to choose"));
+        // A focus update can arrive alongside the live result.
+        let list = ElementHandle::find_by_element_id(&ui, "FolderPanel::list")
+            .next()
+            .unwrap();
+        assert_ne!(
+            list.accessible_description().as_deref(),
+            Some("3 files to choose")
+        );
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
     }

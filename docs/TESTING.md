@@ -5236,6 +5236,17 @@ or Stay paused selected. Hold the opening press across the delay and resize.
 Move to the other answer, check the full warning with a reader and cancel
 without changing any saves. Check Replace with and without its preview.
 
+On Linux X11 with Orca and a fresh profile, pause the authored
+`player-probe` fill-input game at 1060 × 690. Tab to Game progress and
+press Enter. Expect Back to pause menu. Check that Empty belongs to the
+slot and the preview, never to the outgoing button’s AT-SPI path. Save
+a state and repeat with its picture. Visit Game setup, Paks, Controls,
+Keyboard and Gamepads in order, leaving each with Escape. Open Picture.
+Record the focused Picture settings path and press Escape. No unrelated
+menu command may take that path. Check Orca’s settled speech log for
+Picture alone, even if the final focus was correct. Repeat after changing
+scope and at 420 × 400 with double text.
+
 When changing a shared action, check focus separately from invocation.
 On a fresh Home, ask AT-SPI (`Component.GrabFocus`) or Windows UI Automation
 (`SetFocus`) to focus Game setup. Read back the focused node and inspect
