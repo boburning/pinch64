@@ -50,6 +50,10 @@
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
 //!   the RSP raises can reach the CPU a slice late, 33 microseconds;
+//! * a slice that begins with no work for the RSP or the RDP can take
+//!   [`IDLE_SLICE`], and goes on over video lines that the CPU could notice
+//!   only by reading a register. What starts that work ends the slice. Of the
+//!   lines that it passed, the VI makes the RDRAM reads of the last alone;
 //! * every exact step first brings the RSP and then the devices to the CPU's
 //!   time, and ends the slice. An interrupt that this raises comes before the
 //!   step. The step costs its own tick and stall time;
@@ -116,6 +120,9 @@ const PROFILE: u8 = 8;
 const CONTINUES: u8 = 4;
 /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
 const SLICE: u64 = 3072;
+/// The same while neither the RSP nor the RDP has work. Until it ends, the AI
+/// has not read the samples due in it, which the CPU could still change.
+const IDLE_SLICE: u64 = 8 * SLICE;
 /// More ticks than a slice, the instruction at its end and what that owes can
 /// put a running RSP and the devices behind the CPU. It only refuses damaged
 /// states, which would make them catch up without end.
@@ -149,6 +156,7 @@ impl Engine {
                 version: PROFILE,
                 costs: [
                     ("slice_ticks", SLICE),
+                    ("idle_slice_ticks", IDLE_SLICE),
                     ("burst_instruction_ticks", 1),
                     ("line_fill_ticks", u64::from(LINE_FILL)),
                     ("rsp_half_ticks", RSP_WORD),
@@ -238,7 +246,7 @@ impl FastState {
                 held & burst::UNWRITTEN == 0 || line != 0 && (line - 1) % DATA_LINES == index
             })
             && now < u64::MAX / 4
-            && self.slice_end <= now + SLICE
+            && self.slice_end <= now + IDLE_SLICE
             && self.rsp_time <= 2 * now
             && (!rsp_active || self.rsp_time / 2 >= now.saturating_sub(MOST_BEHIND))
     }
@@ -630,7 +638,8 @@ impl Machine {
     /// reported at the end of its slice, `stop_at` does not stop at a delay
     /// slot that runs with its branch, and a request can retire one instruction
     /// more than its budget. An event that ends a wait starts a slice there, so
-    /// the next event can be reported later than it would be alone.
+    /// the next event can be reported later than it would be alone. It can
+    /// also change which video reads count toward the open RDRAM rows.
     ///
     /// This is host policy. Snapshots carry the state of either engine, and
     /// [`Self::restore`] keeps the choice made here.
@@ -983,9 +992,20 @@ impl Machine {
         }
     }
 
+    /// Whether neither the RSP nor the RDP has anything to do. Only an exact
+    /// step that brings them to its time can change that.
+    fn rcp_rests(&self, time: crate::GuestTime) -> bool {
+        !self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+            && self.dp.as_ref().is_none_or(|dp| dp.rests(time.ticks()))
+    }
+
     /// The next device edge that the CPU could observe through an interrupt
-    /// or memory: every one but video reads and audio samples.
-    fn next_fast_edge(&mut self) -> u64 {
+    /// or memory: every one but video reads and audio samples. If the RCP
+    /// `rests` or the CPU waits, only some video lines count.
+    fn next_fast_edge(&mut self, rests: bool) -> u64 {
         [
             self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
             self.cartridge_si.as_ref().and_then(Si::next_due),
@@ -996,25 +1016,33 @@ impl Machine {
             self.disk_drive
                 .as_ref()
                 .and_then(crate::disk_drive::DiskDrive::next_due),
-            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+            self.vi.as_ref().map(|vi| {
+                if rests {
+                    vi.next_telling_line_tick()
+                } else {
+                    vi.next_line_tick()
+                }
+            }),
         ]
         .into_iter()
         .fold(u64::MAX, |edge, tick| edge.min(tick.unwrap_or(u64::MAX)))
     }
 
     /// The next edge at which a slice from `time` ends.
-    fn slice_edge(&mut self, time: crate::GuestTime) -> u64 {
+    fn slice_edge(&mut self, time: crate::GuestTime, rests: bool) -> u64 {
         let timer = self
             .cop0
             .as_ref()
             .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
-        self.next_fast_edge().min(timer)
+        self.next_fast_edge(rests).min(timer)
     }
 
     fn start_slice(&mut self, time: crate::GuestTime) {
-        let edge = self.slice_edge(time);
+        let rests = self.rcp_rests(time);
+        let edge = self.slice_edge(time, rests);
         let now = time.ticks();
-        self.fast_state().slice_end = edge.min(now + SLICE).max(now + 1);
+        let most = if rests { IDLE_SLICE } else { SLICE };
+        self.fast_state().slice_end = edge.min(now + most).max(now + 1);
         self.yields.slice = now;
     }
 
@@ -1556,7 +1584,8 @@ impl Machine {
                 .cop0
                 .as_ref()
                 .map_or(u64::MAX, |cop0| cop0.next_timer_tick(time));
-            let edge = self.next_fast_edge().min(timer);
+            // A CPU that only waits notices no more lines beside drawing.
+            let edge = self.next_fast_edge(true).min(timer);
             if edge != u64::MAX {
                 end = edge;
             }

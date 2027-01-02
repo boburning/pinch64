@@ -781,7 +781,7 @@ fn exact_timing() -> Value {
 fn fast_profile() -> Value {
     serde_json::json!({
         "name": "fast", "version": 8,
-        "costs": {"slice_ticks": 3072, "burst_instruction_ticks": 1,
+        "costs": {"slice_ticks": 3072, "idle_slice_ticks": 24576, "burst_instruction_ticks": 1,
                   "line_fill_ticks": 44, "rsp_half_ticks": 3},
     })
 }
@@ -959,14 +959,14 @@ fn a_movie_of_the_fast_engine_replays_only_on_its_own_timing() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["movie"]["divergence"]["request"], 2);
 
-    let earlier = text.replacen("timing fast 8", "timing fast 6", 1);
+    let earlier = text.replacen("timing fast 8", "timing fast 7", 1);
     let earlier = scratch.file("earlier.movie", earlier.as_bytes());
     let later = text.replacen("timing fast 8", "timing fast 9", 1);
     let later = scratch.file("later.movie", later.as_bytes());
     for (movie, options, recorded, wanted) in [
         (fast.as_str(), &[][..], "fast 8", "exact 1"),
         (&exact, &["--fast"], "exact 1", "fast 8"),
-        (earlier.to_str().unwrap(), &["--fast"], "fast 6", "fast 8"),
+        (earlier.to_str().unwrap(), &["--fast"], "fast 7", "fast 8"),
         (later.to_str().unwrap(), &["--fast"], "fast 9", "fast 8"),
         (later.to_str().unwrap(), &[], "fast 9", "exact 1"),
     ] {

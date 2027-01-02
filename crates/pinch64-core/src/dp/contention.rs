@@ -215,6 +215,11 @@ impl Dpc {
         self.work_end() > now && self.hold == Hold::None
     }
 
+    /// Whether no scheduled work or edge is left at `now`.
+    pub(crate) fn rests(&self, now: u64) -> bool {
+        self.hold == Hold::None && self.last_edge().max(self.work_end()) <= now
+    }
+
     /// CPU ticks that a cache line fill at `now` waits for the work in progress.
     #[inline]
     pub(crate) fn fill_wait(&self, now: u64) -> u32 {

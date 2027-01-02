@@ -487,8 +487,9 @@ impl Machine {
             && pages(&kept.written)
                 .all(|page| page.end <= playing.start || playing.end <= page.start);
         let now = self.cpu.time.ticks();
+        let rests = self.rcp_rests(self.cpu.time);
         let mut edge = self
-            .slice_edge(self.cpu.time)
+            .slice_edge(self.cpu.time, rests)
             .min(request.event_at.map_or(u64::MAX, GuestTime::ticks));
         if !passes_samples {
             edge = edge.min(self.device_deadlines.idle);

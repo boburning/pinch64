@@ -451,7 +451,7 @@ impl Vi {
             let lane = (pattern >> self.leap_counter) & 1;
             u64::from((self.h_sync_leap >> (16 * lane)) & 0xfff)
         } else {
-            u64::from(self.h_sync & 0xfff) + 1
+            self.ordinary_line()
         }
     }
 
@@ -481,6 +481,44 @@ impl Vi {
     /// Tick of the next line start.
     pub(crate) fn next_line_tick(&self) -> u64 {
         self.next_tick
+    }
+
+    /// Starts of lines before this one only count the line: none of them
+    /// raises the interrupt, or begins a field, its picture or a line of
+    /// another length. May name an earlier line than it has to.
+    pub(crate) fn next_telling_line_tick(&self) -> u64 {
+        if !self.active() {
+            return self.next_tick;
+        }
+        // No field ends before half of `v_sync`. From there on each line may.
+        let last = self.v_sync >> 1;
+        if self.vcounter >= last {
+            return self.next_tick;
+        }
+        // The interrupt comes at either line, by field and scan mode. Line 1
+        // has a length of its own.
+        let interrupt = self.v_intr >> 1;
+        let picture = (self.v_video >> 17) as u16;
+        let lines = [1, interrupt.saturating_sub(1), interrupt, picture, last];
+        let ahead = lines
+            .into_iter()
+            .filter_map(|line| line.checked_sub(self.vcounter + 1))
+            .min()
+            .unwrap_or(0);
+        self.line_tick_after(ahead)
+    }
+
+    /// Start of a line after the next one, if those between are ordinary.
+    fn line_tick_after(&self, lines: u16) -> u64 {
+        let clock = self.next_clock + u64::from(lines) * self.ordinary_line();
+        m1::cpu_ticks_at(u128::from(clock), u128::from(self.clock_hz))
+            .try_into()
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Video clocks of every line but line 1.
+    fn ordinary_line(&self) -> u64 {
+        u64::from(self.h_sync & 0xfff) + 1
     }
 
     /// An NTSC 320x240 RGBA16 picture from line `top` on, at line 0 of a
@@ -655,6 +693,46 @@ mod tests {
 
     fn current(vi: &Vi) -> u32 {
         vi.read(4) & !1
+    }
+
+    /// Lines taken one by one find nothing to tell before the named one, and
+    /// its tick and that of the line after are the ones they come to.
+    #[test]
+    fn only_counting_lines_come_before_the_next_telling_one() {
+        let mut passed = 0;
+        for v_sync in [525, 524, 626, 40] {
+            for v_intr in [0, 1, 2, 3, 30, 31, 524, 1023] {
+                for (v_video, leap) in [(0x0025_01ff, 0x0c15_0c15), (0, 0x0c20_0c00)] {
+                    let mut vi = ntsc();
+                    for (register, value) in [
+                        (3, v_intr),
+                        (6, v_sync),
+                        (7, 0x0015_0c15),
+                        (8, leap),
+                        (10, v_video),
+                    ] {
+                        vi.write_at(register, value, 0);
+                    }
+                    vi.write_at(4, 0, 0);
+                    for _ in 0..1500 {
+                        let telling = vi.next_telling_line_tick();
+                        let (next, field) = (vi.next_line_tick(), vi.field);
+                        assert!(next <= telling);
+                        vi.field_start = None;
+                        let after = vi.line_tick_after(1);
+                        vi.advance(next, false);
+                        if next < telling {
+                            passed += 1;
+                            assert!(!vi.interrupt && vi.field_start.is_none());
+                            assert_eq!((vi.field, vi.next_line_tick()), (field, after));
+                            assert_eq!(vi.next_telling_line_tick(), telling);
+                        }
+                        vi.interrupt = false;
+                    }
+                }
+            }
+        }
+        assert!(passed > 50_000, "{passed}");
     }
 
     #[test]

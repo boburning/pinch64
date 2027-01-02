@@ -13,17 +13,21 @@ pub fn profile_name(profile: &Value) -> Result<&str> {
     );
     let (name, expected) = match (profile["name"].as_str(), profile["version"].as_u64()) {
         (Some("exact"), Some(1)) => ("exact", json!({})),
-        // The recorded costs are identical. SP DMA visibility, CACHE and interrupt
-        // timing differ. Preserve the version in player and route reports.
-        (Some("fast"), Some(1..=8)) => (
-            "fast",
-            json!({
+        // Versions 1 to 7 record the same costs. SP DMA visibility, CACHE and
+        // interrupt timing differ. Preserve the version in player and route
+        // reports.
+        (Some("fast"), Some(version @ 1..=8)) => {
+            let mut costs = json!({
                 "slice_ticks": 3072,
                 "burst_instruction_ticks": 1,
                 "line_fill_ticks": 44,
                 "rsp_half_ticks": 3,
-            }),
-        ),
+            });
+            if version >= 8 {
+                costs["idle_slice_ticks"] = json!(24576);
+            }
+            ("fast", costs)
+        }
         _ => bail!("unknown timing profile or version"),
     };
     ensure!(
@@ -44,7 +48,7 @@ mod tests {
         let mut fast = json!({"name":"fast","version":1,"costs":{
             "slice_ticks":3072,"burst_instruction_ticks":1,"line_fill_ticks":44,"rsp_half_ticks":3
         }});
-        for version in 1..=8 {
+        for version in 1..=7 {
             fast["version"] = json!(version);
             assert_eq!(profile_name(&fast).unwrap(), "fast");
         }
@@ -53,6 +57,13 @@ mod tests {
             p["version"] = version;
             assert!(profile_name(&p).is_err());
         }
+        fast["costs"]["idle_slice_ticks"] = json!(24576);
+        assert!(profile_name(&fast).is_err());
+        fast["version"] = json!(8);
+        assert_eq!(profile_name(&fast).unwrap(), "fast");
+        fast["version"] = json!(9);
+        assert!(profile_name(&fast).is_err());
+        fast["version"] = json!(8);
         for cost in [json!(1.0), json!(true), json!(2)] {
             let mut p = fast.clone();
             p["costs"]["burst_instruction_ticks"] = cost;
