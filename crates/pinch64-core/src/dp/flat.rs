@@ -723,7 +723,7 @@ struct Backdrop {
     // camera. Only the rows of the last scene that had scenery count then,
     // since anything else can be a menu. Allow two further isolated redraws.
     rested: bool,
-    matched_edge: bool,
+    matched_edges: std::collections::BTreeSet<[u32; 2]>,
     alone: u8,
     rows_width: Option<u32>,
     // Only repeat split rows with the same vertical extent and width.
@@ -778,7 +778,12 @@ impl Backdrop {
         if self.drew {
             // Seeing a matching edge without its other tiles is evidence
             // of a panel. Do not keep rearming that layout on every scene.
-            if self.rows_width != Some(width) || self.matched_edge && !self.strip {
+            for rows in &self.matched_edges {
+                if !self.split_rows.contains(&(false, *rows)) {
+                    self.previous_rows.remove(&(false, *rows));
+                }
+            }
+            if self.rows_width != Some(width) || self.previous_rows.is_empty() {
                 self.previous_rows.clear();
                 self.rows_width = None;
             }
@@ -1010,14 +1015,18 @@ fn backdrops(
                 && !(flat && past.rested)
                 && state.spans(x(state.clip[0]), x(state.clip[1]))
             {
-                past.matched_edge |= !flat;
+                if !flat && past.previous_rows.contains(&(false, tile.rows)) {
+                    past.matched_edges.insert(tile.rows);
+                }
                 unchanged[i] = true;
             }
             if let Some(strip) = past.row
                 && strip.spans(state)
             {
                 past.strip = true;
-                let repeats = !flat && past.previous_rows.contains(&(false, strip.rows));
+                let repeats = !flat
+                    && past.rows_width == Some(state.width())
+                    && past.previous_rows.contains(&(false, strip.rows));
                 if (past.split || repeats) && past.split_rows.len() < 1024 {
                     past.split_rows.insert((flat, strip.rows));
                     past.tile[usize::from(flat)] = past.tile[usize::from(flat)].max(past.run_tile);
@@ -2044,6 +2053,15 @@ mod tests {
         let mut panel = rested.clone();
         assert_eq!(picture(&mut panel, &wall(0)[..1], true), 1);
         assert_eq!(picture(&mut panel, &wall(0)[..1], true), 0);
+        let mut mixed = Backdrop::default();
+        let both = [wall(0), wall(128)].concat();
+        picture(&mut mixed, &both, true);
+        picture(&mut mixed, &[], true);
+        let mut partial = both.clone();
+        partial.remove(1);
+        assert_eq!(picture(&mut mixed, &partial, false), 3);
+        picture(&mut mixed, &[], true);
+        assert_eq!(picture(&mut mixed, &partial, false), 2);
         let mut grouped = rested.clone();
         for expected in [2, 2, 2, 0] {
             assert_eq!(draw(&mut grouped, &wall(0), false, false), expected);
