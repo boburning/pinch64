@@ -198,7 +198,7 @@ fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
             assert_eq!(mixed.state_digest(), machine.state_digest());
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(17), Some(expected));
-            assert_eq!(cpu.register(18), Some(0)); // no completion interrupt
+            assert_eq!(cpu.register(18), Some(4)); // PBA1 ERROR, no interrupt
             assert_eq!(cpu.register(19), Some(0x8037_1240));
             let end = machine.state_digest();
             assert_eq!(*digest.get_or_insert(end), end);
@@ -245,7 +245,7 @@ fn integer_ir_narrow_load_to_zero_still_completes_the_rom_pio_write() {
         assert_eq!(report.run, reference.run(bounds));
         assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
         assert_eq!(ir.observe_cpu().register(0), Some(0));
-        assert_eq!(ir.observe_cpu().register(3), Some(0));
+        assert_eq!(ir.observe_cpu().register(3), Some(4)); // same PI word request
         assert_eq!(ir.observe_cpu().register(4), Some(0x8037_1240));
         assert_eq!(ir.state_digest(), reference.state_digest());
         assert_eq!(report.ir_retired, after.len() as u64);
@@ -378,7 +378,7 @@ fn rom_pio_cursor_can_supply_the_next_dma_source() {
         event_at: None,
     });
     assert_eq!(report.exit, ExecutionExit::ReachedPc);
-    assert_eq!(machine.observe_cpu().register(3), Some(0x8037_1240));
+    assert_eq!(machine.observe_cpu().register(3), Some(0)); // latch from $0ffc
     assert_eq!(machine.observe_cpu().register(4), Some(0x1000_1008));
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(0x400), 8),
@@ -446,7 +446,7 @@ fn pending_rom_pio_blocks_dma_programming_and_keeps_the_latch_across_dma_reset()
     assert_eq!(cpu.register(2), Some(6)); // IO_BUSY and ERROR, DMA idle
     assert_eq!(cpu.register(3), Some(2));
     assert_eq!(cpu.register(4), Some(1));
-    assert_eq!(cpu.register(5), Some(0));
+    assert_eq!(cpu.register(5), Some(4)); // consuming the latch sets ERROR again
     assert_eq!(machine.observe_word(PhysicalAddress(0)), Some(program[0]));
 }
 
@@ -1265,4 +1265,50 @@ fn pi_data_latch_keeps_the_full_pio_word_through_restore() {
         assert_eq!(cpu.register(6), Some(2));
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+// Accu64 6de3fc75, timing-state.md PBA1. A busy ROM read returns
+// the posted word or the earlier idle read, keeping the owner's cursor.
+#[test]
+fn occupied_pi_returns_the_latch_and_sets_error_on_a_rom_load() {
+    for dma in [true, false] {
+        let mut program = vec![
+            0x3c08_b000, // t0 = ROM
+            0x3c09_a460, // t1 = PI
+            0x9d00_0000, // prime latch with header 80371240
+        ];
+        if dma {
+            program.extend([
+                0x240a_0400,
+                0xad2a_0000, // PI_DRAM_ADDR
+                0x3c0a_1000,
+                0x354a_0080,
+                0xad2a_0004, // PI_CART_ADDR
+                0x240a_003f,
+                0xad2a_000c, // 64 bytes from ROM
+            ]);
+        } else {
+            program.extend([0x240a_1234, 0xad0a_0008]); // post 1234
+        }
+        program.extend([
+            0x9d02_0004, // lwu v0, 4(t0), zero when idle
+            0x8d23_0010, // PI_STATUS
+        ]);
+        if !dma {
+            program.push(0x8d24_0004); // PI_CART_ADDR after the write drains
+        }
+        let mut machine = pio_program(&program);
+        let n = program.len() as u64;
+        let report = run(&mut machine, n);
+        assert_eq!(report.retired, n, "{report:?}");
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(2),
+            Some(if dma { 0x8037_1240 } else { 0x1234 })
+        );
+        assert_eq!(cpu.register(3), Some(if dma { 5 } else { 4 }));
+        if !dma {
+            assert_eq!(cpu.register(4), Some(0x1000_000c));
+        }
+    }
 }

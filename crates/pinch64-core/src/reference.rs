@@ -4086,7 +4086,7 @@ impl Machine {
 
     fn read_cartridge_data_word_unscheduled(&mut self, address: PhysicalAddress) -> Option<u32> {
         if let Some(word) = self.pi.as_mut().and_then(|pi| {
-            pi.take_pio_write_latch(
+            pi.read_busy_latch(
                 address,
                 self.cartridge_save.as_mut(),
                 crate::pi::DevelopmentBoards {

@@ -601,12 +601,23 @@ impl Pi {
         matches!(save, Some(ParallelSave::Sram(sram)) if sram_word(address, sram.len()).is_some())
     }
 
-    pub(crate) fn take_pio_write_latch(
+    pub(crate) fn read_busy_latch(
         &mut self,
         address: PhysicalAddress,
         save: Option<&mut ParallelSave>,
         boards: DevelopmentBoards<'_>,
     ) -> Option<u32> {
+        // Accu64 PBA1: a ROM load during ROM DMA sees the previous
+        // bus word. It cannot advance the cursor or complete the DMA.
+        let rom = CartridgeImage::in_rom_aperture(address);
+        if rom
+            && self
+                .pending
+                .is_some_and(|dma| dma.kind == DmaKind::RomToRdram)
+        {
+            self.error = true;
+            return Some(self.bus_latch);
+        }
         let transfer = self.pio_write?;
         // A read beyond a mounted chip still reaches the busy PI.
         // A word straddling the linear SRAM boundary remains unsupported
@@ -628,6 +639,10 @@ impl Pi {
         };
         let consumes_drive_latch = boards.disk_drive.is_some() && DiskDrive::decodes(address);
         if Self::cartridge_pio_word(address) || consumes_save_latch || consumes_drive_latch {
+            // PBA1 also sees ERROR when a ROM load drains a posted ROM write.
+            if rom && matches!(transfer.target, PioTarget::Rom) {
+                self.error = true;
+            }
             self.finish_pio_write(transfer, save, boards);
             return Some(transfer.word);
         }
