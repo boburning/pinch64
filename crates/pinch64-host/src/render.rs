@@ -496,6 +496,9 @@ impl Renderer {
 
     /// Publish the pending submission and a following draw if it can share the
     /// same readback while preserving the machine's memory dependencies.
+    ///
+    /// With `pend_pictures` on an own device, a submission that is pending only
+    /// until its commands are taken is sent instead, and published later.
     pub(crate) fn complete(
         &mut self,
         machine: &mut Machine,
@@ -503,12 +506,21 @@ impl Renderer {
     ) -> Result<RdpDrawProgress, RenderError> {
         // The previous publication retired its GPU work and released all
         // mappings. Rotate before taking more commands so a failure leaves
-        // the new submission pending. This never advances the VI.
-        if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
+        // the new submission pending. This never advances the VI. One call can
+        // publish twice, what was sent and then later output.
+        if self.publications_in_context >= PUBLICATIONS_PER_CONTEXT {
             self.rotate_frame_context()?;
         }
         self.publish_sent(machine)?;
         if !machine.rdp_output_pending() {
+            return Ok(RdpDrawProgress::default());
+        }
+        if self.pend_pictures
+            && !self.device.is_frontend()
+            && let Some(capture) = machine.send_rdp_output()
+        {
+            // The guest only waits to change what the commands load.
+            self.send_drawing(machine, capture)?;
             return Ok(RdpDrawProgress::default());
         }
         let capture = Self::take_capture(machine)?;
@@ -539,7 +551,7 @@ impl Renderer {
         Ok(progress)
     }
 
-    /// Publish what [`Self::scan_out`] sent, after waiting for its drawing.
+    /// Publish what was sent earlier, after waiting for its drawing.
     pub(crate) fn publish_sent(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
         self.mirrors();
         match self.sent.take() {
@@ -701,12 +713,45 @@ impl Renderer {
             self.publications_in_context = 0;
             return Ok(());
         }
+        let work = self.work(upload, capture, Some(registers));
+        let pending = self.rdp.send_field(work);
+        self.pending = Some(pending.map_err(RenderError::Renderer)?);
+        self.publications_in_context = 0;
+        Ok(())
+    }
+
+    /// Draw `capture` between field starts without waiting for it. It loads
+    /// the memory that the machine holds now.
+    fn send_drawing(
+        &mut self,
+        machine: &mut Machine,
+        capture: RdpCapture,
+    ) -> Result<(), RenderError> {
+        if capture.incomplete {
+            return Err(RenderError::IncompleteCapture);
+        }
+        self.readback.submitted();
+        let (upload, filtered) = self.mirrors().take_memory(machine)?;
+        debug_assert!(!filtered, "output is deferred only over plain storage");
+        let work = self.work(upload, capture, None);
+        self.rdp.send_drawing(work).map_err(RenderError::Renderer)
+    }
+
+    /// The work of the renderer's thread for `capture`, and for a scanout if
+    /// there are `registers`. It takes the mirrors along.
+    fn work(
+        &mut self,
+        upload: Upload,
+        capture: RdpCapture,
+        registers: Option<[u32; 14]>,
+    ) -> impl FnOnce(Processor<'_>) -> Result<(), RdpError> + Send + use<> {
         #[cfg(test)]
         let refuse = self.refuse_field;
         self.mirrors();
         let mut mirrors = self.mirrors.take().expect("at home");
         let (result, receiver) = mpsc::channel();
-        let pending = self.rdp.send_field(move |mut processor| {
+        self.sent = Some(Sent::Thread(receiver));
+        move |mut processor| {
             let mut draw = || {
                 mirrors.upload(&mut processor, &upload)?;
                 let targets = mirrors.enqueue_capture(&mut processor, &capture)?;
@@ -716,10 +761,12 @@ impl Renderer {
                         .submit(&CommandList::refused())
                         .map_err(RenderError::Renderer)?;
                 }
-                let registers: Vec<_> = VI_REGISTERS.into_iter().zip(registers).collect();
-                processor
-                    .scan_out(&registers)
-                    .map_err(RenderError::Renderer)?;
+                if let Some(registers) = registers {
+                    let registers: Vec<_> = VI_REGISTERS.into_iter().zip(registers).collect();
+                    processor
+                        .scan_out(&registers)
+                        .map_err(RenderError::Renderer)?;
+                }
                 mirrors.read_back(&mut processor, targets)
             };
             let drawn = draw();
@@ -731,11 +778,7 @@ impl Renderer {
             // Nobody takes them from a renderer that is gone.
             let _ = result.send((mirrors, drawn));
             failure
-        });
-        self.sent = Some(Sent::Thread(receiver));
-        self.pending = Some(pending.map_err(RenderError::Renderer)?);
-        self.publications_in_context = 0;
-        Ok(())
+        }
     }
 }
 
@@ -2130,30 +2173,37 @@ mod tests {
             include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
         rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
         rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
-        let mut machine =
-            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
-        assert!(machine.set_rdp_output(RdpOutput::Host));
+        for over in [0, 1] {
+            let mut machine =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                    .unwrap();
+            assert!(machine.set_rdp_output(RdpOutput::Host));
 
-        let mut renderer = Renderer::new().unwrap();
-        // Reach the real recycle boundary without a long GPU stress run in CI.
-        renderer.publications_in_context = PUBLICATIONS_PER_CONTEXT - 1;
-        for (expected, count) in [(0xf801_f801, PUBLICATIONS_PER_CONTEXT), (0x07c1_07c1, 1)] {
-            let report = machine.run(RunRequest {
-                stop_at: None,
-                event_at: None,
-                instruction_budget: 2_000_000,
-            });
-            assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
-            let progress = renderer.complete(&mut machine, None).unwrap();
-            assert_eq!(progress.retired, 0);
-            assert_eq!(renderer.publications_in_context, count);
-            assert!(renderer.frame.is_none());
-            let interior = PhysicalAddress(0x0010_0000 + 2 * (10 * 32 + 10));
-            assert_eq!(machine.observe_word(interior), Some(expected));
-            assert_eq!(
-                machine.observe_word(PhysicalAddress(0x0010_0000)),
-                Some(0xf801_f801)
-            );
+            let mut renderer = Renderer::new().unwrap();
+            // Reach the real recycle boundary without a long GPU stress run in CI.
+            renderer.publications_in_context = PUBLICATIONS_PER_CONTEXT - 1;
+            for (expected, count) in [(0xf801_f801, PUBLICATIONS_PER_CONTEXT), (0x07c1_07c1, 1)] {
+                if expected == 0x07c1_07c1 {
+                    // A call that publishes twice can step over the boundary.
+                    renderer.publications_in_context += over;
+                }
+                let report = machine.run(RunRequest {
+                    stop_at: None,
+                    event_at: None,
+                    instruction_budget: 2_000_000,
+                });
+                assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+                let progress = renderer.complete(&mut machine, None).unwrap();
+                assert_eq!(progress.retired, 0);
+                assert_eq!(renderer.publications_in_context, count);
+                assert!(renderer.frame.is_none());
+                let interior = PhysicalAddress(0x0010_0000 + 2 * (10 * 32 + 10));
+                assert_eq!(machine.observe_word(interior), Some(expected));
+                assert_eq!(
+                    machine.observe_word(PhysicalAddress(0x0010_0000)),
+                    Some(0xf801_f801)
+                );
+            }
         }
     }
 
@@ -3080,6 +3130,19 @@ mod tests {
         }
     }
 
+    /// What the guest of [`multi_submission_rom`] does in each iteration
+    /// before its last list.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Touches {
+        /// It leaves the drawing alone, so all of it can stay deferred until
+        /// a field starts.
+        Nothing,
+        /// It reads what was drawn.
+        Copy,
+        /// It changes what was loaded.
+        Texels,
+    }
+
     /// A guest that draws every iteration in several submissions: color and
     /// depth fills, a Z-tested rectangle, part of the rectangle loaded
     /// through a texture base before the image and copied onto the fill, and
@@ -3090,13 +3153,17 @@ mod tests {
     /// The guest waits for each pending DPC start like on hardware, though
     /// the modeled RDP completes each list at its submission.
     ///
-    /// Without `read`, the CPU leaves the drawing alone, so all of it can stay
-    /// deferred until a field starts.
-    fn multi_submission_rom(read: bool) -> Vec<u8> {
+    /// `touches` says what the CPU does while the copy is still deferred.
+    fn multi_submission_rom(touches: Touches) -> Vec<u8> {
         const FB: u32 = 0x0010_0000;
+        const TEXTURE: u32 = 0x0018_0000;
         const Z: u32 = 0x0012_0000;
         const LISTS: u32 = 0x1000;
         let color_image = |address| [0x3f10_003f, address]; // RGBA16, width 64
+        let source = match touches {
+            Touches::Texels => TEXTURE,
+            _ => FB - 0x800, // 16 rows before the image
+        };
         let lists: [Vec<[u32; 2]>; 4] = [
             vec![
                 [0x2700_0000, 0],           // SyncPipe
@@ -3121,7 +3188,7 @@ mod tests {
             vec![
                 [0x2700_0000, 0],
                 [0x2600_0000, 0],           // SyncLoad
-                [0x3d10_003f, FB - 0x800],  // RGBA16, width 64, 16 rows before the image
+                [0x3d10_003f, source],      // RGBA16, width 64
                 [0x3510_0800, 0],           // tile 0, four-word lines
                 [0x3405_0090, 0x0008_c0cc], // texels 20..=35 of image rows 20..=35, in the rectangle
                 [0x2f20_0000, 0],           // Copy cycle
@@ -3162,9 +3229,15 @@ mod tests {
         code.push(0x3c0a_a010); // lui t2, uncached FB
         let mut address = LISTS;
         for (index, list) in lists.iter().enumerate() {
-            if index == 3 && read {
-                // Read the copy while it is still deferred.
-                code.push(0x8d42_1908); // lw v0, copied texels at (4, 50)
+            match touches {
+                Touches::Copy if index == 3 => code.push(0x8d42_1908), // lw v0, texels at (4, 50)
+                Touches::Texels if index == 3 => code.extend([
+                    0x3c0b_a018, // lui t3, uncached TEXTURE
+                    0x8d6c_1228, // lw t4, texels (20, 36) and (21, 36)
+                    0x258c_0842, // addiu t4, t4, 0x0842
+                    0xad6c_1228, // sw t4, the same
+                ]),
+                _ => {}
             }
             // Wait while a start address is still pending, as on hardware.
             code.extend([
@@ -3189,9 +3262,13 @@ mod tests {
             0x0181_6021,                   // addu t4, t4, at
             0xad6c_0000 | primitive_color, // sw t4, the primitive color
         ]);
-        // Pace the iterations to dozens per field.
+        // Pace the iterations to dozens per field, or with texels to less
+        // than one. Then fields start with nothing left to draw.
         code.extend([
-            0x240d_2000, // addiu t5, zero, 0x2000
+            match touches {
+                Touches::Texels => 0x3c0d_0008, // lui t5, 0x0008
+                _ => 0x240d_2000,               // addiu t5, zero, 0x2000
+            },
             0x25ad_ffff, // addiu t5, t5, -1
             0x15a0_fffe, // bnez t5, back
             0,
@@ -3217,8 +3294,8 @@ mod tests {
         use crate::CartridgeSession;
         use pinch64_core::ControllerState;
 
-        for read in [true, false] {
-            let rom = multi_submission_rom(read);
+        for touches in [Touches::Copy, Touches::Nothing, Touches::Texels] {
+            let rom = multi_submission_rom(touches);
             let run = |pending: bool| {
                 let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
                 // Changes a pixel of the drawing before each request.
@@ -3252,7 +3329,7 @@ mod tests {
                     }
                 }
                 assert!(pending || drawing == 0);
-                assert!(!pending || read || drawing >= 4);
+                assert!(!pending || touches != Touches::Nothing || drawing >= 4);
                 session.finish_drawing();
                 let digest = session.machine().state_digest();
                 // The pictures outlive the session and finish out of order.
@@ -3268,7 +3345,7 @@ mod tests {
             };
             let waited = run(false);
             assert!(waited.2.iter().flatten().count() >= 4);
-            assert!(run(true) == waited, "read: {read}");
+            assert!(run(true) == waited, "{touches:?}");
         }
     }
 
@@ -3289,8 +3366,8 @@ mod tests {
         use pinch64_core::ControllerState;
         use pinch64_rdp::test_support::TestFrontend;
 
-        for read in [true, false] {
-            let rom = multi_submission_rom(read);
+        for touches in [Touches::Copy, Touches::Nothing, Touches::Texels] {
+            let rom = multi_submission_rom(touches);
             let run = |frontend: Option<&TestFrontend>| {
                 let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
                 let device = frontend.map_or(RdpDevice::Own, TestFrontend::device);
@@ -3341,19 +3418,19 @@ mod tests {
                         assert_eq!(session.reattach_renderer(frontend.device()), Ok(true));
                     }
                 }
-                let least = match (frontend.is_some(), read) {
-                    (false, _) => 0,
-                    (true, true) => 1,
-                    (true, false) => 4,
+                let least = match (frontend.is_some(), touches) {
+                    (false, _) | (_, Touches::Texels) => 0,
+                    (true, Touches::Copy) => 1,
+                    (true, Touches::Nothing) => 4,
                 };
-                assert!(drawing >= least, "read: {read}, {drawing} fields sent");
+                assert!(drawing >= least, "{touches:?}, {drawing} fields sent");
                 session.finish_drawing();
                 (fields, kept.unwrap(), session.machine().state_digest())
             };
             let owned = run(None);
             assert!(owned.0.iter().filter(|field| field.2.is_some()).count() >= 4);
             let frontend = TestFrontend::new().unwrap();
-            assert!(run(Some(&frontend)) == owned, "read: {read}");
+            assert!(run(Some(&frontend)) == owned, "{touches:?}");
         }
     }
 
@@ -3364,7 +3441,8 @@ mod tests {
         use pinch64_rdp::test_support::TestFrontend;
 
         let frontend = TestFrontend::new().unwrap();
-        let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+        let mut session =
+            CartridgeSession::boot(multi_submission_rom(Touches::Nothing), None).unwrap();
         let mut renderer = Renderer::on_device(frontend.device(), false).unwrap();
         renderer.defer = true;
         assert!(session.attach_renderer(renderer));
@@ -3394,7 +3472,8 @@ mod tests {
         use pinch64_core::ControllerState;
 
         let run = |pending: bool| {
-            let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+            let mut session =
+                CartridgeSession::boot(multi_submission_rom(Touches::Nothing), None).unwrap();
             session.set_pending_pictures(pending);
             let mut renderer = Renderer::new().unwrap();
             renderer.defer = true;
@@ -3429,7 +3508,8 @@ mod tests {
         use crate::{CartridgeField, CartridgeSession, Halt};
         use pinch64_core::ControllerState;
 
-        let mut session = CartridgeSession::boot(multi_submission_rom(false), None).unwrap();
+        let mut session =
+            CartridgeSession::boot(multi_submission_rom(Touches::Nothing), None).unwrap();
         session.set_pending_pictures(true);
         let mut renderer = Renderer::new().unwrap();
         renderer.defer = true;
@@ -3456,11 +3536,42 @@ mod tests {
         assert!(session.snapshot().is_some());
     }
 
+    /// When the guest changes what deferred commands load, they go to the
+    /// renderer's thread before the field starts.
+    #[test]
+    fn commands_go_to_the_thread_when_the_guest_changes_what_they_load() {
+        use crate::{CartridgeField, CartridgeSession, Halt};
+
+        for touches in [Touches::Nothing, Touches::Texels] {
+            let mut session = CartridgeSession::boot(multi_submission_rom(touches), None).unwrap();
+            session.set_pending_pictures(true);
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = true;
+            // Only the thread fails, which the next use of the renderer reports.
+            renderer.refuse_field = true;
+            assert!(session.attach_renderer(renderer));
+            let mut last = CartridgeField::Field;
+            for _ in 0..8 {
+                last = session.run_field(pinch64_core::ControllerState::default());
+                if last != CartridgeField::Field || session.machine().rdp_output_sent() {
+                    break;
+                }
+            }
+            let failed = matches!(
+                last,
+                CartridgeField::Halted(Halt::Render(RenderError::Renderer(
+                    RdpError::InvalidArgument
+                )))
+            );
+            assert_eq!(failed, touches == Touches::Texels, "{last:?}");
+        }
+    }
+
     /// A caller that asks between fields would otherwise wait for the drawing.
     #[test]
     fn only_enabled_draw_counts_wait_for_a_sent_field() {
         for count in [false, true] {
-            let rom = multi_submission_rom(false);
+            let rom = multi_submission_rom(Touches::Nothing);
             let mut session = crate::CartridgeSession::boot(rom, None).unwrap();
             session.set_pending_pictures(true);
             let mut renderer = Renderer::new().unwrap();
@@ -3482,7 +3593,7 @@ mod tests {
         use crate::{CartridgeField, CartridgeSession};
         use pinch64_core::ControllerState;
 
-        let rom = multi_submission_rom(true);
+        let rom = multi_submission_rom(Touches::Copy);
         let run = |defer, run_field: &mut dyn FnMut(&mut CartridgeSession) -> CartridgeField| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             let mut renderer = Renderer::new().unwrap();

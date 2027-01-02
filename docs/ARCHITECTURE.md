@@ -6959,6 +6959,12 @@ still in progress, a snapshot, a restore and cheats first wait for it, and
 another host access to RDRAM needs `CartridgeSession::finish_drawing`. An
 error on the renderer's thread halts the session at the publication.
 
+Between field starts, a guest about to change what deferred commands load
+needs only that they were taken with the memory as it is. Such a session then
+gives them to the same thread without a scanout, and the access goes on. Games
+that rewrite a texture for every picture would otherwise wait there for the
+drawing. A frontend's device still waits.
+
 On a frontend's device the session does the same for every field with a
 picture. Only the thread that runs requests may use the frontend's queue, so
 it does the thread's work itself: all but the wait for the GPU and the readback
