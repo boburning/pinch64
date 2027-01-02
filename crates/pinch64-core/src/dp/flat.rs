@@ -778,6 +778,12 @@ impl Gauges {
         if fixed && !inset && state.mode[1] & 0x10 == 0 {
             return false;
         }
+        // A large depth-tested tile may be part of a scrolling sky.
+        // Only a small detail (at most half the piece limit) can anchor
+        // nearby lettering. Larger pieces still draw in their own place.
+        if fixed && area.width().max(height) * 3 > 2 * w {
+            return false;
+        }
         if self.width == 0 {
             self.width = w;
         }
@@ -2342,6 +2348,8 @@ mod tests {
         ];
         let mut sloping = flat;
         sloping[9] = 1;
+        let mut large = flat;
+        large[4] = 180 << 16;
         for (s, c, marked, expected) in [
             (inset, flat, true, true),
             (state, flat, true, false),
@@ -2356,6 +2364,7 @@ mod tests {
                 false,
             ),
             (depth, sloping, false, false),
+            (depth, large, false, false),
             (state, flat, false, false),
         ] {
             let mut g = Gauges::default();
@@ -2373,6 +2382,8 @@ mod tests {
             ));
         }
         let mut g = Gauges::default();
+        g.observe(depth, &[0x24500100, 0x003c0080, 0, 0], false);
+        assert!(g.fixed.is_empty());
         g.observe(depth, &flat, false);
         for _ in 0..256 {
             g.observe(state, &panel, false);
