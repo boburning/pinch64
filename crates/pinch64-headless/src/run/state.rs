@@ -49,10 +49,12 @@ pub struct StateOptions {
     /// covers only the requests this run performs. Load only your own
     /// files: the state is trusted, and bound to this build. Excludes
     /// options that describe a run from its first request or keep their
-    /// own place in it. --roundtrip-after and --retire-from must
+    /// own place in it. With --movie-out the movie binds this file by
+    /// digest. Supply it separately with --movie to verify the continuation.
+    /// --roundtrip-after and --retire-from must
     /// name a request this run performs.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
-        "movie", "movie_out", "poll_input", "verify_trace", "input_digest", "voice_unit",
+        "poll_input", "verify_trace", "input_digest", "voice_unit",
         "snap_station", "pak_change", "disk_change", "code_record",
     ])]
     state: Option<PathBuf>,
@@ -325,6 +327,13 @@ impl Resume {
     /// The request the run goes on at.
     pub fn request(&self) -> u32 {
         self.report.before_request
+    }
+
+    pub fn checkpoint(&self) -> pinch64_host::movie::Checkpoint {
+        pinch64_host::movie::Checkpoint {
+            request: self.request(),
+            sha256: self.report.sha256.clone(),
+        }
     }
 
     /// Restore the state into `session`, booted and with its renderer

@@ -101,6 +101,68 @@ fn assert_continues(rom: &Path, common: &[&str], state: &Path, request: usize, p
 }
 
 #[test]
+fn movie_from_a_state_matches_the_uninterrupted_suffix() {
+    let scratch = Scratch::new("state-movie");
+    let rom = scratch.file("history.z64", &history_image(false));
+    let input = scratch.file("history.script", history_script(8).as_bytes());
+    for (name, engine) in [("exact", &[][..]), ("fast", &["--fast"][..])] {
+        let common = [
+            engine,
+            &[
+                "--fields",
+                "8",
+                "--input",
+                input.to_str().unwrap(),
+                "--replay-trace",
+            ],
+        ]
+        .concat();
+        let (out, plain) = run_json(&rom, &common);
+        assert!(out.status.success());
+        let state = write_state(&scratch, &rom, &common, 3, &format!("{name}.state"), &plain);
+        let original = std::fs::read(&state).unwrap();
+        let resume = ["--state", state.to_str().unwrap()];
+        let movie = scratch.0.join(format!("{name}.movie"));
+        let path = movie.to_str().unwrap();
+        let (out, record) = run_json(
+            &rom,
+            &[&common[..], &resume, &["--movie-out", path]].concat(),
+        );
+        assert!(out.status.success(), "{record}");
+        assert_eq!(record["movie_out"]["requests"], 5);
+        assert_eq!(fields(&record), &fields(&plain)[3..]);
+        let play = [engine, &["--movie", path]].concat();
+        refused(&rom, &play, "input", "requires --state");
+        let text = std::fs::read_to_string(&movie).unwrap();
+        let hash = sha256_hex(&original);
+        assert!(text.contains(&format!("\ncheckpoint 3 {hash}\n")));
+        let replay = [&play[..], &resume].concat();
+        for extra in [&[][..], &["--roundtrip-after", "5"]] {
+            let (out, report) = run_json(&rom, &[&replay[..], extra, &["--replay-trace"]].concat());
+            assert!(out.status.success(), "{report}");
+            assert_eq!(report["movie"]["result"], "complete");
+            assert_eq!(report["movie"]["matched"], 5);
+            assert_eq!(fields(&report), &fields(&plain)[3..]);
+            assert_eq!(report["state_digest"], plain["state_digest"]);
+        }
+        std::fs::write(&movie, text.replace(&hash, &"0".repeat(64))).unwrap();
+        refused(&rom, &replay, "input", "checkpoint does not match");
+        let row = fields(&plain)[5]["replay_trace"].as_str().unwrap();
+        let changed = format!(
+            "5 {} {}",
+            "0".repeat(64),
+            row.splitn(3, ' ').nth(2).unwrap()
+        );
+        std::fs::write(&movie, text.replace(row, &changed)).unwrap();
+        let (out, report) = run_json(&rom, &replay);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(report["movie"]["matched"], 2);
+        assert_eq!(report["movie"]["divergence"]["request"], 5);
+        assert_eq!(std::fs::read(&state).unwrap(), original);
+    }
+}
+
+#[test]
 fn a_run_from_a_state_file_continues_as_the_uninterrupted_run() {
     let scratch = Scratch::new("state");
     let rom = scratch.file("history.z64", &history_image(false));
@@ -513,9 +575,7 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
     // What cannot go on in the middle of a run is a usage error.
     let movie = scratch.0.join("run.movie");
     for extra in [
-        &["--movie-out", movie.to_str().unwrap()][..],
-        &["--movie", input.to_str().unwrap()],
-        &["--poll-input", input.to_str().unwrap()],
+        &["--poll-input", input.to_str().unwrap()][..],
         &["--verify-trace", input.to_str().unwrap()],
         &["--input-digest"],
         &["--voice-unit", "4"],
@@ -1002,6 +1062,32 @@ mod rendered {
         assert_eq!(fields(&resumed), &fields(&plain)[4..]);
         assert_eq!(rgb_digests(&resumed), digests[4..]);
         assert_eq!(resumed["state_digest"], plain["state_digest"]);
+
+        let movie = scratch.0.join("colours.movie");
+        let movie = movie.to_str().unwrap();
+        let (output, recorded) = run_json(
+            &rom,
+            &[&rendered[..], &resume, &["--movie-out", movie]].concat(),
+        );
+        assert!(output.status.success(), "{recorded}");
+        let (output, checked) = run_json(
+            &rom,
+            &[
+                &resume[..],
+                &[
+                    "--movie",
+                    movie,
+                    "--render",
+                    "--replay-trace",
+                    "--roundtrip-after",
+                    "6",
+                ],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{checked}");
+        assert_eq!(checked["movie"]["matched"], 6);
+        assert_eq!(fields(&checked), &fields(&plain)[4..]);
 
         // Picture statistics go on too, but the first picture of this
         // process has none before it to compare with.

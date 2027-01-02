@@ -389,7 +389,11 @@ pub fn trace_line(
 /// Counts use the writer's decimal spelling. Dimensions fit u16 and a
 /// nonempty stereo sample slice supplies the frame count.
 pub fn check_trace_line(field: u64, line: &str) -> Result<(), String> {
-    let tokens: Vec<&str> = line.split(' ').collect();
+    // Even the widest decimal counts and all three digests fit.
+    if line.len() > 256 {
+        return Err("exceeds 256 bytes".to_owned());
+    }
+    let tokens: Vec<&str> = line.split(' ').take(5).collect();
     let [number, digest, video, audio] = tokens[..] else {
         return Err("expected FIELD DIGEST VIDEO AUDIO".to_owned());
     };

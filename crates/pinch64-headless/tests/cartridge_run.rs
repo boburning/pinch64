@@ -813,6 +813,40 @@ fn compile_cpu_changes_nothing_but_its_report() {
         assert!(stats["instructions"].as_u64() > Some(100_000), "{stats}");
         assert_eq!(compiled, interpreted);
     }
+
+    // Code readiness is a host choice. Check both other modes
+    // with a restore while this program is still repeatedly drawing.
+    let movie = scratch.0.join("busy.movie");
+    let movie = movie.to_str().unwrap();
+    let (out, recorded) = run_json(
+        &rom,
+        &[
+            "--fast",
+            "--fields",
+            "20",
+            "--compile-cpu",
+            "on",
+            "--movie-out",
+            movie,
+        ],
+    );
+    assert!(out.status.success(), "{recorded}");
+    // The background worker need not have finished before this short
+    // recording ends. The longer runs above check actual compiled work.
+    for mode in [&[][..], &["--compile-cpu", "check"]] {
+        let (out, verified) = run_json(
+            &rom,
+            &[
+                &["--fast", "--movie", movie, "--roundtrip-after", "9"][..],
+                mode,
+            ]
+            .concat(),
+        );
+        assert!(out.status.success(), "{verified}");
+        assert_eq!(verified["movie"]["result"], "complete");
+        assert_eq!(verified["movie"]["matched"], 20);
+        assert_eq!(verified["state_digest"], recorded["state_digest"]);
+    }
 }
 
 #[test]
@@ -1255,6 +1289,13 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     );
     let (output, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert_eq!(replay["movie"]["result"], "diverged");
+    assert_eq!(replay["movie"]["matched"], 0);
+    assert_eq!(replay["movie"]["divergence"]["request"], 0);
+    assert_eq!(
+        replay["movie"]["divergence"]["columns"],
+        serde_json::json!(["halt"])
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "--movie: request 0 halted as unsupported_address, but the recording halted as address_error"
@@ -1267,7 +1308,13 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     );
     let (output, replay) = run_json(&rom, &["--movie", unexpected.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1), "{replay}");
-    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["result"], "diverged");
+    assert_eq!(replay["movie"]["matched"], 0);
+    assert_eq!(replay["movie"]["divergence"]["request"], 0);
+    assert_eq!(
+        replay["movie"]["divergence"]["columns"],
+        serde_json::json!(["halt"])
+    );
     assert_eq!(replay["halt"]["kind"], "unsupported_address");
     // A recorded halt that the replay does not reach fails too.
     let idle = scratch.file("idle.z64", &image(&[video(), IDLE.to_vec()].concat(), &[]));
@@ -1286,6 +1333,13 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     );
     let (output, replay) = run_json(&idle, &["--movie", claimed.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert_eq!(replay["movie"]["result"], "diverged");
+    assert_eq!(replay["movie"]["matched"], 0);
+    assert_eq!(replay["movie"]["divergence"]["request"], 0);
+    assert_eq!(
+        replay["movie"]["divergence"]["columns"],
+        serde_json::json!(["halt"])
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
             "--movie: the recording halted during request 0 as unsupported_address, but this run did not halt"
@@ -1852,13 +1906,25 @@ fn bad_arguments_are_rejected() {
     let output = pinch64(&["cartridge", "run", "--fields", "1", "--rdp-draws", rom]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--render"));
-    // Gamma dither is switched off in the renderer's scanout, so the option
-    // needs one. A movie keeps each field's digest and no word of the
-    // option, so neither goes with it.
+    // Gamma dither needs a renderer. Movies cannot describe these
+    // picture choices, so both recording and playback exclude them.
     let movie = scratch.0.join("new.movie");
     let movie = movie.to_str().unwrap();
     for (arguments, usage) in [
         (&["--no-vi-gamma-dither"][..], "--render"),
+        (
+            &["--wider-view", "--movie-out", movie],
+            "cannot be used with",
+        ),
+        (&["--wider-view", "--movie", movie], "cannot be used with"),
+        (
+            &["--wider-view", "--flat-shape", "--movie-out", movie],
+            "cannot be used with",
+        ),
+        (
+            &["--wider-view", "--flat-shape", "--movie", movie],
+            "cannot be used with",
+        ),
         (
             &["--render", "--no-vi-gamma-dither", "--movie-out", movie],
             "cannot be used with",
@@ -3924,6 +3990,53 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    // Removing a missing Pak leaves every digest unchanged. The event
+    // itself must still match, and stop the replay at the first failure.
+    let empty = std::fs::read_to_string(&plain)
+        .unwrap()
+        .replace("\ntrace\n", "\npak 1 2 none\ntrace\n");
+    std::fs::write(&plain, &empty).unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "1:2=none",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie"]["result"], "diverged");
+    assert_eq!(json["movie"]["matched"], 1);
+    assert_eq!(json["movie"]["divergence"]["request"], 1);
+    assert_eq!(
+        json["movie"]["divergence"]["columns"],
+        serde_json::json!(["pak"])
+    );
+    assert_eq!(json["fields"].as_array().unwrap().len(), 2);
+
+    // Report both outcomes if the recording also claims a halt at
+    // that same boundary.
+    let both = empty.replace("pak 1 2 none", "pak 5 2 none\nhalt unsupported_address");
+    std::fs::write(&plain, both).unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--movie",
+            plain.to_str().unwrap(),
+            "--rumble-pak",
+            "--pak-change",
+            "5:2=none",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["movie"]["divergence"]["request"], 5);
+    assert_eq!(
+        json["movie"]["divergence"]["columns"],
+        serde_json::json!(["pak", "halt"])
+    );
+
     // A refused change leaves no movie: port 2 has no Pak to remove.
     let refused = scratch.0.join("refused.movie");
     let (output, json) = run_json(
@@ -4125,6 +4238,14 @@ fn a_movie_records_utterances_and_says_them_again() {
     // Before the first field the unit is not listening, so it refuses.
     let early = edit("early.movie", &format!("say {request} none"), "say 0 none");
     let (output, json) = run_json(&rom, &["--movie", &early]);
+    assert_eq!(json["movie"]["divergence"]["request"], 0);
+    assert!(
+        json["movie"]["divergence"]["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|column| column == "voice")
+    );
     assert_eq!(output.status.code(), Some(1), "{json}");
     assert!(
         stderr(&output).contains("--movie `say 0 none`: the unit refused it before request 0"),

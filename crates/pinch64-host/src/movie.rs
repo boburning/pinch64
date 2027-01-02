@@ -9,6 +9,7 @@
 //! render off|1|2
 //! cartridge save KIND television ntsc|pal|mpal clock no|yes
 //! timing NAME VERSION
+//! checkpoint REQUEST SHA256
 //! program SHA256
 //! start boot ...
 //! ...controller changes...
@@ -29,7 +30,7 @@
 //! ...
 //! halt KIND
 //! trace
-//! 0 DIGEST VIDEO AUDIO
+//! REQUEST DIGEST VIDEO AUDIO
 //! ...
 //! ```
 //!
@@ -50,9 +51,13 @@
 //!   guest other timing, so a replay compares it before boot. A run that
 //!   asks for another profile still boots on the exact one, and changes at
 //!   a place that the guest alone decides.
+//! - A movie with the checkpoint marker also names the first request and
+//!   SHA-256 of a separately supplied cartridge state. The boot lines still
+//!   bind the console and media into which it is restored. Inputs, trace and
+//!   end retain absolute request numbers. No state bytes travel in a movie.
 //! - The lines from `program` to `end` are a [controller script](crate::script)
 //!   in the recording format. It must name the program, declare a cartridge
-//!   `start boot` and end at the run's request count `N`, which is at
+//!   `start boot` and give the exclusive end `N`, which is at
 //!   least 1. The start line binds the memory choices, the save, the
 //!   cartridge clock and the controller accessories at boot by content.
 //!   A console booted with a 64DD and no cartridge names its boot disk as
@@ -99,8 +104,8 @@
 //! - An optional `halt` line says that the run halted during its last
 //!   request, `N - 1`, and names the halt's kind in lowercase letters,
 //!   digits and underscores. That request's row is still in the trace.
-//! - `trace` is followed by exactly `N` rows in the
-//!   [trace format](crate::trace_line), for requests `0` to `N - 1`.
+//! - The trace has one [row](crate::trace_line) per request from zero or
+//!   the checkpoint through the request just before the exclusive end.
 //!
 //! The file holds no image, save or accessory bytes. A replay supplies
 //! them, and the start line refuses others.
@@ -116,6 +121,15 @@ pub const HEADER: &str = "pinch64-movie 2";
 /// Only new Transfer Pak starts need this marker. Older desktop players
 /// then report a version mismatch before trying to parse the script.
 pub const TRANSFER_HEADER: &str = "pinch64-movie 2 transfer-restart";
+const CHECKPOINT_HEADER: &str = "pinch64-movie 2 checkpoint";
+
+/// Identity of an external cartridge state, restored before this request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub request: u32,
+    pub sha256: String,
+}
+
 /// Version 1 had no `cartridge` line.
 const VERSION_1: &str = "pinch64-movie 1";
 /// The line between the controller script and the trace rows.
@@ -176,7 +190,7 @@ impl Cartridge {
     ///
     /// [`Display`]: std::fmt::Display
     fn parse(line: &str) -> Option<Self> {
-        let words: Vec<&str> = line.split(' ').collect();
+        let words: Vec<&str> = line.split(' ').take(8).collect();
         let [
             "cartridge",
             "save",
@@ -190,7 +204,7 @@ impl Cartridge {
             return None;
         };
         let bytes = |text: &str| text.parse::<usize>().ok().filter(|&bytes| bytes > 0);
-        let save = match save.split('-').collect::<Vec<_>>()[..] {
+        let save = match save.split('-').take(4).collect::<Vec<_>>()[..] {
             ["none"] => None,
             ["eeprom", count] => Some((SaveDevice::Eeprom, bytes(count)?)),
             ["sram", count] => Some((SaveDevice::Sram, bytes(count)?)),
@@ -363,7 +377,11 @@ impl std::fmt::Display for DiskDrive {
 
 impl DiskDrive {
     fn parse(line: &str) -> Option<Self> {
-        let words: Vec<&str> = line.strip_prefix("disk-drive ")?.split(' ').collect();
+        let words: Vec<&str> = line
+            .strip_prefix("disk-drive ")?
+            .split(' ')
+            .take(4)
+            .collect();
         let (ipl, disk) = match words[..] {
             [ipl] => (ipl, None),
             [ipl, "disk", disk] if crate::is_sha256(disk) => (ipl, Some(disk.to_owned())),
@@ -510,6 +528,7 @@ pub struct Movie {
     render: Render,
     cartridge: Cartridge,
     timing: Timing,
+    checkpoint: Option<Checkpoint>,
     script_text: String,
     script: Script,
     drive: Option<DiskDrive>,
@@ -549,6 +568,7 @@ impl Movie {
         render: Render,
         cartridge: Cartridge,
         timing: &Timing,
+        checkpoint: Option<&Checkpoint>,
         script_text: &str,
         drive: DriveParts<'_>,
         devices: &Devices,
@@ -559,7 +579,10 @@ impl Movie {
         trace: &[String],
     ) -> Result<Self, String> {
         let core: String = core.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut text = head(HEADER, &core, render, cartridge, timing);
+        if checkpoint.is_some_and(|point| !crate::is_sha256(&point.sha256)) {
+            return Err("expected a checkpoint SHA256".into());
+        }
+        let mut text = head(HEADER, &core, render, cartridge, timing, checkpoint);
         text.push_str(script_text);
         if !text.ends_with('\n') {
             text.push('\n');
@@ -585,7 +608,7 @@ impl Movie {
                 "this is a version 1 movie, which does not record the cartridge's save board, television or clock; record the run again to make a `{HEADER}` file"
             ));
         }
-        if !matches!(first, Some(HEADER | TRANSFER_HEADER)) {
+        if !matches!(first, Some(HEADER | TRANSFER_HEADER | CHECKPOINT_HEADER)) {
             return Err(format!("the first line is not `{HEADER}`"));
         }
         let core = lines
@@ -609,7 +632,22 @@ impl Movie {
             )?),
             None => None,
         };
-        let first_script_line = if timing.is_some() { 6 } else { 5 };
+        let mut first_script_line = if timing.is_some() { 6 } else { 5 };
+        let checkpoint = if let Some(line) = lines.next_if(|line| line.starts_with("checkpoint ")) {
+            let bad = "expected checkpoint REQUEST SHA256";
+            let (request, sha256) = line["checkpoint ".len()..].split_once(' ').ok_or(bad)?;
+            if !crate::is_sha256(sha256) {
+                return Err(bad.into());
+            }
+            first_script_line += 1;
+            Some(Checkpoint {
+                request: decimal(request).ok_or(bad)?,
+                sha256: sha256.into(),
+            })
+        } else {
+            None
+        };
+        let start = checkpoint.as_ref().map_or(0, |point| point.request);
         let mut script_text = String::new();
         let mut drive: Option<DiskDrive> = None;
         let mut disks = Vec::new();
@@ -773,16 +811,28 @@ impl Movie {
         if !found_trace {
             return Err(format!("no `{TRACE}` line follows the controller script"));
         }
-        let trace: Vec<String> = lines.map(str::to_owned).collect();
-        let script = check_script(&script_text, first_script_line, trace.len())?;
+        // Count borrowed lines before allocating rows. Neither a declared
+        // end nor repeated empty lines should determine the allocation.
+        let rows = lines.clone().count();
+        if checkpoint.is_some() && (voice.is_some() || !paks.is_empty() || !disks.is_empty()) {
+            return Err("a checkpoint cannot resume a voice unit or Pak or disk changes".into());
+        }
+        let script = check_script(&script_text, first_script_line, start, rows)?;
+        let mut trace = Vec::new();
+        for (offset, line) in lines.enumerate() {
+            let index = u64::from(start) + offset as u64;
+            crate::check_trace_line(index, line)
+                .map_err(|problem| format!("trace row {index}: {problem}"))?;
+            trace.push(line.to_owned());
+        }
         check_disks(drive.as_ref(), &disks, trace.len())?;
         check_devices(&devices, voice.as_ref(), &script, &paks)?;
         check_voice(voice.as_ref(), &script, &paks, trace.len())?;
         check_paks(&paks, trace.len())?;
         let cheats = check_cheats(&cheat_lines, first_cheat, &script)?;
-        if let Some(&last) = presses.last()
-            && last as usize >= trace.len()
-        {
+        if let Some(&last) = presses.iter().find(|&&press| {
+            press < start || u64::from(press) >= u64::from(start) + trace.len() as u64
+        }) {
             return Err(format!(
                 "`gameshark {last}` names a request the movie does not cover"
             ));
@@ -790,12 +840,12 @@ impl Movie {
         if !presses.is_empty() && cheats.is_none() {
             return Err("`gameshark` lines need `cheat` lines".to_owned());
         }
-        check_rows(&trace)?;
         Ok(Self {
             core,
             render,
             cartridge,
             timing: timing.unwrap_or_default(),
+            checkpoint,
             script_text,
             script,
             drive,
@@ -811,6 +861,9 @@ impl Movie {
     }
 
     fn header(&self) -> &'static str {
+        if self.checkpoint.is_some() {
+            return CHECKPOINT_HEADER;
+        }
         if self.script.start().is_some_and(|start| {
             use crate::script::Pak;
             (0..4).any(|p| {
@@ -834,6 +887,7 @@ impl Movie {
             self.render,
             self.cartridge,
             &self.timing,
+            self.checkpoint.as_ref(),
         );
         text.push_str(&self.script_text);
         push_tail(
@@ -872,6 +926,15 @@ impl Movie {
     /// The timing profile the recorded run asked for.
     pub fn timing(&self) -> &Timing {
         &self.timing
+    }
+
+    pub fn checkpoint(&self) -> Option<&Checkpoint> {
+        self.checkpoint.as_ref()
+    }
+
+    /// Exclusive end in the original run's request numbers.
+    pub fn end(&self) -> u32 {
+        self.checkpoint.as_ref().map_or(0, |p| p.request) + self.requests()
     }
 
     /// The number of field requests the movie covers.
@@ -927,10 +990,20 @@ impl Movie {
 }
 
 /// The lines before the controller script.
-fn head(header: &str, core: &str, render: Render, cartridge: Cartridge, timing: &Timing) -> String {
+fn head(
+    header: &str,
+    core: &str,
+    render: Render,
+    cartridge: Cartridge,
+    timing: &Timing,
+    checkpoint: Option<&Checkpoint>,
+) -> String {
     let mut text = format!("{header}\ncore {core}\nrender {render}\n{cartridge}\n");
     if !timing.is_implied() {
         text.push_str(&format!("timing {timing}\n"));
+    }
+    if let Some(point) = checkpoint {
+        text.push_str(&format!("checkpoint {} {}\n", point.request, point.sha256));
     }
     text
 }
@@ -1014,7 +1087,7 @@ fn check_cheats(lines: &[String], first: usize, script: &Script) -> Result<Optio
 }
 
 /// Check the controller script, whose first line is file line `first`.
-fn check_script(text: &str, first: usize, rows: usize) -> Result<Script, String> {
+fn check_script(text: &str, first: usize, start: u32, rows: usize) -> Result<Script, String> {
     let script = Script::parse(text)
         .map_err(|error| format!("controller script (line 1 is file line {first}): {error}"))?;
     if script.program().is_none() {
@@ -1032,7 +1105,10 @@ fn check_script(text: &str, first: usize, rows: usize) -> Result<Script, String>
             u32::MAX
         ));
     }
-    if end != rows as u64 {
+    if script.has_input_before(u64::from(start)) {
+        return Err("controller input precedes the checkpoint".into());
+    }
+    if end <= u64::from(start) || end - u64::from(start) != rows as u64 {
         return Err(format!(
             "the controller script ends at {end}, but {rows} trace rows follow"
         ));
@@ -1178,14 +1254,6 @@ fn check_paks(paks: &[PakEvent], rows: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn check_rows(trace: &[String]) -> Result<(), String> {
-    for (index, row) in trace.iter().enumerate() {
-        crate::check_trace_line(index as u64, row)
-            .map_err(|problem| format!("trace row {index}: {problem}"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,6 +1285,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &input,
             DriveParts::default(),
             &Devices::default(),
@@ -1249,6 +1318,7 @@ mod tests {
                 Render::Off,
                 CART,
                 &Timing::default(),
+                None,
                 &script(2)
                     .replace("start boot expansion-pak", "start boot")
                     .replace(&format!("save {DIGEST}"), &pak),
@@ -1280,6 +1350,7 @@ mod tests {
             Render::Scale(1),
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1326,6 +1397,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             script(2).trim_end(),
             DriveParts::default(),
             &Devices::default(),
@@ -1338,6 +1410,51 @@ mod tests {
         .unwrap();
         assert!(off.to_text().contains("\nrender off\n"));
         assert!(off.to_text().contains("\nend 2\ntrace\n"));
+    }
+
+    #[test]
+    fn a_checkpoint_binds_the_marker_and_absolute_request_range() {
+        let good = format!(
+            "{CHECKPOINT_HEADER}\ncore {DIGEST}\nrender off\n{CART}\ncheckpoint 1 {DIGEST}\n{}trace\n{}\n",
+            script(2).replace("0 0x1000 0 0\n", ""),
+            rows(2)[1]
+        );
+        let movie = Movie::parse(&good).unwrap();
+        assert_eq!(movie.requests(), 1);
+        assert_eq!(movie.end(), 2);
+        assert_eq!(movie.to_text(), good);
+        for bad in [
+            good.replace(CHECKPOINT_HEADER, HEADER),
+            good.replace(&format!("checkpoint 1 {DIGEST}\n"), ""),
+            good.replace("checkpoint 1 ", "checkpoint 1 x"),
+            good.replace("checkpoint 1 ", "checkpoint 2 "),
+            good.replace("1 port", "0 port"),
+            good.replace("trace\n1 ", "trace\n0 "),
+            good.replace("trace\n", "voice-unit 4\ntrace\n"),
+            good.replace("trace\n", "cheat 80000000 0000\ngameshark 0\ntrace\n"),
+        ] {
+            assert!(!Movie::parse(&bad).unwrap_err().is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_trace_rows_are_bounded_before_copying() {
+        let prefix = format!(
+            "{HEADER}\ncore {DIGEST}\nrender off\n{CART}\n{}trace\n",
+            script(2)
+        );
+        let empty = format!("{prefix}{}", "\n".repeat(4096));
+        assert!(
+            Movie::parse(&empty)
+                .unwrap_err()
+                .contains("4096 trace rows")
+        );
+        let long = format!("{prefix}{}\n{}\n", " ".repeat(4096), rows(2)[1]);
+        assert!(
+            Movie::parse(&long)
+                .unwrap_err()
+                .contains("trace row 0: exceeds 256 bytes")
+        );
     }
 
     #[test]
@@ -1371,6 +1488,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1439,6 +1557,7 @@ mod tests {
                 Render::Off,
                 CART,
                 &Timing::default(),
+                None,
                 &script(3),
                 DriveParts::default(),
                 &Devices::default(),
@@ -1456,6 +1575,7 @@ mod tests {
                 Render::Scale(3),
                 CART,
                 &Timing::default(),
+                None,
                 &script(2),
                 DriveParts::default(),
                 &Devices::default(),
@@ -1493,6 +1613,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -1571,6 +1692,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts {
                 drive: Some(&drive),
@@ -1667,6 +1789,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &devices,
@@ -1763,6 +1886,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -1793,6 +1917,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -1897,6 +2022,7 @@ mod tests {
                 Render::Off,
                 CART,
                 timing,
+                None,
                 &script(2),
                 DriveParts::default(),
                 &Devices::default(),
@@ -2013,6 +2139,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -2055,6 +2182,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -2078,6 +2206,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -2124,6 +2253,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(3),
             DriveParts::default(),
             &Devices::default(),
@@ -2200,6 +2330,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),
@@ -2230,6 +2361,7 @@ mod tests {
             Render::Off,
             CART,
             &Timing::default(),
+            None,
             &script(2),
             DriveParts::default(),
             &Devices::default(),

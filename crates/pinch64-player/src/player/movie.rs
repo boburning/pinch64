@@ -368,6 +368,7 @@ impl Recording {
             self.render,
             self.cartridge,
             &self.timing,
+            None,
             &script,
             Default::default(),
             &self.devices,

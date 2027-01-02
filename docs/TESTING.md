@@ -1866,9 +1866,11 @@ for a file already in that form. A code outside the memory that the start
 line chooses is refused before boot. The replay holds the GameShark button
 before the requests that its `gameshark` lines name, and so refuses
 `--gameshark-press`.
-A replayed change that takes effect at another request than its line names
-fails the run with a problem on stderr; JSON shows it as a `pak_changes`
-entry whose `request` differs from `planned`, even when every trace row matches.
+The verifier checks each recorded Pak and disk change at its request.
+A refused or deferred change diverges there even if the trace bytes
+match. The report names the differing event (`pak`, `disk` or `voice`).
+An utterance can remain pending across requests but must be answered
+by the end.
 A damaged file, a version 1 file (which has no `cartridge` line), another
 `render` value or another timing profile or version is refused before boot.
 Other timing takes the guest elsewhere, so such a replay would only diverge.
@@ -1895,14 +1897,36 @@ renaming one makes movies that name it fail.
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless
-build. Record the commit or binary that made each run. A movie from another
-core build is verified, not refused: its first divergence shows where that build first behaves
-differently. The state digest also changes when the core's canonical state
+build. Record the commit or binary that made each run. The headless verifier can check a boot
+movie from another core build and reports the first differing request. The state digest also changes when the core's canonical state
 encoding does, so treat a `state`-only divergence from another build with
 care. The video column depends on the renderer and Vulkan device, as for
 `--verify-trace`. `--roundtrip-after N` combines with `--movie` to check a
-restored continuation against the recording. A movie file is read up to
-64 MiB, which holds more than an hour of NTSC fields.
+restored continuation against the recording. Movies have a 64 MiB limit on both
+read and write. A mismatch in whether or how the guest halted counts as
+a difference in the `halt` column even when the final trace row matches.
+
+#### Movies from a checkpoint
+
+Use a trusted state from the same core build with the same boot media.
+For example, to record requests 480 through 899 and check the recording
+with another restore during replay, run
+
+```sh
+pinch64 cartridge run --fields 900 --state-out 480=menu.state IMAGE.z64
+pinch64 cartridge run --state menu.state --fields 900 --movie-out part.movie IMAGE.z64
+pinch64 cartridge run --state menu.state --movie part.movie --roundtrip-after 600 IMAGE.z64
+```
+
+The headless recorder writes `pinch64-movie 2 checkpoint` on line one
+and `checkpoint REQUEST SHA256` immediately before `program`. The digest
+covers the whole state file, supplied separately. Never load an untrusted
+state. The script still identifies the original boot, and the first input
+describes the controls at the checkpoint. All request numbers including
+`end`, `--fields` and the first difference remain absolute. The report
+counts only the recorded requests (420 here). A boot movie cannot take
+`--state`. Checkpoint movies inherit the state restrictions below and
+require the headless verifier. Desktop playback starts at boot.
 
 ### Round trips
 
@@ -2031,7 +2055,7 @@ file's `before_request`, `bytes` and `sha256` (text line `State file
 restored before request N …`).
 
 `--state` excludes what describes a run from its first request or keeps
-its own place in it: `--movie`, `--movie-out`, `--poll-input`,
+its own place in it: `--poll-input`,
 `--verify-trace`, `--input-digest`, `--voice-unit`, `--snap-station`,
 `--pak-change`, `--disk-change` and `--code-record`. `--state-out`
 excludes what no `--state` run could go on with: `--voice-unit` and a

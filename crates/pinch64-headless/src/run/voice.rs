@@ -245,6 +245,19 @@ impl VoiceRun {
         last.outcome == "answered"
     }
 
+    /// A recorded utterance was accepted at its request and answered
+    /// by the end. It can be pending across intermediate boundaries.
+    pub fn differs(&mut self, session: &CartridgeSession, last: bool) -> bool {
+        let answered = self.settle(session);
+        self.refused.is_some()
+            || (!answered
+                && (last
+                    || self
+                        .said
+                        .last()
+                        .is_some_and(|say| say.outcome == "discarded")))
+    }
+
     /// Settle the latest utterance at the end of the run, and list the
     /// problems that fail it.
     /// `ran` is the number of requests the run performed.
