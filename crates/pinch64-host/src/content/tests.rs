@@ -788,3 +788,92 @@ fn only_the_system_reports_a_failure_to_read() {
     let error = open(&scratch.file("game.zip", &bytes), &AtomicBool::new(false)).err();
     assert!(matches!(error, Some(Error::Archive(_))), "{error:?}");
 }
+
+#[test]
+fn seeded_reader_short_games_archives_and_patches() {
+    let scratch = Scratch::new();
+    let running = AtomicBool::new(false);
+    let canonical = game();
+    let zip = archive(CompressionMethod::Deflated, &[("game.z64", &canonical)]);
+    let seven = include_bytes!("fixtures/separate.7z");
+    let patch = bps(&canonical, &canonical);
+    let original = scratch.file("source.z64", &canonical);
+    let source = ready(&original);
+    let complete = scratch.file("complete.bps", &patch);
+    assert_eq!(
+        patched(&source, &complete, &running).unwrap().0.bytes(),
+        canonical
+    );
+    let gb = game_boy(0x11);
+    let ram = vec![0x5a; 8192];
+    let mount = crate::game_boy_save::mount;
+    assert_eq!(
+        mount(gb.clone().into(), Some(&ram))
+            .unwrap()
+            .save()
+            .unwrap(),
+        ram
+    );
+    for sample in crate::reader_cases::samples() {
+        for unit in [1, 2, 4] {
+            let mut raw = canonical.clone();
+            for word in raw.chunks_exact_mut(unit) {
+                word.reverse();
+            }
+            let path = scratch.file("dump", &raw);
+            assert_eq!(ready(&path).bytes(), canonical);
+            raw.truncate(sample % CARTRIDGE_ROM_MIN_BYTES);
+            fs::write(&path, &raw).unwrap();
+            assert!(matches!(open(&path, &running), Err(Error::Image(_))));
+            assert_eq!(fs::read(path).unwrap(), raw);
+        }
+        for bytes in [&zip[..], &seven[..]] {
+            let short = &bytes[..sample % bytes.len()];
+            let path = scratch.file("archive", short);
+            assert!(matches!(
+                open(&path, &running),
+                Err(Error::Image(_) | Error::Archive(_) | Error::Unsupported(_) | Error::NoGame)
+            ));
+            assert_eq!(fs::read(path).unwrap(), short);
+        }
+        let short = &patch[..sample % patch.len()];
+        let path = scratch.file("game.bps", short);
+        assert!(matches!(
+            patched(&source, &path, &running),
+            Err(Error::Patch(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), short);
+        let mut other = canonical.clone();
+        other[CARTRIDGE_ROM_MIN_BYTES + sample % 8] ^= 1;
+        let image = CartridgeImage::from_bytes(other).unwrap();
+        assert!(matches!(
+            patched(&image, &complete, &running),
+            Err(Error::OtherPatch)
+        ));
+        assert_eq!(fs::read(&complete).unwrap(), patch);
+        assert_eq!(fs::read(&original).unwrap(), canonical);
+
+        let path = scratch.file("cart.gb", &gb[..sample % gb.len()]);
+        let bytes = open_game_boy(&path, &running).unwrap();
+        assert!(mount(bytes.into(), Some(&ram)).is_err());
+        assert_eq!(fs::read(path).unwrap(), gb[..sample % gb.len()]);
+        assert!(mount(gb.clone().into(), Some(&ram[..sample % ram.len()])).is_err());
+    }
+}
+
+#[test]
+fn seeded_reader_disk_lengths_match_the_sdk_header() {
+    // Type 0, one ROM block of 85 sectors of 232 bytes, no RAM.
+    let mut disk = vec![0; 0x200 + 85 * 232];
+    disk[0x1c] = 0x80;
+    disk[0xe2..0xe6].fill(0xff);
+    assert!(pinch64_core::DiskImage::from_dump(&disk).is_ok());
+    for sample in crate::reader_cases::samples() {
+        let mut bad = disk.clone();
+        bad[0xe0..0xe2].copy_from_slice(&(sample as u16).max(1).to_be_bytes());
+        assert!(matches!(
+            pinch64_core::DiskImage::from_dump(&bad),
+            Err(pinch64_core::DiskImageError::D64)
+        ));
+    }
+}

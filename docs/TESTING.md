@@ -181,6 +181,24 @@ negotiation. Cross-compilation does not prove native ARM64 execution. The table
 describes evidence for the corresponding claim, under the current host scope;
 missing non-PC evidence leaves that claim pending without blocking PC work.
 
+## Repeating the file reader checks
+
+The ordinary tests run a short fixed sequence against authored files.
+For a longer pass on Linux x86-64 with the player build inputs, run
+
+    (
+      export PINCH64_READER_CASES=256
+      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 90s prlimit --as=1073741824 --"
+      cargo test --locked -p pinch64-host -p pinch64-player -p pinch64-artifacts --lib seeded_reader -- --test-threads=1 --nocapture &&
+      cargo test --locked -p pinch64-core --test snapshot_bytes seeded_reader -- --nocapture
+    )
+
+The runner limits each test executable to 90 seconds and 1 GiB of address
+space. Compilation is separate. Each test prints its case number and seed
+before the read. Repeat through that case with the same build and case count.
+The checks sample format and recovery behavior. They do not qualify an
+installed player or establish an upper bound for every possible file.
+
 ## Evidence and independent expectations
 
 Use hardware observations, reliable primary specifications, and independently

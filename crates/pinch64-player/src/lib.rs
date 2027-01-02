@@ -117,3 +117,7 @@ fn import_cards(profile: &Path, source: &Path) -> CardInstall {
         CardInstall::Several(cards, result)
     }
 }
+
+#[cfg(test)]
+#[path = "../../pinch64-core/tests/support/reader_cases.rs"]
+mod reader_cases;
