@@ -1009,6 +1009,28 @@ impl Dpc {
             self.sent_only = false;
             return false;
         }
+        // A repeated END with no new words leaves the cursor and the last
+        // scheduled CURRENT identical. No issue, intake or capture to plan.
+        // DMA may still force publication, and this write still settles debt.
+        if register == 0x04
+            && !freeze
+            && fetched.is_empty()
+            && cursor == self.cursor
+            && let Completion::Store(deferral) = completion
+        {
+            let now = time.ticks();
+            if !self.intake_room(0, 0, now) {
+                return false;
+            }
+            if deferred {
+                self.check_deferral(capture_size, deferral, submitter);
+            }
+            self.settle(self.delay(now));
+            self.retire_intakes(now);
+            self.retire_plain(now);
+            self.buffers = Some(buffers);
+            return true;
+        }
         let starts = self.cursor.start_pending && !cursor.start_pending;
         // Clearing FREEZE releases held work before the commands it fetches.
         let thaw = (self.freeze && !freeze)
@@ -1082,7 +1104,6 @@ impl Dpc {
         self.unsent |= rdram_access;
         if rdram_access || deferred {
             if let Some(deferral) = deferral {
-                self.guards_followed.0 = false;
                 // Commands already deferred keep what they touch.
                 if !deferred {
                     self.footprint.clear_for(deferral.ram_bytes);
@@ -1097,27 +1118,7 @@ impl Dpc {
                     }
                 }
             }
-            // Keep the undrained capture well inside its budget and every
-            // transfer still in flight clear of the commands.
-            let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
-            let defer = room
-                && deferral.is_some_and(|deferral| {
-                    deferral.ram_bytes == self.footprint.ram_bytes()
-                        && deferral
-                            .dma
-                            .iter()
-                            .flatten()
-                            .all(|&(start, bytes, access)| {
-                                !self.footprint.blocks_span(start, bytes, access)
-                            })
-                });
-            self.stage = if defer {
-                OutputStage::Deferred
-            } else {
-                OutputStage::Pending {
-                    tail_owed: submitter == Submitter::Cpu,
-                }
-            };
+            self.check_deferral(capture_size, deferral, submitter);
         }
         if joins {
             self.capture
@@ -1182,6 +1183,38 @@ impl Dpc {
             self.hold_on_freeze(time.ticks());
         }
         true
+    }
+
+    fn check_deferral(
+        &mut self,
+        capture_size: usize,
+        deferral: Option<&Deferral>,
+        submitter: Submitter,
+    ) {
+        if deferral.is_some() {
+            self.guards_followed.0 = false;
+        }
+        // Keep the undrained capture well inside its budget and every
+        // transfer still in flight clear of the commands.
+        let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
+        let defer = room
+            && deferral.is_some_and(|deferral| {
+                deferral.ram_bytes == self.footprint.ram_bytes()
+                    && deferral
+                        .dma
+                        .iter()
+                        .flatten()
+                        .all(|&(start, bytes, access)| {
+                            !self.footprint.blocks_span(start, bytes, access)
+                        })
+            });
+        self.stage = if defer {
+            OutputStage::Deferred
+        } else {
+            OutputStage::Pending {
+                tail_owed: submitter == Submitter::Cpu,
+            }
+        };
     }
 
     #[cfg(feature = "rdp-output-window")]

@@ -439,9 +439,9 @@ impl Dpc {
     pub(super) fn shift_intakes(&mut self, delay: super::contention::Delay) {
         // In order of `tick`. A long list waits behind slow drawing, and every
         // DPC write comes here.
-        let kept = self
-            .intakes
-            .partition_point(|intake| intake.delayed(delay).tick == intake.tick);
+        let kept = super::contention::kept_prefix(&self.intakes, |intake| {
+            intake.delayed(delay).tick == intake.tick
+        });
         self.intakes.delay(kept, delay.intakes());
     }
 
