@@ -718,11 +718,12 @@ fn triangle_extent(c: &[u32], top: i32, bottom: i32) -> (i64, i64) {
 #[derive(Clone, Default)]
 struct Backdrop {
     previous_width: Option<u32>,
-    // The last picture was a scene without scenery. A game may redraw
+    // A scene can continue without redrawing its scenery. A game may redraw
     // its wall only when a text on it changes, and fence it off from the
     // camera. Only the rows of the last scene that had scenery count then,
-    // as anything else can be a menu, and only once for each buffer.
+    // since anything else can be a menu. Allow two further isolated redraws.
     rested: bool,
+    matched_edge: bool,
     alone: u8,
     rows_width: Option<u32>,
     // Only repeat split rows with the same vertical extent and width.
@@ -775,6 +776,12 @@ impl Backdrop {
     fn finish(&mut self, width: u32) {
         // Depth clears and state-only lists between pictures are neutral.
         if self.drew {
+            // Seeing a matching edge without its other tiles is evidence
+            // of a panel. Do not keep rearming that layout on every scene.
+            if self.rows_width != Some(width) || self.matched_edge && !self.strip {
+                self.previous_rows.clear();
+                self.rows_width = None;
+            }
             let scene = self.camera.scene();
             let renewed = self.strip && scene;
             let alone = self.strip
@@ -787,7 +794,11 @@ impl Backdrop {
             if renewed {
                 self.previous_rows = std::mem::take(&mut self.split_rows);
                 self.previous_tile = self.tile;
-                self.rows_width = Some(width);
+                self.rows_width = self
+                    .previous_rows
+                    .iter()
+                    .any(|&(flat, _)| !flat)
+                    .then_some(width);
             }
             *self = Self {
                 previous_width: (renewed || rested).then_some(width),
@@ -996,15 +1007,18 @@ fn backdrops(
             };
             if past.previous_width == Some(state.width())
                 && known
+                && !(flat && past.rested)
                 && state.spans(x(state.clip[0]), x(state.clip[1]))
             {
+                past.matched_edge |= !flat;
                 unchanged[i] = true;
             }
             if let Some(strip) = past.row
                 && strip.spans(state)
             {
                 past.strip = true;
-                if past.split && past.split_rows.len() < 1024 {
+                let repeats = !flat && past.previous_rows.contains(&(false, strip.rows));
+                if (past.split || repeats) && past.split_rows.len() < 1024 {
                     past.split_rows.insert((flat, strip.rows));
                     past.tile[usize::from(flat)] = past.tile[usize::from(flat)].max(past.run_tile);
                 }
@@ -1020,9 +1034,7 @@ fn backdrops(
                     candidates.push((first, i));
                     first
                 };
-                if past.previous_width == Some(state.width())
-                    && (!past.rested || past.previous_rows.contains(&(flat, strip.rows)))
-                {
+                if past.previous_width == Some(state.width()) && (!past.rested || repeats) {
                     unchanged[from..=i].fill(true);
                 }
             }
@@ -1991,14 +2003,16 @@ mod tests {
                 .map(|(l, r)| [0x24000080 + (r << 14) + top, (l << 14) + top, 0, 0])
         };
         // Every tile arrives by itself, before the camera's scene.
-        let picture = |past: &mut Backdrop, page: &[[u32; 4]], scene: bool| {
+        let draw = |past: &mut Backdrop, page: &[[u32; 4]], scene: bool, split: bool| {
             let mut capture = RdpCapture::default();
             let list = &mut capture.commands;
             list.push(&[0x3f10013f, 0x100000]);
             list.push(&[0x2d000000, 0x5003c0]);
             list.push(&[0x2f000000, 0]);
             page.iter().for_each(|c| list.push(c));
-            capture.submission_boundaries = (4..=list.len()).collect();
+            if split {
+                capture.submission_boundaries = (4..=list.len()).collect();
+            }
             let mut camera = vec![false; list.len()];
             if scene {
                 for _ in 0..20 {
@@ -2013,6 +2027,8 @@ mod tests {
             let keep = backdrops(&capture, &camera, State::default(), past);
             keep[3..3 + page.len()].iter().filter(|&&kept| kept).count()
         };
+        let picture =
+            |past: &mut Backdrop, page: &[[u32; 4]], scene: bool| draw(past, page, scene, true);
         let mut past = Backdrop::default();
         assert_ne!(picture(&mut past, &wall(0), true), 2);
         for _ in 0..3 {
@@ -2025,7 +2041,14 @@ mod tests {
         assert_eq!(picture(&mut menu, &wall(64), false), 0);
         assert_eq!(picture(&mut menu, &wall(0), false), 0);
 
-        // The wall can come alone, once for each buffer. More is a menu.
+        let mut panel = rested.clone();
+        assert_eq!(picture(&mut panel, &wall(0)[..1], true), 1);
+        assert_eq!(picture(&mut panel, &wall(0)[..1], true), 0);
+        let mut grouped = rested.clone();
+        for expected in [2, 2, 2, 0] {
+            assert_eq!(draw(&mut grouped, &wall(0), false, false), expected);
+        }
+        // Keep the hint through two isolated redraws. More is a menu.
         past = rested;
         for expected in [2, 2, 2, 0] {
             assert_eq!(picture(&mut past, &wall(0), false), expected);
@@ -2123,7 +2146,9 @@ mod tests {
                 list.push(&c);
             }
             page.iter().for_each(|c| list.push(c));
-            capture.submission_boundaries = (4..=list.len()).collect();
+            if split {
+                capture.submission_boundaries = (4..=list.len()).collect();
+            }
             let mut camera = vec![false; list.len()];
             for _ in 0..20 {
                 list.push(&[0x088003c0, 0, 320 << 16, 0, 0, 0, 0, 0]);
