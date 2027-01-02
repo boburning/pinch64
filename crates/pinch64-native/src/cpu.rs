@@ -104,8 +104,9 @@ pub trait Host<'a>: Sized {
     /// `stalls`. Each frequent operation has a call of its own: `FORMAT` is
     /// then bits 25 to 21 of the word, and `FUNCTION` its low 6 bits, but 0x30
     /// for every comparison and 0 for a move, whose low bits are not checked.
-    /// Any other word comes with [`ANY_FLOAT`] and 0.
-    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool;
+    /// Any other word comes with [`ANY_FLOAT`] and 0. `pc`: its address, and one
+    /// more in a delay slot.
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32, pc: u32) -> bool;
 
     /// DIV, DIVU, DDIV or DDIVU. Its waits are already taken and counted.
     fn divide(&mut self, word: u32) -> bool;
@@ -320,9 +321,9 @@ impl<'a, H: Host<'a>> Calls<H> {
     unsafe extern "C" fn float<const FORMAT: u32, const FUNCTION: u32>(
         host: *mut c_void,
         word: u64,
-        _: u64,
+        pc: u64,
     ) -> u32 {
-        let run = |host: &mut H| host.float::<FORMAT, FUNCTION>(word as u32);
+        let run = |host: &mut H| host.float::<FORMAT, FUNCTION>(word as u32, pc as u32);
         // SAFETY: As above.
         unsafe { call(host, run) }
     }

@@ -437,7 +437,11 @@ impl Burst<'_> {
 
     /// `FORMAT` and `FUNCTION` as for [`Host::float`].
     #[inline(always)]
-    fn float_compiled<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: Word) -> Done {
+    fn float_compiled<const FORMAT: u32, const FUNCTION: u32>(
+        &mut self,
+        word: Word,
+        pc: u32,
+    ) -> Done {
         // The same word, with bits that the compiler knows.
         let named = match FORMAT {
             ANY_FLOAT => word,
@@ -450,13 +454,27 @@ impl Burst<'_> {
         require(self.cop1)?;
         match word.rs() {
             0..8 => return self.move_float(word, self.b(word)),
-            // The interpreter follows what such a conversion leaves.
-            16 | 17 if self.converts && word.0 & 63 == 0x24 => return Err(Refused),
+            _ if self.other_mode && super::computes(word.0) => return self.mode_compiled(word, pc),
             16 if word.0 & 63 < 4 => self.single_operation(word)?,
             _ if FORMAT == ANY_FLOAT => self.other_operation(word)?,
             _ => self.other_operation_here(word)?,
         }
         self.left += i64::from(most_float_clocks(word.0));
+        Ok(())
+    }
+
+    /// An exact step's fetch fills no line, but this code then does.
+    #[inline(never)]
+    fn mode_compiled(&mut self, word: Word, pc: u32) -> Done {
+        // Bit 0 marks a delay slot, after which the next word is elsewhere.
+        require(pc & 1 == 0)?;
+        let at = self.code_at(pc);
+        require(self.fetched[pc as usize >> 5 & (self.fetched.len() - 1)] == (at >> 5) + 1)?;
+        // A wait for the word before is not among the clocks already taken.
+        require(self.left + self.compiled.kept > 0)?;
+        self.compute_in_mode(word, sign(pc), at)?;
+        self.left += i64::from(most_float_clocks(word.0));
+        self.stepped(sign(pc), at);
         Ok(())
     }
 
@@ -535,8 +553,9 @@ impl<'a> Host<'a> for Burst<'a> {
         self.left + self.compiled.kept >= 0
     }
 
-    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool {
-        self.float_compiled::<FORMAT, FUNCTION>(Word(word)).is_ok()
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32, pc: u32) -> bool {
+        self.float_compiled::<FORMAT, FUNCTION>(Word(word), pc)
+            .is_ok()
     }
 
     fn divide(&mut self, word: u32) -> bool {

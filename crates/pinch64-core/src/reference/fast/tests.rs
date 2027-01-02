@@ -127,6 +127,11 @@ fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
     op << 26 | rs << 21 | rt << 16 | immediate & 0xffff
 }
 
+/// ADD.S.
+fn add(fs: u32, ft: u32, fd: u32) -> u32 {
+    0x4600_0000 | ft << 16 | fs << 11 | fd << 6
+}
+
 fn r(function: u32, rs: u32, rt: u32, rd: u32, shift: u32) -> u32 {
     rs << 21 | rt << 16 | rd << 11 | shift << 6 | function
 }
@@ -479,7 +484,7 @@ impl Bench {
         if !std::mem::take(&mut self.keeps_hits) {
             self.hits = pinch64_native::cpu::Hits::new(probe.ram.len());
         }
-        let fast_fp = has_fast_fp(probe.fcsr);
+        let (fast_fp, other_mode) = (has_fast_fp(probe.fcsr), burst::has_other_mode(probe.fcsr));
         let mut burst = Burst {
             gpr: &mut probe.gpr,
             fpr: &mut probe.fpr,
@@ -518,8 +523,8 @@ impl Bench {
             stalls: 0,
             cop1: probe.status & CU1 != 0,
             fast_fp,
-            converts: false,
-            converted: None,
+            other_mode,
+            computed: None,
             stepped_banks: 0,
             breaks_round: false,
             full_fpr: probe.status & FR != 0,
@@ -797,6 +802,7 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
     write(&mut probe.ram, first.pc as u32, &without_cache(words));
     for burst in bursts {
         let mut left = burst.before;
+        let mut computed = None;
         for index in 0..burst.count {
             // Time can run out before a slot only if it starts the burst.
             assert!(left > 0 || index > 0 && probe.slot.is_some());
@@ -894,12 +900,20 @@ fn check_time(bench: &Bench, first: &Probe, words: &[u32], before: Caches, burst
             }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
             // An exact step's words record nothing: moves of Status, MTC0 to
-            // EPC, CTC1 to FCSR, and CVT.W in another rounding mode than
-            // nearest.
-            let stepped = matches!(
-                word & 0xffe0_ffff,
-                MFC0_STATUS | MTC0_STATUS | MTC0_EPC | CTC1_FCSR
-            ) || word & 0xffc0_003f == 0x4600_0024 && probe.fcsr & 3 != 0;
+            // EPC, CTC1 to FCSR, and COP1 operations but MOV in another rounding mode than
+            // nearest. Those wait for the result of one just before.
+            let operates = word >> 25 == 0x23 && word & 63 != 6 && probe.fcsr & 3 != 0;
+            if operates
+                && computed.is_some_and(|fd| [word >> 11 & 31, word >> 16 & 31].contains(&fd))
+            {
+                left -= 1;
+            }
+            computed = (operates && word & 0x30 != 0x30).then_some(word >> 6 & 31);
+            let stepped = operates
+                || matches!(
+                    word & 0xffe0_ffff,
+                    MFC0_STATUS | MTC0_STATUS | MTC0_EPC | CTC1_FCSR
+                );
             if !stepped && lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
                 left -= FILL;
@@ -1032,6 +1046,117 @@ fn conversions_in_another_rounding_mode_stay_in_the_burst() {
                 }
             }
             assert!(fast == exact, "mode {mode}, {value}");
+        }
+    }
+}
+
+/// Every operation in every other mode leaves the same registers and the same
+/// FCSR, with Inexact, as the exact step. Only MOV and arithmetic on doubles
+/// are left out, and operands or results beyond the normal numbers.
+#[test]
+fn another_rounding_mode_gives_exact_results_and_flags() {
+    let mut rng = Rng(64);
+    let (single, double) = (16, 17);
+    let mut kinds = vec![(single, 0x20 + 1), (double, 0x20)];
+    kinds.extend([0, 1, 2, 3, 4].map(|function| (single, function)));
+    kinds.extend([(20, 0x20), (20, 0x21), (21, 0x20), (21, 0x21)]);
+    for format in [single, double] {
+        kinds.extend([5, 7, 0x24, 0x25, 0x3c, 0x32, 0x3e].map(|function| (format, function)));
+        kinds.extend((8..16).map(|function| (format, function)));
+    }
+    let ends: [f32; 8] = [
+        0.0,
+        -0.0,
+        f32::MIN_POSITIVE,
+        f32::MAX,
+        -f32::MAX,
+        1.0,
+        -1.0,
+        16_777_216.0,
+    ];
+    let mut compiled = Bench::new();
+    let starts = |index: usize| CODE + 64 * index as u32;
+    let programs: Vec<[u32; 4]> = (kinds.iter().enumerate())
+        .map(|(index, &(format, function))| {
+            let ft = if matches!(function, 0..=3 | 0x30..) {
+                1
+            } else {
+                0
+            };
+            let fd = if function >= 0x30 { 0 } else { 2 };
+            [
+                0,
+                0x11 << 26 | format << 21 | ft << 16 | 3 << 11 | fd << 6 | function,
+                2 << 26 | (starts(index) + 8) >> 2 & 0x03ff_ffff,
+                0,
+            ]
+        })
+        .collect();
+    let code: Vec<_> = (programs.iter().enumerate())
+        .map(|(index, words)| (starts(index), words.as_slice()))
+        .collect();
+    compiled.compile(&code);
+    let mut ram = vec![0; RAM];
+    for &(at, words) in &code {
+        write(&mut ram, at, words);
+    }
+    for mut bench in [Bench::new(), compiled] {
+        for line in (CODE & 0x1fff_ffff) / 32..(starts(kinds.len()) & 0x1fff_ffff) / 32 {
+            bench.fetched[line as usize % FETCH_LINES] = line + 1;
+        }
+        bench.load(&ram);
+        for (index, &(format, function)) in kinds.iter().enumerate() {
+            let (mut ran, mut inexact) = (0, 0);
+            for _ in 0..1500 {
+                let mut operand = || match format {
+                    16 if rng.below(8) == 0 => rng.pick(&ends).to_bits().into(),
+                    16 => rng.float(false) & 0xffff_ffff,
+                    // At a single, halfway between two or anywhere.
+                    17 => {
+                        let single = f64::from(f32::from_bits(rng.float(false) as u32)).to_bits();
+                        let low = rng.next() & 0xffff_ffff;
+                        single ^ rng.pick(&[0, 1 << 28, 1 << 28 | 1, low])
+                    }
+                    _ => (rng.next().cast_signed() >> (8 + rng.below(56) * rng.below(2)))
+                        .cast_unsigned(),
+                };
+                let (a, mut b) = (operand(), operand());
+                if format == 16 && rng.below(4) == 0 {
+                    // Far apart, equal and opposite.
+                    b = rng.pick(&[a, a ^ 1 << 31, b ^ 0x1000_0000]);
+                }
+                let mut first = blank(starts(index));
+                first.ram.copy_from_slice(&ram);
+                (first.fpr[3], first.fpr[1]) = (a, b);
+                // Any flags, causes and condition from before.
+                first.fcsr = rng.next() as u32 & 0x0183_f07c | (1 + rng.below(3));
+                let mut fast = first.clone();
+                let (end, count, _) = bench.burst(&mut fast, 1000);
+                if end == End::Step {
+                    assert_eq!(count, 1);
+                    continue;
+                }
+                assert_eq!((end, count), (End::Idle, 2));
+                let mut exact = first;
+                exact.run_exact(2);
+                assert!(
+                    fast == exact,
+                    "{format} {function:x} of {a:x} and {b:x}: {:x} {:x}, not {:x} {:x}",
+                    fast.fpr[2],
+                    fast.fcsr,
+                    exact.fpr[2],
+                    exact.fcsr
+                );
+                ran += 1;
+                inexact += exact.fcsr >> 12 & 1;
+            }
+            assert!(ran > 400, "{format} {function:x} ran {ran} times");
+            let rounds = !matches!(function, 5 | 7 | 0x30..) && (format, function) != (16, 0x21);
+            let whole = (format, function) == (20, 0x21);
+            assert!(
+                !rounds || whole || inexact > 100,
+                "{format} {function:x}: {inexact}"
+            );
         }
     }
 }
@@ -1341,6 +1466,178 @@ fn a_burst_reads_count_as_the_exact_step_does() {
             assert_eq!(burst.state_digest(), stepped.state_digest(), "{name}");
         }
     }
+}
+
+/// So does arithmetic in another rounding mode, which can wait for the result
+/// of an exact step before it and leave one that the next word waits for.
+#[test]
+fn another_rounding_mode_in_a_burst_leaves_what_the_exact_step_leaves() {
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    };
+    let compare = 0x4600_003c | 2 << 16 | 1 << 11;
+    for word in [
+        add(1, 2, 4),
+        add(3, 2, 4),
+        add(1, 3, 3),
+        compare,
+        compare | 2 << 11,
+    ] {
+        for mode in 1..4 {
+            let machine = || {
+                let mut machine = at_a_word(word, CU1 | FR);
+                write(&mut machine.ram, CODE + 4, &[add(4, 1, 5)]);
+                let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
+                for (register, value) in [(1, 1.5_f32), (2, 1e-9), (3, -0.1)] {
+                    fpr[register] = value.to_bits().into();
+                }
+                *fcsr = 1 << 24 | mode;
+                machine
+            };
+            let mut burst = machine();
+            let progress = burst.burst_fast(&request, 0);
+            assert!(matches!(progress, Progress::Used(1)), "{word:08x}");
+            let mut step = machine();
+            assert!(step.step::<false, false>(None).is_ok());
+            step.pay_fast_stall();
+            assert_eq!(burst.state_digest(), step.state_digest(), "{word:08x}");
+        }
+    }
+}
+
+/// The wait for a result just before is the same however bursts are cut and
+/// whoever ran the word before, and a result is never taken for another's.
+#[test]
+fn waits_in_another_rounding_mode_do_not_depend_on_where_bursts_end() {
+    const MAPPED: u32 = 0x0040_0000;
+    const SELECT: u32 = CTC1_FCSR | 5 << 16;
+    let back = |to: u32| 2 << 26 | (CODE + 4 * to) >> 2 & 0x03ff_ffff;
+    // Too small a product, so only the exact step runs it.
+    let tiny = 0x4600_0002 | 6 << 16 | 6 << 11 | 3 << 6;
+    let chain = [add(1, 2, 4), add(4, 1, 5), add(5, 4, 4), add(1, 1, 7), 0, 0];
+    let programs: [(&[u32], u32, u32); 6] = [
+        (&chain, 1, CODE),
+        (&chain, 1, MAPPED),
+        // The second word is the first of a page elsewhere in RDRAM.
+        (&chain, 1, MAPPED + 0xffc),
+        // The step's result counts only for a word that runs in another mode.
+        (&[tiny, add(3, 1, 4), 0, back(1), 0], 0, CODE),
+        (&[tiny, add(3, 1, 4), SELECT, back(1), 0], 0, CODE),
+        (
+            &[tiny, add(3, 1, 4), add(4, 3, 3), SELECT, back(1), 0],
+            2,
+            CODE,
+        ),
+    ];
+    for (index, (words, mode, entry)) in programs.into_iter().enumerate() {
+        // Requests of up to so many instructions, and whether the map of pages
+        // is forgotten between them, as after a restore.
+        let run = |most: u64, total: u64, forgets: bool| {
+            let mut machine = at_a_word(0, CU1 | FR);
+            machine.cpu_stall = Some(Default::default());
+            machine.engine = Engine::Fast;
+            if entry == MAPPED + 0xffc {
+                write(&mut machine.ram, CODE + 0xffc, &words[..1]);
+                write(&mut machine.ram, CODE + 0x2000, &words[1..]);
+            } else {
+                write(&mut machine.ram, CODE, words);
+            }
+            machine.cpu.pc = VirtualAddress(entry as i32 as u64);
+            machine.cpu.gpr[5] = 1 << 24 | 1;
+            let (fpr, fcsr) = machine.cop1.registers_and_fcsr();
+            for (register, value) in [(1, 1.5_f32), (2, 1e-9), (6, 1e-30)] {
+                fpr[register] = value.to_bits().into();
+            }
+            *fcsr = 1 << 24 | mode;
+            let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+            // That page and the second after it, valid, dirty and global.
+            let page = u64::from((CODE & 0x1fff_ffff) >> 12);
+            for (register, value) in [
+                (0, 0),
+                (10, MAPPED.into()),
+                (2, page << 6 | 0x1f),
+                (3, (page + 2) << 6 | 0x1f),
+            ] {
+                assert!(tlb.write_word(register, value));
+            }
+            assert!(tlb.execute(TlbOperation::WriteIndexed));
+            let mut done = 0;
+            while done < total {
+                if forgets {
+                    machine.fast_mapping_changed();
+                }
+                let request = RunRequest {
+                    stop_at: None,
+                    instruction_budget: most.min(total - done),
+                    event_at: None,
+                };
+                done += machine.run_fast(&request, 0).1;
+            }
+            machine
+        };
+        // The long runs have bursts of several rounds, line fills and all.
+        for total in (1..8).chain(100..108) {
+            let whole = run(total, total, false);
+            // Each takes two clocks more, and the second waits for the first.
+            if index < 3 && total == 2 {
+                assert_eq!(whole.cpu.time.ticks(), 7, "program {index}");
+            }
+            for (most, forgets) in [(1, false), (1, true), (3, true)] {
+                let cut = run(most, total, forgets);
+                let name = format!("program {index}, {total} by {most}, {forgets}");
+                assert_eq!(cut.cpu.time, whole.cpu.time, "{name}");
+                assert_eq!(cut.state_digest(), whole.state_digest(), "{name}");
+            }
+        }
+    }
+}
+
+/// Compiled code leaves the word whose wait it has no time for.
+#[test]
+fn compiled_waits_in_another_rounding_mode_end_the_burst_where_it_ends() {
+    // CVT.S.W takes all the time that was set aside for it, and a comparison
+    // none but the wait for its result.
+    let convert = |fd: u32| 0x4680_0020 | 2 << 11 | fd << 6;
+    let compare = |fs: u32| 0x4600_003c | 1 << 16 | fs << 11;
+    let words = [
+        0,
+        convert(4),
+        compare(4),
+        convert(5),
+        compare(5),
+        convert(7),
+        compare(7),
+        // The last word of its block, for which that wait can leave no time.
+        0,
+        2 << 26 | ((CODE + 32) >> 2) & 0x03ff_ffff,
+        0,
+    ];
+    let mut first = blank(CODE);
+    write(&mut first.ram, CODE, &words);
+    (first.status, first.fcsr) = (CU1 | FR, 1 << 24 | 1);
+    (first.fpr[1], first.fpr[2]) = (0x3fc0_0000, 3);
+    let mut compiled = Bench::new();
+    compiled.compile(&[(CODE, &words)]);
+    compiled.load(&first.ram);
+    for left in 1..120 {
+        let mut plain = Bench::new();
+        let (mut a, mut b) = (first.clone(), first.clone());
+        for bench in [&mut plain, &mut compiled] {
+            for line in 0..2 {
+                let line = (CODE & 0x1fff_ffff) / 32 + line;
+                bench.fetched[line as usize % FETCH_LINES] = line + 1;
+            }
+        }
+        assert_eq!(
+            plain.burst(&mut a, left),
+            compiled.burst(&mut b, left),
+            "{left}"
+        );
+        assert!(a == b, "{left}");
+    }
+    assert!(compiled.load(&first.ram) > 0 || !cfg!(feature = "compiled-cpu"));
 }
 
 /// Code in the exception vectors runs in batches while the fast engine waits.
@@ -1895,6 +2192,12 @@ fn code_beside_deferred_output_runs_and_code_under_it_waits() {
             physical: (entry & 0x1fff_ffff) + 4,
             store: false,
         };
+        assert_eq!(bench.burst(&mut probe, 100), (wait, 0, 100));
+        assert_eq!(probe.pc as u32, entry);
+
+        // And arithmetic in another rounding mode, for the same reason.
+        write(&mut probe.ram, entry, &[add(1, 2, 4), add(4, 1, 5)]);
+        (probe.status, probe.fcsr) = (CU1 | FR, 1 << 24 | 1);
         assert_eq!(bench.burst(&mut probe, 100), (wait, 0, 100));
         assert_eq!(probe.pc as u32, entry);
     }
@@ -2500,14 +2803,10 @@ fn passed_rounds_leave_what_running_them_leaves() {
     // Writeback find a changed line, which takes time.
     let (words, probe) = loop_after_divisions(i(0x2f, 2, 0x19, 0), i(0x2b, 2, 4, 0));
     assert_eq!(check_loop(&words, &probe, times()), End::Time);
-    // A burst converts only once in the mode that this CTC1 selects. The first
-    // round leaves every register as it was, so only that tells it apart.
+    // A round that selects another rounding mode and converts in it.
     let (words, mut probe) = loop_after_divisions(0x4600_1124, CTC1_FCSR | 5 << 16);
-    write(&mut probe.ram, CODE, &words);
     (probe.gpr[5], probe.fpr[4]) = (0x1006, 2);
-    let (end, _, left) = Bench::new().burst(&mut probe, 5000);
-    assert!(end == End::Step && left > 4000, "{end:?} {left}");
-    assert_eq!((probe.pc, probe.fpr[4]), (CODE as i32 as u64, 2));
+    assert_eq!(check_loop(&words, &probe, times()), End::Time);
 
     // Any mix of such words.
     let mut rng = Rng(23);

@@ -42,9 +42,10 @@
 //! * line fills delay the RDP's work as the exact engine's do, once for all
 //!   fills since the last time the devices caught up;
 //! * a burst does not maintain the FPU Inexact flag, except for CTC1 to FCSR
-//!   and the CVT.W after one that selects another rounding mode. Those two, the
+//!   and for computations in another rounding mode than nearest. Those two, the
 //!   moves of Status, the reads of Count and the writes of EPC run in a burst
-//!   only to save host time, and cost and record what an exact step would;
+//!   only to save host time, and cost and record what an exact step would, but
+//!   for a result that the next word can't wait for;
 //! * the CPU runs a slice of up to [`SLICE`] ticks, then the RSP runs to the
 //!   same time, then the devices due by then act. A slice ends early at a
 //!   timer, video line, interrupt or transfer completion. So an interrupt that
@@ -1320,6 +1321,7 @@ impl Machine {
         {
             hits.clear();
         }
+        let result = self.cpu_stall.as_ref().and_then(|stall| stall.cop1_result);
         let mut burst = Burst {
             gpr: &mut self.cpu.gpr,
             fpr,
@@ -1367,8 +1369,8 @@ impl Machine {
             stalls: 0,
             cop1,
             fast_fp: cop1 && burst::has_fast_fp(*fcsr),
-            converts: false,
-            converted: None,
+            other_mode: cop1 && burst::has_other_mode(*fcsr),
+            computed: result.map(|fd| (fd, pc)),
             stepped_banks: 0,
             breaks_round: false,
             full_fpr: cop0.full_fpr_width(),
@@ -1390,10 +1392,10 @@ impl Machine {
             ),
         };
         let end = burst.run();
-        // As the exact step leaves it, if a conversion came last.
+        // As the exact step leaves it, if the next word can wait for it.
         let result = burst
-            .converted
-            .and_then(|(fd, left)| (left == burst.left).then_some(fd));
+            .computed
+            .and_then(|(fd, next)| (next == burst.pc).then_some(fd));
         let stepped_banks = burst.stepped_banks;
         self.yields.broken |= burst.breaks_round;
         let (status, write_latch, epc) = (burst.status, burst.write_latch, burst.epc);

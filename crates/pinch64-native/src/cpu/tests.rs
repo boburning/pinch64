@@ -101,7 +101,7 @@ impl<'a> Host<'a> for Simple<'a> {
         self.left >= 0
     }
 
-    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32) -> bool {
+    fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, word: u32, _: u32) -> bool {
         self.floats.push((FORMAT, FUNCTION, word));
         true
     }
@@ -383,7 +383,7 @@ fn a_host_whose_fields_lie_elsewhere_is_refused() {
         fn line(&mut self, _: u32) -> bool {
             false
         }
-        fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, _: u32) -> bool {
+        fn float<const FORMAT: u32, const FUNCTION: u32>(&mut self, _: u32, _: u32) -> bool {
             false
         }
         fn divide(&mut self, _: u32) -> bool {
