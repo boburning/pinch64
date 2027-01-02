@@ -313,16 +313,23 @@ pub(crate) fn collect(build: &Build<'_>, stage: &Stage, linked: &[Linked]) -> Re
     })
 }
 
-pub(crate) fn workspace(build: &Build<'_>, stage: &Stage, license_file: &str) -> Result<()> {
-    stage.copy(&build.source.join("LICENSE"), license_file)?;
-    let mut copying = fs::read_to_string(build.source.join("COPYING.md"))?;
+fn stage_copying(source: &Path, commit: &str, stage: &Stage, license_file: &str) -> Result<()> {
+    stage.copy(&source.join("LICENSE"), license_file)?;
+    // The core ships COPYING. Leave other paths such as LICENSE.txt alone.
+    let mut copying = fs::read_to_string(source.join("COPYING.md"))?
+        .replace("](LICENSE)", &format!("]({license_file})"))
+        .replace("`LICENSE`", &format!("`{license_file}`"));
     for folder in ["docs", "site"] {
         copying = copying.replace(
             &format!("]({folder}/"),
-            &format!("]({WEB}/blob/{}/{folder}/", build.revision.commit),
+            &format!("]({WEB}/blob/{commit}/{folder}/"),
         );
     }
-    stage.put("COPYING.md", copying)?;
+    stage.put("COPYING.md", copying)
+}
+
+pub(crate) fn workspace(build: &Build<'_>, stage: &Stage, license_file: &str) -> Result<()> {
+    stage_copying(&build.source, &build.revision.commit, stage, license_file)?;
     // The directly incorporated code retains its own permission notices.
     for (package, file) in [
         ("pinch64-core", "ipl2_checksum"),
@@ -409,4 +416,22 @@ pub(crate) fn serial(bom: &Value) -> Result<Value> {
     let digest = Sha256::digest(json_bytes(bom)?);
     let uuid = Uuid::new_v8(digest[..16].try_into().unwrap());
     Ok(json!(format!("urn:uuid:{uuid}")))
+}
+
+#[test]
+fn copying_points_to_the_bundled_license_in_each_package() -> Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tmp = tempfile::tempdir()?;
+    for name in ["COPYING", "LICENSE"] {
+        let stage = Stage::new(tmp.path().join(name))?;
+        stage_copying(&source, "revision", &stage, name)?;
+        let notice = fs::read_to_string(stage.path.join("COPYING.md"))?;
+        assert!(notice.contains(&format!("]({name})")));
+        assert!(notice.contains(&format!("`{name}`")));
+        assert_eq!(
+            fs::read(stage.path.join(name))?,
+            fs::read(source.join("LICENSE"))?
+        );
+    }
+    Ok(())
 }
