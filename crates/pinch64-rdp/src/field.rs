@@ -207,15 +207,30 @@ impl<'a> Processor<'a> {
 
     /// See [`Rdp::write_hidden_rdram`](crate::Rdp::write_hidden_rdram).
     pub fn write_hidden_rdram(&mut self, offset: usize, values: &[u8]) -> Result<(), RdpError> {
-        self.check_hidden_range(offset, values.len())?;
-        // SAFETY: `raw` is live and `values` is valid for `values.len()` reads.
+        self.write_hidden_spans([(offset, values)])
+    }
+
+    /// As [`Self::write_hidden_rdram`] for several ranges that do not
+    /// overlap, with one wait and one submission for all of them.
+    pub fn write_hidden_spans<'v>(
+        &mut self,
+        spans: impl IntoIterator<Item = (usize, &'v [u8])>,
+    ) -> Result<(), RdpError> {
+        let spans = spans
+            .into_iter()
+            .map(|(offset, values)| {
+                self.check_hidden_range(offset, values.len())?;
+                Ok(ffi::HiddenSpan {
+                    offset,
+                    input: values.as_ptr(),
+                    size: values.len(),
+                })
+            })
+            .collect::<Result<Vec<_>, RdpError>>()?;
+        // SAFETY: `raw` is live, and every span borrows its values for this
+        // call.
         check(unsafe {
-            ffi::p64_rdp_write_hidden_rdram(
-                self.raw.as_ptr(),
-                offset,
-                values.as_ptr(),
-                values.len(),
-            )
+            ffi::p64_rdp_write_hidden_rdram(self.raw.as_ptr(), spans.as_ptr(), spans.len())
         })
     }
 

@@ -102,4 +102,19 @@ fn hidden_rdram_ranges_read_and_write_in_place() {
         Err(RdpError::InvalidArgument)
     );
     assert_eq!(rdp.hidden_rdram().unwrap()[len - 1], 1);
+
+    // Several ranges are written together, or none if one is out of range.
+    let mut processor = rdp.processor().unwrap();
+    processor
+        .write_hidden_spans([(20, &[0, 1][..]), (30, &[]), (40, &[2])])
+        .unwrap();
+    assert_eq!(
+        processor.write_hidden_spans([(20, &[2][..]), (len, &[0])]),
+        Err(RdpError::InvalidArgument)
+    );
+    processor.write_hidden_spans([]).unwrap();
+    drop(processor);
+    let whole = rdp.hidden_rdram().unwrap();
+    assert_eq!(&whole[19..23], &[0b11, 0, 1, 0b11]);
+    assert_eq!(&whole[39..42], &[0b11, 2, 0b11]);
 }

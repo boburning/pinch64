@@ -857,14 +857,24 @@ impl Mirrors {
         }
         // Dirty ranges can be far apart. Write the changed span within each
         // range so the gaps between them do not reach the renderer.
-        for range in ranges {
-            let values = hidden_range(&(range.start as usize..range.end as usize));
-            if let Some(span) = changed_span(
-                &self.hidden[values.clone()],
-                &self.hidden_scratch[values.clone()],
-            ) {
-                let span = values.start + span.start..values.start + span.end;
-                processor.write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])?;
+        let spans: Vec<_> = ranges
+            .iter()
+            .filter_map(|range| {
+                let values = hidden_range(&(range.start as usize..range.end as usize));
+                let span = changed_span(
+                    &self.hidden[values.clone()],
+                    &self.hidden_scratch[values.clone()],
+                )?;
+                Some(values.start + span.start..values.start + span.end)
+            })
+            .collect();
+        if !spans.is_empty() {
+            processor.write_hidden_spans(
+                spans
+                    .iter()
+                    .map(|span| (span.start, &self.hidden_scratch[span.clone()])),
+            )?;
+            for span in spans {
                 self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
             }
         }
